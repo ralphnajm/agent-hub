@@ -27,6 +27,8 @@ shot with-sidebar
 # The fixture agent leaves branches named "conflict" unmerged. The toast still
 # confirms the request, while the review and the base branch stay as they were.
 click Merge
+text Merge PR-1 into main?
+click last Merge
 text Asked for the merge of PR-1
 notext Merged PR-1
 entity review id=r1 status=open

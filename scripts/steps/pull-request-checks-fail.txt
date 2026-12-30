@@ -35,6 +35,8 @@ entity review id=r1 status=open
 click Run again
 within 30 sql SELECT json_extract(body, '$.attempt') FROM entities WHERE kind = 'check_run' => 1
 click Merge anyway
+text Merge PR-1 into main anyway?
+click last Merge anyway
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed
 sql SELECT count(*) FROM entities WHERE kind = 'review' AND json_extract(body, '$.request.timeline') LIKE '%gate_overridden%' => 1

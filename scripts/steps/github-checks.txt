@@ -32,6 +32,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'check_run' AND json_extract(body
 click Merge
 # Nothing is queued: the button is disabled (a plain wait, since nothing can be observed).
 wait 1500
+notext Merge demo#17 into main?
 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.merge' => 0
 # The check starts again: Merge waits on it until the on-screen read sees it.
 sh printf pending > "$XDG/state/github-checks"
@@ -43,5 +44,7 @@ within 30 text CI / tests, passed
 within 30 text Ready to merge
 shot passing
 click Merge
+text Merge demo#17 into main?
+click last Merge
 within 30 entity review remote.key=demo#17 status=closed request.merged.commit=cccccccccccccccccccccccccccccccccccccccc
 sh grep -q '^mutation Merge$' "$XDG/state/fake-github.ops"

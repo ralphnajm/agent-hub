@@ -70,6 +70,10 @@ notes of its GitHub release.
 ### Changed
 
 - New icons throughout, from [Phosphor](https://phosphoricons.com): lighter, and clearer at small sizes. The open section's is filled in the left rail. A repo has the same icon everywhere, a half-filled circle marks work in development, and a pull request you sent back shows a returning arrow.
+- Merge on a pull request asks first, naming the pull request and the branch it goes into. So do Merge anyway and Retry merge, and pressing them from the keyboard. Merges by bots and agents don't ask.
+- Side by side, a file that's only added or only removed takes the diff's whole width in one column, instead of leaving half of it empty. Files with changes keep the layout you picked.
+- A pull request says things once: its toolbar leaves out the branches while the properties beside it show them, "viewed" counts only in Files, and rows under Waiting on you and Waiting on others no longer repeat the chat's title and the state.
+- Messages after answering a pull request name it by its key, such as PR-12.
 - The way back is a path in the title bar, on every page: "Hubie › AH-467 › PR-12". It starts where you came from, a bot, a chat, a tickets view, a project, a pull request, a document or a repo, and each step is a link back to that page as you left it, with its place and what you were writing. Escape goes one step back. The back arrows are gone. Each section of the rail keeps its path, also after a restart, and what's deleted leaves it.
 - Tickets, pull requests, documents, a process's output and files opened from a chat fill the window beside the sidebar, instead of squeezing in beside the chat. The chat stays as it was under them: its place, your draft and a running turn. The list of files stays beside a file you opened from it.
 - Desktop notifications about tickets and pull requests come from the inbox: one for each piece of news, with who did it and what they said. A click opens the entry there. What you're looking at doesn't notify, unless Agent Hub is behind another window.

@@ -533,17 +533,18 @@ impl WorkspaceView {
                         screen.as_ref().is_some_and(|screen| screen.update(cx, |s, cx| s.keep_unsent(window, cx)));
                     self.reviews.update(cx, |reviews, cx| reviews.submitted(*id, cx));
                     self.applied_task(&applied, cx);
+                    let key = self.tasks.tasks().review(*id).map_or_else(|| id.to_string(), PullRequest::key);
                     let done = match &answer.verdict {
-                        Verdict::ChangesRequested => Some(format!("Requested changes on {id}")),
+                        Verdict::ChangesRequested => Some(format!("Requested changes on {key}")),
                         Verdict::Merge => applied
                             .reviews
                             .iter()
                             .any(|(review, _, news)| {
                                 review == id && matches!(news, PullRequestNews::Answered { ask_to_merge: true, .. })
                             })
-                            .then(|| format!("Asked for the merge of {id}")),
-                        Verdict::Closed => Some(format!("Closed {id}")),
-                        Verdict::Chose(choice) => Some(format!("Answered {id}: {choice}")),
+                            .then(|| format!("Asked for the merge of {key}")),
+                        Verdict::Closed => Some(format!("Closed {key}")),
+                        Verdict::Chose(choice) => Some(format!("Answered {key}: {choice}")),
                         // The page says approved itself, and a toast would lie over Merge, often clicked next.
                         Verdict::Approved | Verdict::Commented => None,
                     };

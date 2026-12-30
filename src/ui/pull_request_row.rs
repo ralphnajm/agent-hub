@@ -1,5 +1,6 @@
-//! A review as one row of a list: its key, title, where it is and who asked
-//! for it, its state, open threads and when it last moved. It holds no state
+//! A review as one row of a list: its key, title, where it is, its open
+//! threads and when it last moved, with its state and who asked for it where
+//! the list's heading leaves them open. It holds no state
 //! of the list showing it, so the Reviews screen and any other list (a
 //! search) draw it the same; the caller adds what a click does.
 
@@ -14,6 +15,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use crate::ui::host_mark::host_mark;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_tasks::model::PullRequestState;
 use ar_tasks::{Host, PullRequest, PullRequestId, Tasks, review_activity};
 
 /// Which section of the Reviews screen a review belongs in.
@@ -36,9 +38,11 @@ pub struct PullRequestRow {
     pub repo: Option<String>,
     /// What shows of its ticket: its key on its host if it's hosted, else `AH-N`.
     pub ticket_key: Option<String>,
-    /// Who asked for it: the thread's title, or the actor.
+    /// Who asked for it, for a done one: the thread's title, or the actor.
     pub requester: Option<String>,
     pub state_label: String,
+    /// Whether it only waits, on whom its heading says: its state would say it again.
+    pub waits: bool,
     pub open_threads: usize,
     /// When it last moved, in Unix seconds.
     pub activity: i64,
@@ -55,6 +59,7 @@ impl PullRequestRow {
             ticket_key: review.ticket().map(|ticket| tasks.key_of(ticket)),
             requester,
             state_label: review.state_label(),
+            waits: matches!(review.state(), PullRequestState::Open | PullRequestState::WaitingOnReviewer),
             open_threads: review.request.open_threads().count(),
             activity: review_activity(review),
         }
@@ -82,7 +87,7 @@ impl PullRequestRow {
             self.repo.clone(),
             self.ticket_key.clone(),
             self.requester.clone(),
-            Some(self.state_label.clone()),
+            (!self.waits).then(|| self.state_label.clone()),
         ]
         .into_iter()
         .flatten()
@@ -157,7 +162,8 @@ mod tests {
             repo: repo.map(Into::into),
             ticket_key: ticket.map(Into::into),
             requester: requester.map(Into::into),
-            state_label: ar_tasks::model::PullRequestState::WaitingOnReviewer.label(),
+            state_label: PullRequestState::WaitingOnReviewer.label(),
+            waits: true,
             open_threads: 0,
             activity: 0,
         }
@@ -165,12 +171,11 @@ mod tests {
 
     #[test]
     fn second_line_leads_with_key_and_time() {
-        let state = ar_tasks::model::PullRequestState::WaitingOnReviewer.label();
-        let full = row(Some("wg"), Some("AH-291"), Some("Do you have linear access?"));
-        assert_eq!(
-            full.meta("now".into()),
-            format!("PR-21 · now · wg · AH-291 · Do you have linear access? · {state}")
-        );
-        assert_eq!(row(None, None, None).meta("2h ago".into()), format!("PR-21 · 2h ago · {state}"));
+        let mut full = row(Some("wg"), Some("AH-291"), None);
+        assert_eq!(full.meta("now".into()), "PR-21 · now · wg · AH-291");
+        full.requester = Some("Do you have linear access?".into());
+        (full.waits, full.state_label) = (false, PullRequestState::Merged.label());
+        assert_eq!(full.meta("now".into()), "PR-21 · now · wg · AH-291 · Do you have linear access? · Merged");
+        assert_eq!(row(None, None, None).meta("2h ago".into()), "PR-21 · 2h ago");
     }
 }

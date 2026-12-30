@@ -241,7 +241,7 @@ impl PullRequestScreen {
         if self.scroll_selection.painted.get()
             && let Some(found) = self.find.as_mut().and_then(|find| find.sideways.take())
         {
-            let view = self.code_width(bounds.size.width, window, cx);
+            let view = self.code_width(found.line.path(), bounds.size.width, window, cx);
             let theme = cx.theme();
             let (size, font) = (theme.mono_font_size, gpui::font(theme.mono_font_family.clone()));
             let width = |text: &str| {
@@ -276,8 +276,8 @@ impl PullRequestScreen {
         }
     }
 
-    /// How much of a line's width shows in a diff `width` wide.
-    fn code_width(&self, width: Pixels, window: &Window, cx: &Context<Self>) -> Pixels {
+    /// How much of a line's width shows of the file at `path`, in a diff `width` wide.
+    fn code_width(&self, path: &str, width: Pixels, window: &Window, cx: &Context<Self>) -> Pixels {
         let longest = self.files().iter().filter_map(|file| self.file_diff(&file.path)).flat_map(|diff| {
             diff.hunks.iter().filter_map(|hunk| hunk.lines.last()).filter_map(|line| line.new_no.max(line.old_no))
         });
@@ -286,6 +286,7 @@ impl PullRequestScreen {
         #[expect(clippy::cast_precision_loss, reason = "a line number has few digits")]
         let gutter = cx.theme().mono_font_size * 0.7 * digits as f32 + window.rem_size();
         let (column, gutters) = match self.mode {
+            _ if self.one_column.has(path) => (width, gutter),
             DiffMode::Split => (width / 2., gutter),
             _ => (width, gutter * 2.),
         };

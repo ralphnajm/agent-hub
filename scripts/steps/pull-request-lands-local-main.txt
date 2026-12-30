@@ -1,8 +1,8 @@
 # A review compares with the local branch its merge squashes into, even when
 # that branch is ahead of the remote's: local main has a commit origin/main
-# doesn't, and the branch cut from it shows only its own work. The Overview's
-# header says where it lands, "main ← work", each branch copied by a click,
-# and Merge squashes into local main, leaving origin/main where it was.
+# doesn't, and the branch cut from it shows only its own work. The toolbar
+# says where it lands, "main ← work", in Files and where the Overview's
+# properties, which say it too, are hidden. Each branch is copied by a click, and Merge squashes into local main, leaving origin/main where it was.
 # setup: git -C "$REPO" update-ref refs/remotes/origin/main HEAD && git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && printf 'Landed\n' > "$REPO/landed.txt" && "$ROOT/scripts/commit-work.sh" "$REPO" "Land work" main && printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
 click 835 444
 type review the demo
@@ -25,16 +25,23 @@ click 700 131                 # Review row
 click Files
 text Collapse README.md
 notext Collapse landed.txt
-click 102 61                  # Overview
 text main ← work
+click Overview
+notext main ← work
+click Hide pull request properties
+text main ← work
+click Show pull request properties
+notext main ← work
 text Copy main
 text Copy work
 notext behind origin/main
 shot header
-click last Copy main          # the main chip (the sidebar's)
+click Copy main
 clipboard main
 text Copied
 click Merge
+text Merge PR-1 into main?
+click last Merge
 within 30 entity review id=r1 status=closed
 entity task id=t1 status=done
 sh test "$(git -C "$REPO" log -1 --format=%s main)" = "Merge the work of work"

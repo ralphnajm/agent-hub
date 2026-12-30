@@ -1,0 +1,33 @@
+# Merge can't be taken back, so it asks first, with the pull request and the branch it goes into: cancelled, nothing
+# happened; pressed from the keyboard, it asks too.
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+# env: AR_TEST_REVIEW=Say more about the demo|One more line.|README.md
+text Approve
+click Merge
+text Merge PR-1 into main?
+settled
+shot asks
+click Cancel
+notext Merge PR-1 into main?
+click Merge
+text Merge PR-1 into main?
+key Escape
+notext Merge PR-1 into main?
+# The page is still there, with nothing asked of the agent.
+text Approve
+entity review id=r1 status=open request.answer=null
+click Overview
+key Tab Tab Tab Return
+text Merge PR-1 into main?
+entity review id=r1 status=open request.answer=null
+# Cancel has the keyboard, so a second Enter merges nothing; Merge is the next one.
+key Return
+notext Merge PR-1 into main?
+entity review id=r1 status=open request.answer=null
+click Overview
+key Tab Tab Tab Return
+text Merge PR-1 into main?
+key Tab Return
+text Asked for the merge of PR-1
+within 30 entity review id=r1 status=closed
+sh test "$(git -C "$REPO" rev-list --count main)" = 2

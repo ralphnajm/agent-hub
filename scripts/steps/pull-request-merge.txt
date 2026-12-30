@@ -39,6 +39,8 @@ text Filter files
 text Merge
 shot files
 click Merge
+text Merge PR-1 into main?
+click last Merge
 text Asked for the merge of PR-1
 notext Merged PR-1
 shot asked

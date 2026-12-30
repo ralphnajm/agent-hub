@@ -5,11 +5,11 @@
 # setup: printf 'fn main() {\n    let name = "you";\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
 text Approve
-# The toolbar's buttons move left once the files are in and it counts them.
-text 0 / 1 viewed
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
+# The toolbar's buttons move left once the files are in and it counts them.
+text 0 / 1 viewed
 click Unified
 textcount 1 fn main() {
 # The diff viewer prepares its highlights off the UI thread and redraws when

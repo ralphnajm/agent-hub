@@ -91,7 +91,9 @@ impl WorkspaceView {
     }
 
     fn listed_review(&self, review: &ar_tasks::PullRequest) -> PullRequestRow {
-        PullRequestRow::new(review, self.tasks.tasks(), Some(self.review_requester(review)))
+        // An open one is its author's or its ticket's, which its page says; the history is searched by it.
+        let requester = (!review.is_open()).then(|| self.review_requester(review));
+        PullRequestRow::new(review, self.tasks.tasks(), requester)
     }
 
     /// The open reviews, by who they wait on.

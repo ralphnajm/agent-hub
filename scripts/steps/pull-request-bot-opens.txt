@@ -31,10 +31,10 @@ click AH-1 Check the demo
 text Open pull request
 click Open pull request
 text Approve
-text 0 / 2 viewed
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
+text 0 / 2 viewed
 text More about the demo.
 settled
 # You ask for changes with a comment.

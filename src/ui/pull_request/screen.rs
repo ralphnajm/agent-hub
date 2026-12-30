@@ -15,6 +15,7 @@
 
 mod checks;
 mod find;
+mod one_column;
 
 use ar_tasks::PullRequestHost;
 use ar_tasks::hosted::files::{HostedFiles, review_refusal};
@@ -26,11 +27,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity, Window, canvas, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, ElementId, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity, Window,
+    canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
@@ -47,6 +48,8 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
+
+use one_column::OneColumn;
 
 use super::status_chip;
 use crate::data::Live;
@@ -639,6 +642,8 @@ struct ScrollSelection {
     dragging_scrollbar: Cell<bool>,
     /// The diff measured its width in prepaint and can be shown on the next frame.
     painted: Cell<bool>,
+    /// Where the diff is drawn, in this frame.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 pub struct PullRequestScreen {
@@ -677,6 +682,8 @@ pub struct PullRequestScreen {
     copy: Entity<CopyFeedback>,
     viewed: HashSet<String>,
     diff: Entity<DiffState>,
+    /// The files the diff has in one column, whose lines go into it and come out of it turned.
+    one_column: Rc<OneColumn>,
     filter: Entity<InputState>,
     /// The explicitly selected file or the file at the top of the diff.
     selected: Option<String>,
@@ -756,7 +763,7 @@ impl PullRequestScreen {
             }),
             cx.subscribe_in(&diff, window, |this, _, event: &DiffEvent, window, cx| {
                 if let DiffEvent::SelectionEnded(range) = event {
-                    this.compose(Target::of_range(range), None, window, cx);
+                    this.compose(Target::of_range(&this.one_column.turned_range(range)), None, window, cx);
                 }
             }),
             cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
@@ -814,6 +821,7 @@ impl PullRequestScreen {
             copy: CopyFeedback::new(cx),
             viewed: HashSet::new(),
             diff,
+            one_column: Rc::default(),
             filter,
             selected: None,
             composer: None,
@@ -980,14 +988,13 @@ impl PullRequestScreen {
                 };
                 this.waiting = None;
                 let files = diff.files();
-                let mut parsed: HashMap<String, DiffFile> = DiffFile::parse(&diff.patch)
-                    .unwrap_or_else(|err| {
-                        tracing::warn!("Couldn't read the pull request's diff: {err}");
-                        Vec::new()
-                    })
-                    .into_iter()
-                    .map(|file| (file.path().to_string(), file))
-                    .collect();
+                let parsed = DiffFile::parse(&diff.patch).unwrap_or_else(|err| {
+                    tracing::warn!("Couldn't read the pull request's diff: {err}");
+                    Vec::new()
+                });
+                let (parsed, one_column) = OneColumn::of(&diff.patch, parsed);
+                let mut parsed: HashMap<String, DiffFile> =
+                    parsed.into_iter().map(|file| (file.path().to_string(), file)).collect();
                 let shown = files.iter().filter_map(|file| parsed.remove(&file.path)).collect();
                 // The same patch of the same thing stays as it is, scroll included; a new one
                 // is shown from the file the reader was at.
@@ -1000,7 +1007,9 @@ impl PullRequestScreen {
                     this.selected = files.first().map(|file| file.path.clone());
                 }
                 if !unchanged {
+                    this.one_column = Rc::new(one_column);
                     set_files(&this.diff, shown, cx);
+                    this.lay_out(cx);
                     if let Some(path) = place {
                         this.keep_place(&path, cx);
                     }
@@ -1037,6 +1046,11 @@ impl PullRequestScreen {
 
     fn file_version(&self, path: &str) -> Option<&str> {
         self.loaded.as_ref()?.as_ref().ok()?.versions.get(path).map(String::as_str)
+    }
+
+    /// The line of the diff viewer a comment on `target` shows under.
+    fn drawn_at(&self, target: &Target) -> Option<DiffLinePosition> {
+        target.position().map(|line| self.one_column.turned(&line))
     }
 
     /// The diff of the file at `path`, as shown.
@@ -1559,7 +1573,7 @@ impl PullRequestScreen {
             self.expanded.insert(id);
         }
         self.select(&target.path, cx);
-        if let Some(position) = target.position() {
+        if let Some(position) = self.drawn_at(&target) {
             self.diff.update(cx, |diff, cx| {
                 if diff.has_line(&position) {
                     diff.scroll_to_line(position, cx);
@@ -1685,6 +1699,49 @@ impl PullRequestScreen {
         self.reviews.update(cx, |reviews, cx| reviews.answer_anyway(id, cx));
     }
 
+    /// Asks before the pull request is merged as `by`, which can't be taken back.
+    fn confirm_merge(&self, by: MergeBy, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(review) = self.reviews.read(cx).get(self.id) else { return };
+        let into = self
+            .lands
+            .as_ref()
+            .map(|lands| lands.base.clone())
+            .or_else(|| review.request.merges().map(|(_, base)| base.to_owned()));
+        let anyway = by == MergeBy::Anyway;
+        let question = SharedString::from(merge_question(&review.key(), into.as_deref(), anyway));
+        let title = SharedString::from(review.title.clone());
+        let id = self.id;
+        let view = cx.weak_entity();
+        let merge = Rc::new(move |cx: &mut App| match &by {
+            MergeBy::Agent => drop(view.update(cx, |this, cx| this.answer(Verdict::Merge, cx))),
+            MergeBy::Anyway => drop(view.update(cx, |this, cx| this.answer_anyway(cx))),
+            MergeBy::Host => crate::ui::github_sync::land(id, true, cx),
+            MergeBy::HostAgain(effect) => crate::ui::github_sync::retry(effect.clone(), cx),
+        });
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (by_click, by_key) = (merge.clone(), merge.clone());
+            // Enter is the dialog's OK wherever the keyboard is in it. It starts on Cancel, where it
+            // has to cancel: a second Enter on Merge would merge otherwise.
+            let cancel = div()
+                .on_action(|_: &Confirm, window, cx| window.close_dialog(cx))
+                .child(Button::new("cancel-merge").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)));
+            let label = if anyway { "Merge anyway" } else { "Merge" };
+            let ok = Button::new("confirm-merge").label(label).primary().on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                by_click(cx);
+            });
+            dialog
+                .title(question.clone())
+                .icon(icon(IconName::GitMerge, IconSize::Md))
+                .description(title.clone())
+                .footer(DialogFooter::new().child(cancel).child(ok))
+                .on_ok(move |_, _, cx| {
+                    by_key(cx);
+                    true
+                })
+        });
+    }
+
     /// Posts the comment written on the Overview at once, as one in the conversation.
     fn keep_overall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.overall.read(cx).value().trim().to_owned();
@@ -1731,10 +1788,18 @@ impl PullRequestScreen {
         self.mode = mode;
         let layout = if mode == DiffMode::Unified { ReviewLayout::Unified } else { ReviewLayout::Split };
         crate::ui::places::store().update(|state| state.review_layout = layout);
-        self.diff.update(cx, |diff, cx| diff.set_mode(mode, cx));
+        self.lay_out(cx);
         // The diff lets go of its place sideways: the match is gone to again.
         self.show_match(true, cx);
         cx.notify();
+    }
+
+    /// Lays the diff out as picked. With nothing to put side by side it's unified, which its files in
+    /// one column look the same in: the lines then scroll sideways only as far as they go.
+    fn lay_out(&self, cx: &mut Context<Self>) {
+        let whole = self.one_column.all(self.diff.read(cx).files());
+        let mode = if whole { DiffMode::Unified } else { self.mode };
+        self.diff.update(cx, |diff, cx| diff.set_mode(mode, cx));
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1937,7 +2002,6 @@ impl PullRequestScreen {
         let retry_merge = refused(github_edits::MERGE);
         let merging = outgoing.merging().is_some() && retry_merge.is_none();
         let closing = outgoing.closing().is_some();
-        let id = self.id;
         let theme = cx.theme().clone();
         h_flex()
             .flex_none()
@@ -1970,7 +2034,7 @@ impl PullRequestScreen {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenThread(thread.clone()))));
                 hover_link("review-thread-card", target, button)
             }))
-            .when(open && github, move |this| {
+            .when(open && github, |this| {
                 this.child(
                     Button::new("review-merge")
                         .icon(icon(IconName::GitMerge, IconSize::Sm))
@@ -1993,11 +2057,8 @@ impl PullRequestScreen {
                             SharedString::from(format!("Can't merge yet: {}", github_gate.join("; ")))
                         })
                         .on_click({
-                            let retry = retry_merge.clone();
-                            move |_, _, cx| match &retry {
-                                Some(effect) => crate::ui::github_sync::retry(effect.clone(), cx),
-                                None => crate::ui::github_sync::land(id, true, cx),
-                            }
+                            let by = retry_merge.clone().map_or(MergeBy::Host, MergeBy::HostAgain);
+                            cx.listener(move |this, _, window, cx| this.confirm_merge(by.clone(), window, cx))
                         }),
                 )
             })
@@ -2013,7 +2074,9 @@ impl PullRequestScreen {
                                 .small()
                                 .disabled(merge_blocked.is_some())
                                 .tooltip(merge_blocked.unwrap_or_else(|| "Merge without review".into()))
-                                .on_click(cx.listener(|this, _, _, cx| this.answer(Verdict::Merge, cx))),
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.confirm_merge(MergeBy::Agent, window, cx)),
+                                ),
                         );
                     }
                     // Stopped at the gate: the operator can merge anyway, which the timeline records.
@@ -2024,7 +2087,9 @@ impl PullRequestScreen {
                             .outline()
                             .small()
                             .tooltip(gate_tip.clone())
-                            .on_click(cx.listener(|this, _, _, cx| this.answer_anyway(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_merge(MergeBy::Anyway, window, cx)),
+                            ),
                     )
                 })
                 .child(
@@ -2146,16 +2211,17 @@ impl PullRequestScreen {
             .child(tab("review-tab-overview", "Overview", ScreenTab::Overview, cx))
             .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
             .when(additions + deletions > 0, |this| this.child(line_counts(additions, deletions, cx)));
-        let branches = (workspace_width(window, cx) >= TOOLBAR_WITH_BRANCHES).then(|| self.render_lands(cx)).flatten();
+        // The Overview's properties name them already.
+        let named = self.tab == ScreenTab::Overview && pane_visible(Pane::ReviewProperties);
+        let room = workspace_width(window, cx) >= TOOLBAR_WITH_BRANCHES;
+        let branches = (room && !named).then(|| self.render_lands(cx)).flatten();
         let has_branches = branches.is_some();
-        let diff_controls =
+        let diff_controls = (self.tab == ScreenTab::Files).then(|| {
             h_flex()
                 .flex_none()
                 .gap_1()
-                .when(self.tab == ScreenTab::Files, |this| {
-                    this.child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx))
-                        .child(mode("review-unified", IconName::Rows2, "Unified", DiffMode::Unified, cx))
-                })
+                .child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx))
+                .child(mode("review-unified", IconName::Rows2, "Unified", DiffMode::Unified, cx))
                 .when(total > 0, |this| {
                     let label = SharedString::from(format!("{viewed} / {total} viewed"));
                     this.child(
@@ -2168,7 +2234,8 @@ impl PullRequestScreen {
                             .text_color(theme.muted_foreground)
                             .child(label),
                     )
-                });
+                })
+        });
         h_flex()
             .flex_none()
             .flex_wrap()
@@ -2184,7 +2251,7 @@ impl PullRequestScreen {
             // Branches give way before controls wrap; they're also in the Overview.
             .children(branches)
             .when(!has_branches, |this| this.child(div().flex_1()))
-            .when(self.tab == ScreenTab::Files || total > 0, |this| this.child(diff_controls))
+            .children(diff_controls)
             .child(self.render_actions(cx))
     }
 
@@ -2402,7 +2469,7 @@ impl PullRequestScreen {
         // header would make it as narrow as the note. Those come in the frame after.
         let painted = self.scroll_selection.painted.get();
         let mut place = |key: String, target: &Target, note: Note| {
-            let annotation = match target.position().filter(|position| diff.has_line(position)) {
+            let annotation = match self.drawn_at(target).filter(|position| diff.has_line(position)) {
                 Some(position) => DiffAnnotation::line(ElementId::Name(key.clone().into()), position),
                 None if painted => DiffAnnotation::file(ElementId::Name(key.clone().into()), target.path.clone()),
                 None => return,
@@ -2419,7 +2486,7 @@ impl PullRequestScreen {
             if thread.resolved
                 && !self.replying(thread.id)
                 && thread.lines().is_some()
-                && !target.position().is_some_and(|position| diff.has_line(&position))
+                && !self.drawn_at(&target).is_some_and(|position| diff.has_line(&position))
             {
                 continue;
             }
@@ -2534,19 +2601,28 @@ impl PullRequestScreen {
                     self.composer.as_ref().map(|composer| composer.target.clone()).filter(|t| t.lines.is_some());
                 let target = target.or_else(|| self.add_drag.range.borrow().as_ref().map(Target::of_range));
                 let background = cx.theme().selection;
-                target
-                    .map_or_default(|target| target.ranges(self.file_diff(&target.path)))
-                    .into_iter()
-                    .map(move |range| DiffDecoration::new(range).with_background(background))
+                let lines = target.map_or_default(|target| target.ranges(self.file_diff(&target.path)));
+                // The last one on a line is the one shown.
+                self.one_column.tints(cx).into_iter().chain(lines.into_iter().map(move |range| {
+                    DiffDecoration::new(self.one_column.turned_range(&range)).with_background(background)
+                }))
             })
             .render_annotation({
                 let view = view.clone();
-                move |annotation, _, cx| {
+                let (one_column, bounds) = (self.one_column.clone(), self.scroll_selection.clone());
+                let split = self.diff.read(cx).mode() == DiffMode::Split;
+                move |annotation, window, cx| {
                     let key = match annotation.id() {
                         ElementId::Name(name) => name.to_string(),
                         _ => String::new(),
                     };
-                    notes.get(&key).map_or_else(|| div().into_any_element(), |note| render_note(note, &view, cx))
+                    let Some(note) = notes.get(&key) else { return div().into_any_element() };
+                    let note = render_note(note, &view, cx);
+                    // One on the file is in its header, which stays in view by itself.
+                    if split && annotation.position().is_some() && one_column.has(annotation.path()) {
+                        return one_column::in_view(note, &bounds.bounds, window).into_any_element();
+                    }
+                    note
                 }
             })
             .render_header_prefix(move |file, _, _| {
@@ -2558,7 +2634,8 @@ impl PullRequestScreen {
             })
             .render_header_suffix({
                 let view = view.clone();
-                move |file, _, _| {
+                let one_column = self.one_column.clone();
+                move |file, _, cx| {
                     let path = file.path().to_string();
                     let checked = viewed.contains(&path);
                     let (on_comment, on_viewed) = (view.clone(), view.clone());
@@ -2566,6 +2643,7 @@ impl PullRequestScreen {
                     let image = images.iter().position(|(name, _)| *name == path);
                     h_flex()
                         .gap_2()
+                        .children(one_column.said(&path, cx))
                         .when_some(image, |row, index| {
                             let images = images.clone();
                             row.child(
@@ -2612,11 +2690,14 @@ impl PullRequestScreen {
                 let (add, hover) = (view.clone(), view.clone());
                 let unified = self.mode == DiffMode::Unified;
                 let drag = self.add_drag.clone();
+                let one_column = self.one_column.clone();
                 diff.on_add_annotation(move |range, window, cx| {
-                    let _ = add.update(cx, |this, cx| this.compose(Target::of_range(range), None, window, cx));
+                    let _ = add.update(cx, |this, cx| {
+                        this.compose(Target::of_range(&this.one_column.turned_range(range)), None, window, cx);
+                    });
                 })
                 .on_line_hover(move |line, _, cx| {
-                    if drag.hover(line, unified) {
+                    if drag.hover(line.map(|line| one_column.turned(line)).as_ref(), unified) {
                         let _ = hover.update(cx, |_, cx| cx.notify());
                     }
                 })
@@ -2680,8 +2761,9 @@ impl PullRequestScreen {
         let entity = cx.entity_id();
         let drag = self.add_drag.clone();
         let view = cx.entity().downgrade();
+        let scroll = self.scroll_selection.clone();
         let watch = canvas(
-            |_, _, _| {},
+            move |bounds, _, _| scroll.bounds.set(bounds),
             move |bounds, (), window, _| {
                 // A press the diff keeps to itself, on an add button, starts a drag over lines; the
                 // ones it lets through (line numbers, code) reach the bubble phase, which ends it.
@@ -3605,6 +3687,26 @@ fn event_anchor(index: usize, event: &PullRequestEvent) -> String {
     remote.and_then(|remote| remote.id.as_ref()).map_or_else(|| format!("event:{index}"), |id| format!("remote:{id}"))
 }
 
+/// Who merges a pull request the operator says to merge, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MergeBy {
+    /// Its author's agent.
+    Agent,
+    /// The same, though the merge gate stops it.
+    Anyway,
+    /// GitHub.
+    Host,
+    /// GitHub, which refused it before: the unsent change to send again.
+    HostAgain(String),
+}
+
+/// What's asked before pull request `key` is merged into branch `into`.
+fn merge_question(key: &str, into: Option<&str>, anyway: bool) -> String {
+    let into = into.map_or_default(|base| format!(" into {base}"));
+    let anyway = if anyway { " anyway" } else { "" };
+    format!("Merge {key}{into}{anyway}?")
+}
+
 /// The file of `new` a reader of `selected` in `old` stays at when the diff is replaced:
 /// the same one if it's still there, else the one at its place in the list, or the last.
 fn reader_place(old: &[FileChange], selected: Option<&str>, new: &[FileChange]) -> Option<String> {
@@ -4323,6 +4425,13 @@ mod tests {
             comment_preview("Use **the `offset`** from [the result](https://example.com).\n\nMore."),
             "Use the offset from the result."
         );
+    }
+
+    #[test]
+    fn a_merge_is_asked_about_by_key_and_branch() {
+        assert_eq!(merge_question("PR-12", Some("main"), false), "Merge PR-12 into main?");
+        assert_eq!(merge_question("demo#17", Some("release"), true), "Merge demo#17 into release anyway?");
+        assert_eq!(merge_question("PR-12", None, false), "Merge PR-12?");
     }
 
     #[test]

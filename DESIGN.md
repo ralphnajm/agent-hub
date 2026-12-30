@@ -234,7 +234,12 @@ icon stands only where no particular bot is meant.
   row says what Enter does ("Run with Claude Opus 5.6"), then the providers; models, **Older models** and efforts are each
   a step behind a row, with a back row on top. A model is named by its own name, never as a default, and it's no property
   of the ticket: what ran is one muted line under the agent's state, once it has.
-- **Pull request page**: its title over the tabs, on each of them, in up to two lines.
+- **Pull request page**: its title over the tabs, on each of them, in up to two lines. What the properties beside
+  it show isn't in the toolbar too, and the viewed count is only in Files. Side by side, a file that's only added or
+  only removed is one column over the whole width. Merge asks first ("Merge PR-12 into main?"), with the keyboard on
+  Cancel.
+- **Pull request rows**: the title, then its key, time, repo and ticket. The state shows only where the list's heading
+  doesn't say it.
 - **Commit graph** (Repos, a repo's History tab): rows of 28px with the lanes (14px each, at most 10, or 5
   where it's narrow; the ones beyond share the last, dotted), the names on the commit as chips (two at
   most, then "+3"), its subject, author, time and short id. The author goes first as the room narrows,

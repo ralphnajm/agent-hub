@@ -38,6 +38,8 @@ text Check log
 file **/check-*.log unit ok
 shot log
 click Merge
+text Merge PR-1 into main?
+click last Merge
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed
 sql SELECT count(*) FROM entities WHERE kind = 'review' AND json_extract(body, '$.request.timeline') LIKE '%merged_without_gate%' => 0

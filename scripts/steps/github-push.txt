@@ -59,6 +59,8 @@ sql SELECT count(*) FROM entities, json_each(body, '$.reviewers') WHERE kind = '
 # Merge is refused by GitHub: a toast with its reason, the review stays open.
 sh touch "$XDG/state/github-merge-refuse"
 click Merge
+text Merge demo#17 into main?
+click last Merge
 # The toast names the refusal and offers Retry; the Merge button offers Retry merge.
 text Retry
 text Retry merge

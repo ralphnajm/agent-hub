@@ -32,6 +32,8 @@ sh python3 scripts/mcp-call.py "review the release" pull_request_open '{"title":
 entity review id=r1 request.snapshot.base_branch=release
 # The fake agent uses the stored target when it squashes.
 click Merge
+text Merge PR-1 into release?
+click last Merge
 within 30 entity review id=r1 status=closed
 entity task id=t1 status=done
 sh test "$(git -C "$REPO" rev-list --count main)" = 1

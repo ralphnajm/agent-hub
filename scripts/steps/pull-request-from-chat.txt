@@ -30,7 +30,10 @@ text Unified
 shot files
 click Overview
 textmatch Hub asked you to review · [0-9a-f]{7}
-text 0 / 2 viewed
+# The count is the files', and the properties name the branches.
+notext 0 / 2 viewed
+notext main ← work
+text Copy main
 text Merge
 text Approve
 text Add a comment…

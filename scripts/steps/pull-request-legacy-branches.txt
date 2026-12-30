@@ -31,8 +31,8 @@ click Files
 text Collapse own.txt
 notext Collapse upstream.txt
 notext Collapse README.md
-click 102 61                  # Overview
 text main ← work
+click Overview
 notext commit behind main
 shot overview
 # It isn't closed as merged for being on origin/main: it lands in local main.

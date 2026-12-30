@@ -1,0 +1,65 @@
+# Side by side, a file that's only added or only removed is in one column over the diff's whole width, and one with
+# changes keeps its two. Comments on its lines are on the file's own side of the change, their card stays in view while
+# the code scrolls sideways, and the search, the viewed mark and Unified work on it as on the others.
+# setup: seq 60 | sed 's/.*/\/\/ Book & is on the shelf with its title, its author and the day it came, and goes on past the edge of the whole diff to say needle_&/' > "$REPO/src/shelf.rs" && printf 'mod shelf;\n\nfn main() {\n    println!("the shelf");\n}\n' > "$REPO/src/main.rs" && git -C "$REPO" rm -q README.md && "$ROOT/scripts/commit-work.sh" "$REPO"
+# env: AR_TEST_REVIEW=Keep books on a shelf|Adds the shelf.|src/shelf.rs
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+text Approve
+click Pull requests
+click PR-1 Keep books on a shelf
+click Files
+text Filter files
+textcount 2 fn main() {
+textcount 1 # Demo
+# The diff viewer prepares its highlights off the UI thread; nothing tells when they're in.
+wait 1000
+settled
+shot files
+# The removed file's third line: its old side.
+click 704 221
+text Comment on line L3
+type Keep this in the docs.
+key ctrl+Return
+text Request changes · 1
+sql SELECT json_extract(body, '$.draft.comments[0].path') || ' ' || json_extract(body, '$.draft.comments[0].line') || ' ' || json_extract(body, '$.draft.comments[0].old_side') FROM entities WHERE kind = 'review_draft' => README.md 3 1
+settled
+shot removed
+# The added file's lines, dragged over: its new side.
+click Collapse README.md
+click Collapse src/main.rs
+settled
+drag 704 259 704 303
+text Comment on lines R2–R4
+type Sort these.
+shot box
+key ctrl+Return
+text Request changes · 2
+sql SELECT json_extract(body, '$.draft.comments[1].path') || ' ' || json_extract(body, '$.draft.comments[1].line') || ' ' || json_extract(body, '$.draft.comments[1].end_line') || ' ' || json_extract(body, '$.draft.comments[1].old_side') FROM entities WHERE kind = 'review_draft' => src/shelf.rs 2 4 0
+# Nothing is under the pointer that would change.
+move 500 600
+settled
+# The search goes sideways to a match past the edge; the comment's card stays where it is.
+key ctrl+f
+type needle_4
+text 1 of 11
+settled
+shot sideways
+# Its Edit button is where it was, and works.
+click 1218 233
+text Comment on lines R2–R4
+fits Comment on lines R2–R4 | Cancel | Save
+click Cancel
+notext Comment on lines R2–R4
+key ctrl+f
+key Escape
+notext Find in changes
+# Unified has the same lines, and the comment under them.
+click Unified
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'review_layout' => unified
+settled
+shot unified
+click Side by side
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'review_layout' => split
+key v
+text 1 / 3 viewed
+text Expand src/shelf.rs

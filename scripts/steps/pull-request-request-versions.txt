@@ -30,6 +30,8 @@ text README.md
 disabled Merge
 shot conflicts
 click Merge
+# Disabled, it doesn't ask.
+notext Merge PR-1 into main?
 entity review id=r1 status=open
 # Update without a target. Both versions keep the complete comparison from their request.
 sh printf 'One more tip.\n' >> "$REPO/tips.md"

@@ -38,6 +38,7 @@ key ctrl+Return
 notext Ticket title
 within 30 sql SELECT state FROM outbox WHERE kind = 'issue.create' AND state != 'done' => failed
 shot refused
-click Keep as local
+# The error waits for the line about the first ticket to have had its turn.
+within 20 click Keep as local
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.title') = 'Refused in Linear' AND json_type(body, '$.remote') IS NULL => 1
 sql SELECT count(*) FROM outbox WHERE kind = 'issue.create' AND state = 'failed' => 0

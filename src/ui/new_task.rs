@@ -298,9 +298,14 @@ impl WorkspaceView {
 
     /// Says ticket `id` was made, with a way to its page.
     fn say_made(&self, id: TaskId, cx: &mut Context<Self>) {
-        let Some(key) = self.tasks.tasks().get(id).map(ar_tasks::Task::key) else { return };
+        let Some(task) = self.tasks.tasks().get(id) else { return };
+        let text = match &task.remote {
+            // Its host gives it its key later.
+            Some(remote) if remote.key.is_none() => format!("Made a {} ticket", remote.host.label()),
+            _ => format!("Made {}", task.key()),
+        };
         let view = cx.weak_entity();
-        let made = Outcome::success(format!("Made {key}")).action("Open", move |window, cx| {
+        let made = Outcome::success(text).action("Open", move |window, cx| {
             let _ = view.update(cx, |this, cx| this.open_page(super::trail::ticket(id), window, cx));
         });
         say(made, cx);

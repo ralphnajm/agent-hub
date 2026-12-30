@@ -358,7 +358,8 @@ const result = (turn: Turn) => turn.all("tool_end").map(({ output, isError }) =>
 test("a bot's command gives what it does in any other thread", async () => {
   using dir = folder();
   const long = "for i in $(seq 1 3000); do echo line $i; done";
-  for (const command of ["echo hi; echo no >&2", "true", "echo half; exit 3", "exit 1", long]) {
+  // stdout and stderr are two pipes: only the pause makes their order certain.
+  for (const command of ["echo hi; sleep 0.1; echo no >&2", "true", "echo half; exit 3", "exit 1", long]) {
     const text = `call bash ${JSON.stringify({ command })}`;
     const plain = await ask(dir.path, text);
     const bot = new Turn(dir.path);

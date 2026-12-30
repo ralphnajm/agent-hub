@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use ar_agents::mcp::Secret;
 use serde::{Deserialize, Serialize};
 
+use crate::bot_delete;
 use crate::ipc::{Envelope, Request};
 
 /// The variables a bot's session and scripts get.
@@ -195,7 +196,8 @@ pub struct Resolved {
 /// key belongs to, in the bot's own thread (`thread_of_bot`): the thread it
 /// names is replaced, so it can never act as another thread, another bot or
 /// a worker. A key that's unknown or ended is refused. A request without a
-/// key is as it was for the tool servers the app starts itself.
+/// key is as it was for the tool servers the app starts itself. Deleting a bot
+/// is refused to every key: it shouldn't run unattended.
 ///
 /// # Errors
 /// What to answer when the request is refused.
@@ -222,6 +224,10 @@ pub fn resolve(
     let thread = thread_of_bot(bot).ok_or_else(|| "The bot has no thread".to_owned())?;
     match envelope.request {
         Request::McpToken { .. } | Request::Activate { .. } => Err("A bot's key can't ask for that".into()),
+        // A key is what scripts call with, and no one may be watching those.
+        Request::Task { tool, .. } if tool == bot_delete::TOOL => {
+            Err("Scripts and shells can't delete a bot: call the bot_delete tool yourself, in a turn".into())
+        }
         request => Ok(Resolved { request: request.with_thread(thread), bot: Some(bot.to_owned()) }),
     }
 }
@@ -384,6 +390,19 @@ mod tests {
         for request in [Request::McpToken { server: "s".into(), rejected: None }, Request::Activate { repo: None }] {
             assert!(resolve(&keys, Envelope { key: Some(alice.clone()), request }, thread_of).is_err());
         }
+    }
+
+    #[test]
+    fn a_key_cant_delete_a_bot() {
+        let (keys, alice, _) = keys();
+        let request = || Request::Task {
+            thread: "alice-thread".into(),
+            tool: bot_delete::TOOL.into(),
+            arguments: serde_json::json!({"bot": "bob"}),
+        };
+        let err = resolve(&keys, Envelope { key: Some(alice), request: request() }, thread_of).unwrap_err();
+        assert!(err.contains("can't delete a bot"), "{err}");
+        assert!(resolve(&keys, Envelope { key: None, request: request() }, thread_of).is_ok());
     }
 
     #[test]

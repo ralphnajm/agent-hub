@@ -4,6 +4,7 @@
 
 pub mod app_usage;
 pub mod bot_create;
+pub mod bot_delete;
 pub mod bot_settings;
 pub mod cli;
 pub mod conversation;

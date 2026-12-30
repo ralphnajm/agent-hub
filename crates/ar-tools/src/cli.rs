@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::bot_delete;
 use crate::ipc::App;
 use crate::keys::{KEY_VARIABLE, Key, RUN_VARIABLE, SOCKET_VARIABLE};
 use crate::mcp::{self, AppHost, Host};
@@ -85,7 +86,9 @@ pub fn run_with<H: Host>(
     }
     let non_empty = |name: &str| env(name).filter(|value| !value.trim().is_empty());
     if command == "call" && list {
-        for tool in mcp::definitions(ToolRole::Bot).as_array().into_iter().flatten() {
+        // The app refuses a bot's key this one.
+        let tools = mcp::definitions(ToolRole::Bot);
+        for tool in tools.as_array().into_iter().flatten().filter(|tool| tool["name"] != bot_delete::TOOL) {
             say(out, tool["name"].as_str().unwrap_or_default());
             say(out, &format!("  {}", tool["description"].as_str().unwrap_or_default()));
             say(out, &format!("  input: {}", tool["inputSchema"]));
@@ -395,6 +398,7 @@ mod tests {
         let out = String::from_utf8(out).unwrap();
         assert_eq!(code, 0);
         assert!(out.contains("task_list\n") && out.contains("input: {\"") && out.contains("workspace_info"), "{out}");
+        assert!(out.contains("\nbot_create\n") && !out.contains("\nbot_delete\n"), "{out}");
     }
 
     #[test]

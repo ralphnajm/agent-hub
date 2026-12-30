@@ -1,4 +1,4 @@
-//! Tools for the app itself: settings, integrations and making a bot.
+//! Tools for the app itself: settings, integrations, and making and deleting a bot.
 //!
 //! They're open to every agent and bot. The settings and integration tools never reach a key.
 //! What an agent changes is said to the user in the status bar, and in the log with who made it.
@@ -15,6 +15,7 @@ use ar_store::bots::NewBot;
 use ar_tasks::{AgentSpec, Host, ThreadRef};
 use ar_tools::app_usage;
 use ar_tools::bot_create;
+use ar_tools::bot_delete;
 use ar_tools::integrations::{self, Call as IntegrationCall, Effects};
 use ar_tools::settings::{self, Call as SettingsCall, Options};
 
@@ -109,6 +110,24 @@ impl WorkspaceView {
             "thread": bot.thread,
         })
         .to_string())
+    }
+
+    /// Deletes a bot on behalf of the caller, as the app's Delete does.
+    pub(super) fn bot_delete_tool(
+        &mut self,
+        caller: &ThreadRef,
+        arguments: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let call = bot_delete::parse(arguments)?;
+        let itself = self.bot_of_thread(&caller.id).map(|bot| bot.id.as_str());
+        let bot = bot_delete::find(&self.bots, itself, &call.bot)?.clone();
+        let who = self.caller_name(caller);
+        let workers = self.running_workers(&bot).len();
+        self.delete_bot(&bot.id, call.let_workers_finish, cx)?;
+        tracing::info!(%who, thread = %caller.id, bot = %bot.id, "Deleted a bot for an agent");
+        say(Outcome::success(format!("{who} deleted the bot {}", bot.name)), cx);
+        Ok(bot_delete::answer(&bot, workers, call.let_workers_finish))
     }
 
     fn settings_call(&self, actor: &Actor, call: SettingsCall, cx: &App) -> Result<(String, Option<String>), String> {

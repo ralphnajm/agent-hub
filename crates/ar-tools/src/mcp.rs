@@ -23,7 +23,7 @@ use crate::names;
 use crate::projects;
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
-use crate::{bot_create, integrations, repo_checks, settings};
+use crate::{bot_create, bot_delete, integrations, repo_checks, settings};
 use ar_agents::mcp::{Server as SessionServer, Transport};
 use ar_agents::{AppTool, PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
@@ -40,7 +40,7 @@ pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
         .chain(role.tools())
         .chain(documents::NAMES)
         .chain(projects::NAMES)
-        .chain([&bot_create::TOOL])
+        .chain([&bot_create::TOOL, &bot_delete::TOOL])
         .chain(settings::NAMES)
         .chain(integrations::NAMES)
         .chain(repo_checks::NAMES)
@@ -117,6 +117,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "task_start" => shown("Started a task", None),
         "automation_create" => shown("Made an automation", None),
         bot_create::TOOL => shown("Made a bot", None),
+        bot_delete::TOOL => shown("Deleted a bot", None),
         "bot_settings_get" => shown("Read its own settings", None),
         "bot_settings_set" if input.get("id").and_then(Value::as_str) == Some("avatar") => {
             shown("Changed its avatar", None)
@@ -425,6 +426,7 @@ pub fn definitions(role: ToolRole) -> Value {
         list.extend(documents::definitions());
         list.extend(projects::definitions());
         list.push(bot_create::definition());
+        list.push(bot_delete::definition());
         list.extend(settings::definitions());
         list.extend(integrations::definitions());
         list.extend(repo_checks::definitions());
@@ -594,7 +596,7 @@ impl<H: Host> Server<H> {
                 if self.role.tools().contains(&tool)
                     || documents::NAMES.contains(&tool)
                     || projects::NAMES.contains(&tool)
-                    || tool == bot_create::TOOL
+                    || [bot_create::TOOL, bot_delete::TOOL].contains(&tool)
                     || settings::NAMES.contains(&tool)
                     || repo_checks::NAMES.contains(&tool)
                     || integrations::NAMES.contains(&tool) =>

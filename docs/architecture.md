@@ -2044,6 +2044,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `process_list`, `process_logs` | List the caller's thread's processes (or everyone's, `all`) with where each stands and its address, and read a process's output as plain text: its last lines, or what came since a cursor an earlier call gave. |
 | `process_stop` | Stops a process and what it started (SIGTERM, SIGKILL after 5 seconds): an agent its own thread's, a bot any. |
 | `bot_create` | Makes a new bot with its home and thread. Takes `name`, optional `instructions` (saved and sent as a first message from the caller), an optional enabled `agent` (`claude`, `codex` or `hub`; defaults as in New bot) and an optional `model` that agent offers. Answers with JSON fields `id`, `name`, `agent`, `home` and `thread` (for `thread_send`). The bot appears in the sidebar without opening it; an outcome in the status bar names its creator and offers to open it. Every role, including bot scripts through `agent-hub call`. |
+| `bot_delete` | Deletes another bot as the app's Delete does, through the same `WorkspaceView::delete_bot` (`src/ui/bot_delete.rs`): it stops, its home goes to the trash, its scripts stop and its automations no longer run, and its open tickets go to the operator if they have an agent and become unassigned otherwise. Takes `bot` (its id, `bot:<id>` or its exact name; one that's unknown or shared is refused with the list of bots) and `let_workers_finish` (the dialog's checkbox, but true by default; false stops its running workers). A bot can't delete itself. An outcome in the status bar says who deleted which bot. Every role, but not through `agent-hub call`: `keys::resolve` refuses it to a bot's key, so no script deletes one unattended. |
 | `bot_settings_get`, `bot_settings_set` | A bot only, and only its own settings: `avatar` reads `default`, `generated` or `image`, and is set to `"default"`, `"shuffle"` (the next generated look) or `{"image": "<path in its home>"}`. The user is told of a change. A picture is read in the background, so the call answers once it's kept. |
 | `usage_status` | The usage of each plan (`plans`, by `provider`) from the app's local copy: each window's share used and reset time, whether the plan is limited and until when, credits, banked resets. Every role has it. |
 | `app_usage` | A bot only: how the app itself is used, as totals over a range of days (`from` and `to`, both included; the last 7 days by default), with what never happened in it and the first day counted. Read-only. See [How the app is used](#how-the-app-is-used). |
@@ -2208,7 +2209,8 @@ A bot can call the app from its own shell and scripts, with no turn and no tool 
   `keys::resolve` settles the caller before the app looks at the request: a known key runs the
   request as that bot, with its thread put in place of whatever thread the request named, so the
   call has the bot's role and tools (never a worker's, never another bot's). An unknown or ended
-  key is refused, and a key can't ask for tokens or the window (`McpToken`, `Activate`).
+  key is refused, and a key can't ask for tokens or the window (`McpToken`, `Activate`)
+  or delete a bot (`bot_delete`).
 - **CLI.** `agent-hub call <tool> '<json>'` (`--json` for the raw result, `--list` for the tools
   and their schemas) runs the bot's tools through the tool server's own code
   (`ar_tools::mcp::call`) and exits 1 on a tool error, 2 on wrong use, 3 when the app refuses
@@ -2296,8 +2298,9 @@ Design: DOC-64 §5. Scripts are code the bot wrote, running unattended with the 
 the app bounds them.
 
 - **Same rights as the bot.** A call with a key is the bot's own tool call, in its own thread, with
-  its own role: a script can do what the bot's tools can, nothing more. Everything it does shows as
-  the bot's actions in ticket history and thread logs, so it can always be traced.
+  its own role: a script can do what the bot's tools can, except delete a bot, and nothing more.
+  Everything it does shows as the bot's actions in ticket history and thread logs, so it can always
+  be traced.
 - **Rate limit per key.** At most 60 calls a minute per bot (`ar_tools::keys::Guard`, a sliding
   minute, checked in `settle_caller` after the key resolves), and at most 5 live runs of the same
   script (`processes::RUNS_AT_ONCE`, checked in the transaction that starts or restarts the run).

@@ -1,0 +1,94 @@
+# Hubie deletes Trial with bot_delete, as Delete in the app does: Trial's turn and script stop, its home goes to the
+# trash, its automation runs no more and its tickets are handed over, while its running worker finishes. It can't delete
+# itself, a bot there isn't is refused with the list, and its shell can't delete one. Deleting Spare, whose thread is
+# open, stops its worker too when asked. Restored, Trial has its automation paused.
+# setup: for bot in hubie:Hubie:a trial:Trial:b spare:Spare:c; do IFS=: read -r id name n <<< "$bot"; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" "$XDG/data/agent-hub/bots/$id/scripts" && printf '{"version":3,"id":"%s","name":"%s","agent":"hub","access":"all","thread":"19d0000000%s-1-0","created":0}' "$id" "$name" "$n" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Help.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
+# setup: printf '#!/bin/sh\necho started\nsleep 607\n' > "$XDG/data/agent-hub/bots/trial/scripts/slow.sh" && chmod +x "$XDG/data/agent-hub/bots/trial/scripts/slow.sh"
+# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":2,"items":[{"id":"a1","name":"Slow check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"slow.sh"},"created":%s}]}' $((now - 600)) > "$XDG/data/agent-hub/bots/trial/automations.json"
+click Conversations
+text Start a chat
+# Trial: a worker on one ticket, another without an agent, a script and a turn, all going on.
+click Trial
+click Message Trial
+type hello trial
+key Return
+within 20 item OK: hello trial
+within 20 entity thread id=19d0000000b-1-0 state=idle
+sh python3 scripts/mcp-call.py "hello trial" task_create "{\"title\": \"Review the index\", \"purpose\": \"Work slowly.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
+sh python3 scripts/mcp-call.py "hello trial" task_create '{"title": "Think it over", "assignee": "bot:trial"}'
+rclick Slow check
+click Run now
+within 20 entity process name=scripts/slow.sh status=running
+click Message Trial
+type busy until stopped
+key Return
+within 20 item Working.
+entity thread id=19d0000000b-1-0 state=running
+# Spare: a worker too.
+click Spare
+click Message Spare
+type hello spare
+key Return
+within 20 item OK: hello spare
+within 20 entity thread id=19d0000000c-1-0 state=idle
+sh python3 scripts/mcp-call.py "hello spare" task_create "{\"title\": \"Sweep the docs\", \"purpose\": \"busy until stopped\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
+sh python3 scripts/mcp-call.py "hello spare" task_update '{"id": "t3", "status": "in_development"}'
+within 20 entity thread "title=Task AH-3: Sweep the docs" state=running
+click Hubie
+click Message Hubie
+type hello hubie
+key Return
+within 20 item OK: hello hubie
+within 20 entity thread id=19d0000000a-1-0 state=idle
+# Refused: a bot there isn't, itself, and any from its shell, which isn't told of the tool.
+click Message Hubie
+type call mcp__agent-hub__bot_delete {"bot":"Tria"}
+key Return
+within 20 item There's no bot \"Tria\". The bots: Hubie (bot:hubie), Spare (bot:spare), Trial (bot:trial)
+click Message Hubie
+type call mcp__agent-hub__bot_delete {"bot":"Hubie"}
+key Return
+within 20 item a bot can't delete itself
+sh out=$(python3 scripts/bot-shell.py hubie 'agent-hub call bot_delete "{\"bot\":\"Trial\"}"' 2>&1); test $? -eq 3 && grep -q "can't delete a bot" <<< "$out"
+sh python3 scripts/bot-shell.py hubie '! agent-hub call --list | grep -q "^bot_delete$"'
+sql SELECT count(*) FROM entities WHERE kind = 'bot' AND json_extract(body, '$.deleted') IS NOT NULL => 0
+# Trial goes, by name. Its worker starts just before, as its slow turn is to end by itself.
+sh python3 scripts/mcp-call.py "hello trial" task_update '{"id": "t1", "status": "in_development"}'
+within 20 entity thread "title=Task AH-1: Review the index" state=running
+click Message Hubie
+type call mcp__agent-hub__bot_delete {"bot":"Trial"}
+key Return
+text Hubie deleted the bot Trial
+shot deleted
+within 20 item Heard: Deleted the bot Trial (bot:trial). Its running worker finishes its ticket.
+sql SELECT group_concat(id) FROM entities WHERE kind = 'bot' AND json_extract(body, '$.deleted') IS NOT NULL => trial
+nofile data/agent-hub/bots/trial/instructions.md
+# Its turn was cut short, which its thread notes.
+within 20 entity thread id=19d0000000b-1-0 state=failed
+within 20 item The agent has stopped.
+within 20 entity process name=scripts/slow.sh status=exited
+sql SELECT json_extract(body, '$.stopped.by') FROM entities WHERE kind = 'process' AND json_extract(body, '$.name') = 'scripts/slow.sh' => bot_deleted
+entity task id=t1 assignee.type=person assignee.id=operator
+entity task id=t2 assignee.type=unassigned
+# The worker gets to the last step of its turn.
+within 40 item step 39.
+# Spare goes, by its id, with its worker, while its thread is open.
+click Spare
+text Message Spare
+sh python3 scripts/mcp-call.py "hello hubie" bot_delete '{"bot": "bot:spare", "let_workers_finish": false}' "Its running worker was stopped."
+text Hubie deleted the bot Spare
+notext Message Spare
+within 20 entity thread "title=Task AH-3: Sweep the docs" state=failed
+entity task id=t3 assignee.type=person assignee.id=operator
+shot all-gone
+# From Storage, Trial comes back with its home, its automation paused.
+click 25 845
+text Search settings
+click Storage settings
+text Deleted bots
+file data/agent-hub/trash/bots/trial/instructions.md Help.
+shot storage
+click last Restore
+sql SELECT group_concat(id) FROM entities WHERE kind = 'bot' AND json_extract(body, '$.deleted') IS NOT NULL => spare
+file data/agent-hub/bots/trial/instructions.md Help.
+entity automation name="Slow check" enabled=false

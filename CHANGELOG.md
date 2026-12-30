@@ -35,6 +35,7 @@ notes of its GitHub release.
 - Hub's chats are named for you with only Claude signed in too, by Haiku on your Claude plan.
 
 - Agents and bot scripts can make a bot with `bot_create`. It appears in the sidebar and starts on any instructions they give it. A notification says who made it and lets you open it.
+- Agents can delete a bot with `bot_delete` when you ask for it to go, with what Delete in the app does. Its running workers finish unless you say otherwise. A notification says who deleted it, and you can restore it from Settings > Storage. A bot can't delete itself, and scripts can't delete bots.
 
 - A ticket's planner runs on Hub: on the newest Opus, or on your default model when Claude isn't signed in, so a ChatGPT plan alone is enough. It has no tools that edit files, though its shell could still write. A ticket already being planned stays with the planner it has.
 - Settings > Models has a Default model: new chats, new bots and tickets without a model start on it. Until you choose one it's the newest Sol, or Claude's default when only Claude is signed in. What has started keeps its model when you change it.

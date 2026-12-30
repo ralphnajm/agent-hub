@@ -745,6 +745,9 @@ impl WorkspaceView {
         if tool == ar_tools::bot_create::TOOL {
             return self.bot_create_tool(&caller, arguments, cx);
         }
+        if tool == ar_tools::bot_delete::TOOL {
+            return self.bot_delete_tool(&caller, arguments, cx);
+        }
         // A bot's automations have tools of their own.
         if tool.starts_with("automation_") {
             let bot = self.bot_of_thread(thread).cloned().ok_or("Only bots have automations")?;

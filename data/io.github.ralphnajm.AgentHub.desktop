@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
 Name=Agent Hub
-GenericName=Coding Agents
-Comment=Work with the coding agents on your machine and review their work
+GenericName=Work Organizer
+Comment=Organize projects, tickets and reviews, and hand work to agents and bots
 Exec=agent-hub %f
 Icon=io.github.ralphnajm.AgentHub
 Terminal=false
-Categories=Development;
-Keywords=agent;ai;claude;chat;code;review;git;
+Categories=Development;ProjectManagement;
+Keywords=project;ticket;task;board;inbox;linear;github;review;git;automation;bot;agent;ai;chat;
 StartupNotify=true
 StartupWMClass=io.github.ralphnajm.AgentHub
 DBusActivatable=false

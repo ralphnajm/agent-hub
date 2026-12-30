@@ -4,7 +4,7 @@
 
 # Agent Hub
 
-**Run a team of coding agents. Stay the one who decides.**
+**One place to organize your work, and get it done.**
 
 [![CI](https://github.com/ralphnajm/agent-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/ralphnajm/agent-hub/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/ralphnajm/agent-hub?include_prereleases)](https://github.com/ralphnajm/agent-hub/releases)
@@ -12,44 +12,64 @@
 
 </div>
 
-One coding agent in a terminal is useful. Five of them, in five terminals, are a second job: who's working on what,
-who's stuck, what changed, what's ready to merge.
+Your tickets are in one tool, your pull requests in another, your documents in a third, and your AI chats in a few more.
+Keeping them in step is work of its own.
 
-Agent Hub is a desktop app that takes over that job. Say what you want. Bots split it into tickets, put Claude Code
-and Codex to work on them, check the results and come back with what needs you: a question, or a pull request.
+Agent Hub is a desktop app that brings them together. Plan projects and tickets, keep them in sync with Linear and
+GitHub, and hand any of the work to an agent, or to a bot that runs it for you. What needs you comes back to one inbox.
 
-![A bot's chat: it split a request into tickets, two agents are building, and one pull request waits](data/screenshots/bot.png)
+The aim is a single app for everything you use in a day. It isn't there yet, but this is what it does now.
+
+![The board: tickets by status, with who is working on them](data/screenshots/board.png)
 
 ## What you can do with it
 
-### Hand over a goal, not a prompt
+### Organize all your work
 
-Give a **bot** a purpose, such as looking after a repo or leading a project. It plans the work, hands tickets to
-agents, answers their questions, and reads what they built before you do. You talk to the bot; the bot talks to its
-team. It keeps its own memory and instructions, so next week it still knows what you decided and why.
+Projects with milestones, tickets with subtasks, labels, priorities and blockers, on a board or in lists you filter and
+save. Triage holds what just came in. Documents and plans sit beside the tickets they belong to, and one search finds
+all of it.
 
-### Get more done at once
+### Work across the tools you already use
 
-Every ticket gets its own agent in its own Git worktree, so several can work on the same repo without getting in each
-other's way. The board shows who's on what, what's blocked, and what waits on you.
+Linear and GitHub are built in. Linear tickets and projects sync both ways, so your team sees them move. GitHub pull
+requests that need you show up beside your own, and you comment on, approve and merge them there. Other tools connect
+through MCP servers, which you set up once.
 
-![The board: tickets by status, with the agents working on them](data/screenshots/board.png)
+### Hand off any ticket
+
+Assign a ticket to yourself, to an agent or to a bot: a feature to build, a bug to find, a question to research, a
+document to write. Agents work side by side, each on code in its own Git worktree, so none gets in another's way.
+
+### Put a bot in charge
+
+Give a **bot** a purpose, such as looking after a repo or leading a project. It splits goals into tickets, hands them
+out, answers questions, checks the results and brings you the decisions. It keeps its own memory and instructions, so
+next week it still knows what you decided and why.
+
+![A bot's chat: it split a request into tickets, two are being built, and one pull request waits](data/screenshots/bot.png)
+
+### Automate what repeats
+
+Automations start work on their own:
+
+- **On a schedule:** every 30 minutes, weekdays at 9:00, or once next Tuesday.
+- **When something happens:** a ticket changes status, a pull request is opened or merged, a document gets a new version,
+  files change in a repo.
+
+An automation can message a bot, make a ticket or run a script the bot wrote. Scripts take care of routine checks
+without using your AI plan, and call the bot only when something needs thought.
 
 ### One inbox for what needs you
 
 Questions, plans to approve, reviews and finished work arrive in one list. Pick an entry and the ticket, plan or pull
 request opens beside it: answer or approve it there, and go on to the next.
 
-### Agree on the plan before the code
+### Stay the one who decides
 
-Move a ticket to Planning and a planner reads your code and writes down how the work should go. Approve it, or send it
-back with a note. Building starts from a plan you agreed to.
-
-### Review agents the way you review people
-
-Finished work arrives as a pull request: the diff, the commits, and threads you can comment in. Request
-changes and the agent answers and fixes. Approve and it merges. Give a repo required checks, and nothing merges until
-they pass.
+Move a ticket to Planning to get a written plan first, and approve it or send it back with a note. Finished code arrives
+as a pull request with its diff, commits and comment threads. Request changes and they get made; approve and it merges.
+Give a repo required checks, and nothing merges until they pass, unless you say so.
 
 ![A pull request: the changed files, side by side](data/screenshots/review.png)
 
@@ -58,22 +78,11 @@ they pass.
 Open a repo on its commit graph: how its branches relate, which are ahead of their upstream or behind it, and what was
 committed last, with its tags, worktrees and stashes a click away. Search all of it by message, author, id or path.
 
-### Keep Linear and GitHub, skip the tab switching
+### Use the AI plans you already pay for
 
-Linear tickets and projects sync both ways, so an agent can work on a Linear ticket and your team sees it move. GitHub
-pull requests that need you show up beside your agents' own, and you can comment on, approve and merge them there.
-
-### Let it run without you
-
-Bots work on a schedule or when something happens: an agent finishes, or a pull request starts waiting on you. They can write
-small scripts for routine checks, which cost no tokens and wake the bot only when something needs thought. You get a
-notification when it's your turn.
-
-### Use the plans you already pay for
-
-Agent Hub runs Claude's and ChatGPT's models on the plans you have, with your own sign-ins. Pick a model for each chat,
-ticket and bot, and see what's left of each plan. When one hits its usage limit, its work waits for the reset, or you
-continue it on the other. Set up your MCP servers once, and every agent has them.
+Agent Hub works with your Claude and ChatGPT plans, with your own sign-ins. Pick a model for each chat, ticket and bot,
+and see what's left of each plan. When one hits its usage limit, its work waits for the reset, or you continue it on the
+other.
 
 ## Get started
 

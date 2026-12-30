@@ -4,18 +4,21 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>Agent Hub</name>
-  <summary>Work with the coding agents on your machine</summary>
+  <summary>Organize your work and get it done</summary>
   <description>
     <p>
-      Agent Hub is one app on top of the coding agents installed on your machine, such as
-      Claude Code. It drives them with your own login and settings: you chat with the agent in a
-      native window, follow every tool it uses, and allow or deny what it asks to run.
+      Agent Hub brings your projects, tickets, documents and pull requests together in one app.
+      It keeps them in sync with Linear and GitHub, and lets you hand any of the work to an agent,
+      or to a bot that runs it for you.
     </p>
     <ul>
-      <li>Finds the coding agents installed on your machine</li>
-      <li>Chat with an agent in a repo's folder, with its replies streamed as it writes</li>
-      <li>See each tool the agent uses, and allow or deny the ones it asks about</li>
+      <li>Plan projects, milestones and tickets on a board or in lists</li>
+      <li>Work with Linear tickets and GitHub pull requests beside your own</li>
+      <li>Assign work to agents, and let bots with their own memory lead it</li>
+      <li>Start work on a schedule or when something happens</li>
+      <li>Answer questions, approve plans and review results from one inbox</li>
     </ul>
+    <p>Agents need a Claude or a ChatGPT plan.</p>
   </description>
   <launchable type="desktop-id">io.github.ralphnajm.AgentHub.desktop</launchable>
   <provides>

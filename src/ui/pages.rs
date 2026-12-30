@@ -651,7 +651,7 @@ impl WorkspaceView {
             PageStep::Ticket { id } => self.tasks.tasks().key_of(TaskId(*id)),
             PageStep::PullRequest { id } => self.review_key(PullRequestId(*id)),
             PageStep::Document { key } => key.clone(),
-            PageStep::Thread(chat) => self.chat_title(chat).unwrap_or_else(|| "Thread".into()),
+            PageStep::Thread(chat) => self.chat_title(chat).unwrap_or_else(|| "Chat".into()),
             PageStep::Process { id, .. } => {
                 let shown = self.pages.processes.get(id).and_then(|(log, _)| log.read(cx).label(cx));
                 shown.unwrap_or_else(|| id.clone())

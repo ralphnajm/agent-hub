@@ -43,7 +43,7 @@ pub const FIELDS: [Field; 20] = [
     field("project", "Project", IconName::Cube, Kind::Choices, 3),
     field("repo", "Repo", IconName::Repo, Kind::Choices, 3),
     field("branch", "Branch or workspace", IconName::GitBranch, Kind::Choices, 3),
-    field("thread", "Linked thread", IconName::Chat, Kind::Choices, 3),
+    field("thread", "Linked chat", IconName::Chat, Kind::Choices, 3),
     field("content", "Content", IconName::TextQuote, Kind::Text, 3),
 ];
 
@@ -384,12 +384,12 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
         facts.threads.iter().filter(|(_, thread)| !thread.bots).collect();
     threads.sort_by(|a, b| a.1.title.cmp(&b.1.title).then(a.0.cmp(b.0)));
     let thread = [
-        Choice::new("any", "Has a thread", icon(IconName::Chat, Tone::Muted)),
-        Choice::new("none", "No thread", icon(IconName::ChatOff, Tone::Muted)),
+        Choice::new("any", "Has a chat", icon(IconName::Chat, Tone::Muted)),
+        Choice::new("none", "No chat", icon(IconName::ChatOff, Tone::Muted)),
     ]
     .into_iter()
     .chain(threads.into_iter().map(|(thread, facts)| {
-        let title = if facts.title.is_empty() { "New thread".to_owned() } else { facts.title.clone() };
+        let title = if facts.title.is_empty() { "New chat".to_owned() } else { facts.title.clone() };
         Choice { nested: true, ..Choice::new(thread_key(thread), title, Mark::None) }
     }))
     .collect();

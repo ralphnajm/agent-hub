@@ -21,7 +21,7 @@ use ar_data::app_usage::{Command, How};
 use ar_repo::fetch::Tracking;
 use ar_repo::refs::{Refs, Remote};
 use ar_store::git_fetch::{FetchAction, Fetches, fetchable};
-use ar_store::threads::relative_time;
+use ar_store::threads::ago;
 
 /// How the remotes of a repo stand, to show.
 #[derive(Debug, PartialEq, Eq)]
@@ -52,11 +52,7 @@ fn refused(remote: &Remote) -> Option<(String, String)> {
 }
 
 fn age(at: Option<i64>, now: i64) -> String {
-    match at.map(|at| relative_time(now, at)).as_deref() {
-        None => "Not fetched yet".to_owned(),
-        Some("now") => "Fetched just now".to_owned(),
-        Some(age) => format!("Fetched {age} ago"),
-    }
+    at.map_or_else(|| "Not fetched yet".to_owned(), |at| format!("Fetched {}", ago(now, at)))
 }
 
 /// How the remotes of `refs` stand at `now`: the first that failed, or else the one fetched

@@ -68,7 +68,7 @@ text Request changes · 1
 # The pull request is still open; a line comment is drafted for another round.
 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%Mention the wording.%' => 0
 click Overview
-click Add a comment…
+click Leave a comment…
 type Mention the wording.
 click Comment
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%Mention the wording.%' => 1

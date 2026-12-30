@@ -17,7 +17,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 use super::avatar::BotAvatar;
 use super::resize_handle::workspace_width;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Type, space};
 
 /// The main area is narrow under this.
 pub(super) const NARROW: f32 = 720.;
@@ -62,8 +62,8 @@ pub(super) fn breadcrumbs(crumbs: &[Crumb], window: &Window, cx: &App) -> AnyEle
         .flex_1()
         .min_w_0()
         .overflow_hidden()
-        .gap_1p5()
-        .text(Text::Sm, cx)
+        .gap(space::XS)
+        .typeset(Type::Body, cx)
         .text_color(muted);
     for (index, crumb) in crumbs.iter().enumerate() {
         if fold.contains(&index) {
@@ -104,7 +104,7 @@ fn link(index: usize, crumb: &Crumb, nearest: bool, most: gpui::Pixels, cx: &App
         .max_w(most)
         .min_w(px(24.))
         .h_7()
-        .gap_1p5()
+        .gap(space::S)
         .cursor_pointer()
         .hover(move |style| style.text_color(hover))
         .focus_visible(move |style| style.text_color(hover))
@@ -124,7 +124,7 @@ fn here(crumb: &Crumb, cx: &App) -> AnyElement {
         .aria_label(SharedString::from(format!("{full}, current page")))
         .flex_1()
         .min_w(px(48.))
-        .gap_1p5()
+        .gap(space::S)
         .children(mark(crumb))
         .child(
             div()
@@ -161,10 +161,10 @@ pub(super) fn bar(crumbs: &[Crumb], actions: Vec<AnyElement>, window: &Window, c
         .flex_1()
         .min_w_0()
         .h_full()
-        .pl_4()
-        .pr_2()
-        .gap_2()
-        .text(Text::Sm, cx)
+        .pl(space::L)
+        .pr(space::S)
+        .gap(space::XS)
+        .typeset(Type::Body, cx)
         .child(breadcrumbs(crumbs, window, cx))
         .when(!actions.is_empty(), |bar| bar.children(actions))
         .into_any_element()

@@ -73,6 +73,15 @@ notes of its GitHub release.
 
 ### Changed
 
+- The selected row looks the same in every list, a neutral fill that stays as it is under the pointer, and no other row looks like it. A thin blue ring shows where the keyboard is.
+- Comments on tickets and pull requests are sent with the round button chats have. It's off while there's nothing to send, and its shortcut is in its tooltip.
+- A project's tabs show their count beside the name, and the arrow keys move between them.
+- The column beside a page has the same color and headings everywhere, also beside a document and for a chat's files. A pull request's status, author and ticket are named rows under one heading.
+- A bot's settings say when its automations run in the words Upcoming uses, such as "Weekdays at 10:00". The edit box still takes the code.
+- One word for each thing: "chat" and "ticket" wherever some places said thread, conversation or task, and "ago" in every sentence with a time.
+- A long title wraps in New ticket instead of scrolling out of its box.
+- Picking a commit in Repos keeps the last one on screen until the new one is read, instead of growing its header a moment later, and opening a repo no longer flashes "Reading…".
+- Setup shows its progress as dots, and a project without updates and a repo without a commit picked say so in the middle.
 - Upcoming says less: an automation is its name and when it runs next, such as "Tomorrow 09:00 · repeats". Click it for what it does, its schedule in words and how many runs it has left. Its past runs and their output are no longer there; a bot is still told when its script fails.
 - Processes lists what's running, and what failed since Agent Hub started. The count is what's running, and a process with a local address shows that alone. Restart is on the process's page, no longer on its row.
 - In the Tickets sidebar, the + beside Tickets makes a ticket and a new one beside Projects makes a project. They're in the title bar only while the sidebar is hidden. The list of projects has no search field any more: Ctrl+P finds projects.

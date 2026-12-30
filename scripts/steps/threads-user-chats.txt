@@ -32,9 +32,9 @@ click AH-1 Tidy the readme
 text Leave a comment…
 shot task-page
 # A bot's thread has no row there: the ticket's menu opens it.
-notext Open thread Task AH-1: Tidy the readme
+notext Open chat Task AH-1: Tidy the readme
 click Ticket options
-click View worker thread
+click View worker chat
 # It opens over the ticket, to read, and isn't one of the chats.
 text Works for Watcher
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 0

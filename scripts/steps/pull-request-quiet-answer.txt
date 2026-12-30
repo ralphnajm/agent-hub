@@ -14,8 +14,8 @@ sh python3 scripts/mcp-call.py "hello watcher PR-1" task_create "{\"title\":\"Ch
 sh python3 scripts/mcp-call.py "hello watcher PR-1" pull_request_open "{\"ticket\":\"t1\",\"repo\":\"$REPO\",\"branch\":\"work\",\"target\":\"main\",\"title\":\"Check the demo\",\"summary\":\"Adds a line to the demo.\"}" "Pull request PR-1 is open for the operator"
 entity review id=r1 requester.id=19d0000000a-1-0
 click last PR-1
-text Add a comment…
-click Add a comment…
+text Leave a comment…
+click Leave a comment…
 type Quiet review answer
 key ctrl+Return
 text You commented: Quiet review answer
@@ -41,7 +41,7 @@ notext pull request PR-1
 shot answered
 click last PR-1
 text Watcher commented: The answer belongs here.
-click Add a comment…
+click Leave a comment…
 type Quiet review fallback
 key ctrl+Return
 text You commented: Quiet review fallback

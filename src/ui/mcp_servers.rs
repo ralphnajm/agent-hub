@@ -5,7 +5,7 @@
 //! isn't listed, being an integration of its own (`crate::ui::settings`). How
 //! each server is doing is what the app's own probe last found, the same for
 //! every agent (`crate::mcp_probe`, read from `ar_store::mcp::McpState`); a
-//! change reaches new sessions and a thread's next resume.
+//! change reaches new sessions and a chat's next resume.
 
 use std::collections::BTreeMap;
 
@@ -192,9 +192,9 @@ impl Render for McpServersView {
             }
         });
         let applies = if crate::mcp::kept() == crate::mcp::Kept::File {
-            "Changes apply to new sessions and a thread's next resume. No keyring was found: secret values are in a file only you can read."
+            "Changes apply to new sessions and a chat's next resume. No keyring was found: secret values are in a file only you can read."
         } else {
-            "Changes apply to new sessions and a thread's next resume."
+            "Changes apply to new sessions and a chat's next resume."
         };
         v_flex()
             .gap_2()

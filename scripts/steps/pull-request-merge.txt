@@ -61,5 +61,5 @@ text Collapse README.md
 click Overview
 text You asked for the merge, without a review
 # Merged, its conversation still takes comments, as a merged pull request's does.
-text Add a comment…
+text Leave a comment…
 shot overview

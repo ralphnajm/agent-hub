@@ -67,7 +67,7 @@ impl Kind {
         match self {
             Self::File => "Files",
             Self::Folder => "Folders",
-            Self::Thread => "Threads",
+            Self::Thread => "Chats",
             Self::Subagent => "Agents",
             Self::Command => "Commands",
             Self::Skill => "Skills",

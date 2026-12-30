@@ -56,7 +56,7 @@ impl ChatView {
         }
         // The whole thread is searched: what's earlier comes to hand first.
         self.runner.update(cx, ThreadRunner::load_all);
-        let bar = FindBar::open("Find in thread", window, cx);
+        let bar = FindBar::open("Find in chat", window, cx);
         let events = cx.subscribe_in(&bar, window, |this, bar, event, window, cx| match event {
             FindEvent::Changed => {
                 if let Some(find) = &mut this.find {

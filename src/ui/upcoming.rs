@@ -236,7 +236,7 @@ impl WorkspaceView {
         let (doing, what, purpose) = match &automation.action {
             Action::Message { text } => ("Sends the bot:", text.clone(), None),
             Action::CreateTask { title, purpose, .. } => {
-                ("Makes a task:", title.clone(), Some(purpose.clone()).filter(|purpose| !purpose.is_empty()))
+                ("Makes a ticket:", title.clone(), Some(purpose.clone()).filter(|purpose| !purpose.is_empty()))
             }
             Action::RunScript { args, .. } => {
                 let label = automation.action.script_label().unwrap_or_default();

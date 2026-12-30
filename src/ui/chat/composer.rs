@@ -21,6 +21,7 @@ use crate::runner::ThreadRunner;
 use crate::ui::attachments::{self, Clipped, Pasted};
 use crate::ui::avatar::{BotAvatar, bot_name};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::parts::send_button;
 use crate::ui::sidebar::path_name;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::subscriptions::{self as sign_in, Provider, Spot};
@@ -517,24 +518,15 @@ impl ChatView {
                                     }))
                             });
                             let send = (!busy || can_send || recording).then(|| {
-                                let button = Button::new("send")
-                                    .icon(icon(IconName::ArrowUp, IconSize::Lg))
-                                    .primary()
-                                    .rounded_full();
                                 if recording {
-                                    return button
-                                        .accessibility_label("Transcribe and send")
-                                        .tooltip("Transcribe and send")
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    return send_button("send", "Transcribe and send", "Enter").on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             this.stop_recording(true, window, cx);
-                                        }));
+                                        },
+                                    ));
                                 }
-                                button
-                                    .tooltip(if busy && !self.thread(cx).steers() {
-                                        "Send after this turn"
-                                    } else {
-                                        "Send"
-                                    })
+                                let later = busy && !self.thread(cx).steers();
+                                send_button("send", if later { "Send after this turn" } else { "Send" }, "Enter")
                                     .disabled(!can_send)
                                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                             });

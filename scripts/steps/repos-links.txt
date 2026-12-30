@@ -8,8 +8,8 @@ click Repos
 click demo · main
 # In the graph, on the branches' labels.
 text Branch hub-task-ah-1-check-who-signs-in, pull request PR-1, ticket AH-1
-text Branch signup, ticket WW-9514, thread Sign up
-text Branch dark, thread Try a dark theme
+text Branch signup, ticket WW-9514, chat Sign up
+text Branch dark, chat Try a dark theme
 text Branch greeting, pull request PR-2, ticket AH-2
 text Branch idea
 text Current branch main
@@ -28,8 +28,8 @@ textcount 1 Open pull request PR-2
 # The dropdown, with its worktrees.
 click Branches: main
 text hub-task-ah-1-check-who-signs-in · no upstream · pull request PR-1 · ticket AH-1
-text signup · 1 ahead of main · ticket WW-9514 · thread Sign up
-text dark · no upstream · thread Try a dark theme
+text signup · 1 ahead of main · ticket WW-9514 · chat Sign up
+text dark · no upstream · chat Try a dark theme
 text greeting · no upstream · pull request PR-2 · ticket AH-2
 text idea · no upstream
 text main · no upstream
@@ -71,7 +71,7 @@ text Local (1)
 settled
 click 780 116
 text Delete ticket
-text Open thread Sign up
+text Open chat Sign up
 settled
 shot ticket
 key Escape
@@ -81,9 +81,9 @@ key Escape
 click Repos
 click Open ticket WW-9514
 text Delete ticket
-text Open thread Sign up
+text Open chat Sign up
 key Escape
-click Open thread Try a dark theme
+click Open chat Try a dark theme
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'chat' AND body LIKE '%19d0000000c-1-0%' => 1
 # From the commit panel too.
 click Repos
@@ -95,7 +95,7 @@ notext Approve
 key Escape
 click Repos
 # A ticket the chat takes on shows by itself, before the chat.
-text Branch dark, thread Try a dark theme
+text Branch dark, chat Try a dark theme
 sh python3 scripts/mcp-call.py "Try a dark theme" task_create '{"title": "Darker colors"}'
 sh python3 scripts/mcp-call.py "Try a dark theme" task_attach '{"id": "t3", "executing": true}' in_development
-text Branch dark, ticket AH-3, thread Try a dark theme
+text Branch dark, ticket AH-3, chat Try a dark theme

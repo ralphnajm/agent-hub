@@ -66,7 +66,7 @@ shot ended
 # Find floats over the corner, with no count until something is looked for.
 mark
 key ctrl+f
-text Find in thread
+text Find in chat
 notext 0 matches
 unchanged 467 50 430 650
 type point 3 of
@@ -74,7 +74,7 @@ text 1 of 1
 settled
 shot found
 key Escape
-notext Find in thread
+notext Find in chat
 # Two chats at work keep their order in the list, however often each is saved.
 click Start a chat
 textmatch Choose workspace: .*

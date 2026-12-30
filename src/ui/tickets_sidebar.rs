@@ -5,21 +5,22 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, Context, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::ContextMenuExt as _;
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, v_flex};
 
 use super::board::{Rail, Showing};
 use super::filter::quick::{self, OnQuick, QuickEdit};
 use super::filter::{Clock, QuickFilter, Tone};
+use super::parts::{SidebarRow, muted_ink, sidebar_heading};
 use super::task_filters::{Facts, view_count, view_icon};
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Type, space};
 use ar_data::app_usage::{Command, How};
 use ar_tasks::projects::{Project, ProjectId, ProjectStatus};
 
@@ -90,7 +91,6 @@ impl WorkspaceView {
 
     /// The sidebar: the views of all tickets, then the projects in progress and All projects.
     pub(super) fn render_tickets_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let page = self.tickets_page();
         let open = self.open_project().filter(|_| page == TicketsPage::Project).map(|project| project.id);
         let started: Vec<&Project> = self
@@ -112,21 +112,16 @@ impl WorkspaceView {
             started.iter().map(|project| self.sidebar_project_row(project, open == Some(project.id), cx)).collect();
         v_flex()
             .w_full()
-            .gap_0p5()
-            .child(Self::sidebar_heading("Tickets", new_ticket, cx))
+            .child(sidebar_heading("Tickets", Some(new_ticket.into_any_element()), cx))
             .children(self.sidebar_views(cx))
-            .child(Self::sidebar_heading("Projects", self.new_project_button(cx), cx).pt_4())
+            .child(sidebar_heading("Projects", Some(self.new_project_button(cx)), cx).mt(space::L))
             .children(projects)
             .child(
-                sidebar_row(
-                    "sidebar-all-projects",
-                    page == TicketsPage::Projects || (page == TicketsPage::Project && !listed),
-                    cx,
-                )
-                .aria_label("All projects")
-                .on_click(cx.listener(|this, _, window, cx| this.show_all_projects(window, cx)))
-                .child(icon(IconName::Ellipsis, IconSize::Sm).text_color(theme.muted_foreground))
-                .child(div().flex_1().min_w_0().truncate().child("All projects")),
+                SidebarRow::new("sidebar-all-projects", "All projects")
+                    .selected(page == TicketsPage::Projects || (page == TicketsPage::Project && !listed))
+                    .leading(icon(IconName::Cube, IconSize::Md))
+                    .build(cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_all_projects(window, cx))),
             )
             .into_any_element()
     }
@@ -164,18 +159,18 @@ impl WorkspaceView {
         let id = view.id.clone();
         let name = SharedString::from(view.name.clone());
         let label = count.map_or_else(|| name.clone(), |(count, _)| format!("{name}, {count}").into());
-        let row = sidebar_row(SharedString::from(format!("sidebar-view-{id}")), selected, cx)
+        let mut row = SidebarRow::new(SharedString::from(format!("sidebar-view-{id}")), name)
+            .selected(selected)
+            .leading(icon(view_icon(&view.id), IconSize::Md));
+        if let Some((count, tone)) = count {
+            let color = if tone == Tone::Warning { theme.warning } else { muted_ink(selected, cx) };
+            let count = SharedString::from(count.to_string());
+            row = row.trailing(div().flex_none().typeset(Type::Count, cx).text_color(color).child(count));
+        }
+        let row = row
+            .build(cx)
             .aria_label(label)
-            .on_click(cx.listener(move |this, _, window, cx| this.open_view(id.clone(), window, cx)))
-            .child(icon(view_icon(&view.id), IconSize::Sm).text_color(theme.muted_foreground))
-            .child(div().flex_1().min_w_0().truncate().child(name))
-            .children(count.map(|(count, tone)| {
-                div()
-                    .flex_none()
-                    .text(Text::Xs, cx)
-                    .text_color(if tone == Tone::Warning { theme.warning } else { theme.muted_foreground })
-                    .child(SharedString::from(count.to_string()))
-            }));
+            .on_click(cx.listener(move |this, _, window, cx| this.open_view(id.clone(), window, cx)));
         if !quick::is_pinned(&view.id) {
             return row.into_any_element();
         }
@@ -187,56 +182,24 @@ impl WorkspaceView {
     }
 
     fn sidebar_project_row(&self, project: &Project, selected: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let id = project.id;
         let (all, done) = self.project_counts(id);
-        sidebar_row(SharedString::from(format!("sidebar-project-{}", id.key())), selected, cx)
+        let mut row =
+            SidebarRow::new(SharedString::from(format!("sidebar-project-{}", id.key())), project.name.clone())
+                .selected(selected)
+                .leading(Self::project_mark(project, cx));
+        let marks = self.project_host_slot(project, cx).into_iter();
+        for mark in marks.chain(self.project_health_mark("sidebar-project-health", id, cx)) {
+            row = row.trailing(mark);
+        }
+        if all > 0 {
+            let count = SharedString::from(format!("{done}/{all}"));
+            row = row
+                .trailing(div().flex_none().typeset(Type::Count, cx).text_color(muted_ink(selected, cx)).child(count));
+        }
+        row.build(cx)
             .aria_label(SharedString::from(format!("Project {}", project.name)))
             .on_click(cx.listener(move |this, _, window, cx| this.select_project(id, window, cx)))
-            .child(Self::project_mark(project, cx))
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(project.name.clone())))
-            .children(self.project_host_slot(project, cx))
-            .children(self.project_health_mark("sidebar-project-health", id, cx))
-            .when(all > 0, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(format!("{done}/{all}"))),
-                )
-            })
             .into_any_element()
     }
-
-    /// A heading of the sidebar, with the `+` that makes what it lists.
-    fn sidebar_heading(name: &'static str, new: impl IntoElement, cx: &Context<Self>) -> gpui::Div {
-        h_flex()
-            .pl_3()
-            .pr_2()
-            .pb_1()
-            .justify_between()
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().muted_foreground).child(name))
-            .child(new)
-    }
-}
-
-/// A row of the sidebar, clickable as a whole.
-fn sidebar_row(
-    id: impl Into<gpui::ElementId>,
-    selected: bool,
-    cx: &Context<WorkspaceView>,
-) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme().clone();
-    h_flex()
-        .id(id)
-        .role(gpui::Role::ListItem)
-        .mx_1()
-        .px_2()
-        .min_h_8()
-        .gap_2()
-        .rounded_md()
-        .cursor_pointer()
-        .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-        .hover(move |style| style.bg(theme.sidebar_accent))
 }

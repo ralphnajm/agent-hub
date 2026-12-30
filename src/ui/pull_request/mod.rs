@@ -878,7 +878,7 @@ pub(crate) fn facts(review: &PullRequest, now: i64) -> String {
         open => facts.push(format!("{open} open threads")),
     }
     let updated = request.last_activity().unwrap_or(review.created);
-    facts.push(format!("updated {}", ar_store::threads::relative_time(now, updated)));
+    facts.push(format!("updated {}", ar_store::threads::ago(now, updated)));
     facts.join(" · ")
 }
 
@@ -997,7 +997,7 @@ mod tests {
     fn a_review_says_where_it_stands_once() {
         let mine = review(Party::operator());
         assert_eq!(state_words(&mine), "Waiting on you");
-        assert_eq!(facts(&mine, 1_000 + 4 * 60), "updated 4m");
+        assert_eq!(facts(&mine, 1_000 + 4 * 60), "updated 4m ago");
         let bots = review(Party::Bot { id: "hubie".to_owned() });
         assert_eq!(state_words(&bots), "Review requested");
         let mut merged = mine;

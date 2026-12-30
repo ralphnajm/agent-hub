@@ -49,6 +49,7 @@ mod notifications;
 mod orb;
 mod outcomes;
 mod pages;
+mod parts;
 mod places;
 mod planner;
 mod privacy;

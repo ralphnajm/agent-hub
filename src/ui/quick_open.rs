@@ -683,7 +683,7 @@ impl QuickOpen {
                 Tab::Tickets => "No tickets",
                 Tab::Documents => "No documents",
                 Tab::Reviews => "No pull requests",
-                Tab::Conversations => "No conversations",
+                Tab::Conversations => "No chats",
                 Tab::Projects => "No projects",
                 Tab::Settings => "No settings",
             })

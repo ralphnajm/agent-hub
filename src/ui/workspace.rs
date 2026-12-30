@@ -665,7 +665,7 @@ impl WorkspaceView {
             automation_form: None,
             unavailable_told: HashSet::new(),
             reviews_page: super::pull_requests_page::PullRequestsPage::new(&review_history_query, window, cx),
-            projects_page: super::projects_page::ProjectsPage::new(),
+            projects_page: super::projects_page::ProjectsPage::new(cx),
             shown: None,
         };
         this.show_tickets(TicketScope::All, window, cx);

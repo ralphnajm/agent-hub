@@ -26,10 +26,12 @@ use crate::clock::now;
 use crate::runner::ContinueWith;
 use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::parts::Selectable as _;
 use crate::ui::sizes::{BOT_AVATAR_LARGE, IconSize, SizeExt as _, Text};
 use ar_agents::AgentKind;
 use ar_profiles::picture::read_square_png;
-use ar_store::automations::{Action, Automation, describe_trigger};
+use ar_store::automation_events::event_words;
+use ar_store::automations::{Action, Automation, Trigger, at_words, describe_trigger, schedule_words};
 use ar_store::bots::{Bot, MEMORY_CAP};
 use ar_store::threads::relative_time;
 use ar_tools::bot_settings::{self, Call};
@@ -272,19 +274,31 @@ impl WorkspaceView {
             .iter()
             .enumerate()
             .map(|(index, automation)| {
-                let next =
-                    automation.next_run(now(), &zone).and_then(|at| jiff::Timestamp::from_second(at).ok()).map_or_else(
-                        || {
-                            if matches!(automation.trigger, ar_store::automations::Trigger::On { .. })
-                                && automation.enabled
-                            {
-                                "on its event".to_owned()
-                            } else {
-                                "not again".to_owned()
-                            }
+                // As Upcoming says them, beside the bot's chat.
+                let schedule = match &automation.trigger {
+                    Trigger::On { event, filters } => event_words(event, filters, &|id| self.event_name(id)),
+                    Trigger::Once { at } => at_words(*at, now(), &zone),
+                    trigger => schedule_words(trigger, &zone),
+                };
+                let next = automation.next_run(now(), &zone);
+                let next = match &automation.trigger {
+                    _ if !automation.enabled => Some("Paused".to_owned()),
+                    // Its words say when, or what it waits for.
+                    Trigger::On { .. } | Trigger::Once { .. } if !automation.finished() => None,
+                    _ => Some(next.map_or_else(
+                        || "Doesn't run again".to_owned(),
+                        |at| {
+                            let at =
+                                at_words(at, now(), &zone).replace("Today", "today").replace("Tomorrow", "tomorrow");
+                            format!("Next {at}")
                         },
-                        |at| format!("next {}", at.to_zoned_datetime(zone.clone()).strftime("%a %d %b %H:%M")),
-                    );
+                    )),
+                };
+                let ran = match automation.max_runs {
+                    Some(max) => format!("Ran {} of {max}", automation.runs),
+                    None => format!("Ran {}", automation.runs),
+                };
+                let facts = next.into_iter().chain([ran]).collect::<Vec<_>>().join(" · ");
                 let (toggled, run, edited, deleted) =
                     (automation.clone(), automation.clone(), automation.clone(), automation.id.clone());
                 let (bot_run, bot_toggle, bot_delete) = (bot.clone(), bot.clone(), bot.clone());
@@ -357,20 +371,20 @@ impl WorkspaceView {
                     )
                     .child(
                         div()
-                            .font_family(theme.mono_font_family.clone())
+                            .id(("automation-schedule", index))
+                            .role(gpui::Role::Label)
+                            .aria_value(schedule.clone())
                             .text_color(theme.muted_foreground)
-                            .child(SharedString::from(describe_trigger(&automation.trigger, &zone))),
+                            .child(SharedString::from(schedule)),
                     )
                     .child(
-                        h_flex()
-                            .gap_2()
+                        div()
+                            .id(("automation-facts", index))
+                            .role(gpui::Role::Label)
+                            .aria_value(facts.clone())
                             .text(Text::Xs, cx)
                             .text_color(theme.muted_foreground)
-                            .child(SharedString::from(next))
-                            .child(SharedString::from(match automation.max_runs {
-                                Some(max) => format!("ran {} of {max}", automation.runs),
-                                None => format!("ran {}", automation.runs),
-                            })),
+                            .child(SharedString::from(facts)),
                     )
                     .into_any_element()
             })
@@ -718,9 +732,7 @@ impl WorkspaceView {
                 .rounded_md()
                 .tab_index(0)
                 .cursor_pointer()
-                .when(selected, |row| row.bg(theme.sidebar_accent))
-                .hover(|style| style.bg(theme.sidebar_accent))
-                .focus_visible(|style| style.bg(theme.sidebar_accent))
+                .selectable(selected, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_memory_file(&file, window, cx)))
                 .child(icon(IconName::File, IconSize::Sm).text_color(theme.muted_foreground))
                 .child(

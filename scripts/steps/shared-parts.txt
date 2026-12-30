@@ -1,0 +1,90 @@
+# The parts every screen shares: the selected row, which stays selected under the pointer and looks
+# like no other; tabs the arrows move between; and Send, the same in a chat, a ticket and a pull
+# request, off while there's nothing to send.
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
+# env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1
+text Approve
+# A pull request's box.
+click Overview
+text You pushed 1 commit
+# Its facts are under one heading, each by its name.
+text Properties
+text Status
+text Author
+text Branches
+disabled Comment
+described Comment => Enter)
+click Leave a comment…
+type Reads well.
+enabled Comment
+shot pull-request
+click Comment
+text You commented: Reads well.
+disabled Comment
+# A chat's.
+click Conversations
+click Start a chat
+disabled Send
+type hello there
+enabled Send
+described Send => Send (Enter)
+shot chat
+click Send
+within 30 item hello there
+# Tickets' sidebar: one row is selected, and the pointer changes only the others.
+click Tickets
+key n
+text Ticket title
+type Ship the parts
+key ctrl+Return
+within 9 entity task "title=Ship the parts"
+click All projects
+text New project
+move 700 600
+settled
+mark
+# The pointer on the selected row changes nothing in it.
+move 200 362
+# Nothing to observe: it must not change.
+wait 400
+unchanged 56 344 312 36
+shot rows-selected
+move 200 98
+changed 56 80 312 36
+unchanged 56 344 312 36
+shot rows-hovered
+move 700 600
+restored 56 40 312 345
+# A ticket's box.
+click All tickets
+click AH-1 Ship the parts
+text Leave a comment…
+disabled Comment
+click Leave a comment…
+type Looks right.
+enabled Comment
+shot ticket
+click Comment
+# The box is empty again.
+disabled Comment
+# A project's tabs: a click, then the arrows, which stop at the ends.
+click All projects
+click New project
+type Website
+key Return
+text Project tickets
+settled
+click Project updates
+text No updates
+shot no-updates
+# The keyboard is on the group: a click between its tabs puts it there.
+click Project tickets
+notext No updates
+click 466 61
+key Right
+text Edit project name
+key Right Right
+text No updates
+shot tabs
+key Left Left Left
+text Search tickets

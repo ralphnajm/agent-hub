@@ -31,6 +31,7 @@ use crate::data::Live;
 use crate::ui::avatar::Who;
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::parts::Selectable as _;
 use crate::ui::resize_handle::{Split, pane_visible};
 use crate::ui::syntax;
 
@@ -830,8 +831,7 @@ impl FilesPanel {
                 .gap_2()
                 .rounded_md()
                 .cursor_pointer()
-                .hover(|style| style.bg(theme.accent))
-                .when(open == Some(file.path.as_str()), |row| row.bg(theme.sidebar_accent))
+                .selectable(open == Some(file.path.as_str()), cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_file(&path, window, cx)))
                 .child(kind_badge(file.kind, cx))
                 .child(
@@ -921,8 +921,7 @@ impl FilesPanel {
                 .gap_1p5()
                 .rounded_md()
                 .cursor_pointer()
-                .hover(|style| style.bg(theme.accent))
-                .when(!entry.is_dir && open.as_deref() == Some(entry.path.as_str()), |row| row.bg(theme.sidebar_accent))
+                .selectable(!entry.is_dir && open.as_deref() == Some(entry.path.as_str()), cx)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if entry.is_dir {
                         this.toggle_dir(path.clone(), cx);
@@ -1263,9 +1262,9 @@ impl Render for FilesPanel {
             .p_2()
             .gap_2()
             .text(Text::Sm, cx)
-            .bg(theme.sidebar)
+            .bg(theme.background)
             .border_l_1()
-            .border_color(theme.sidebar_border)
+            .border_color(theme.border)
             .child(tabs)
             .child(div().flex_1().min_h_0().child(content))
     }

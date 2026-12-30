@@ -521,8 +521,8 @@ impl WorkspaceView {
     /// The threads of ticket `id` by the label that opens each, when it's a bot's.
     fn bot_threads(&self, id: TaskId) -> Option<Vec<(&'static str, ThreadRef)>> {
         let task = self.tasks.tasks().get(id).filter(|task| matches!(task.works_for(), Assignee::Bot { .. }))?;
-        let worker = task.threads.executing.clone().map(|thread| ("View worker thread", thread));
-        let planner = task.threads.planner.clone().map(|thread| ("View planner thread", thread));
+        let worker = task.threads.executing.clone().map(|thread| ("View worker chat", thread));
+        let planner = task.threads.planner.clone().map(|thread| ("View planner chat", thread));
         Some(worker.into_iter().chain(planner).collect())
     }
 
@@ -710,15 +710,7 @@ impl WorkspaceView {
             .items_center()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .id("view-tabs")
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1p5()
-                    .overflow_x_scroll()
-                    .children(self.project_tabs(id, cx)),
-            )
+            .child(div().flex_1().min_w_0().child(self.project_tabs(id, cx)))
             .children(self.view_buttons(cx))
             .into_any_element()
     }

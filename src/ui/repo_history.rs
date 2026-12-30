@@ -20,6 +20,7 @@ use crate::clock::now;
 use crate::data::Live;
 use crate::ui::avatar::{self, Who};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::parts::{Selectable as _, muted_ink};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Entity as _;
 use ar_profiles::CommitAuthor;
@@ -280,14 +281,13 @@ pub(super) fn commit_row(
         .tab_index(0)
         .cursor_pointer()
         .aria_selected(picked)
-        .hover(|row| row.bg(theme.list_hover))
-        .when(picked, |row| row.bg(theme.list_active))
+        .selectable(picked, cx)
         .child(div().truncate().child(subject))
         .child(
             h_flex()
                 .gap_2()
                 .text(Text::Xs, cx)
-                .text_color(theme.muted_foreground)
+                .text_color(muted_ink(picked, cx))
                 .child(who.when(path.is_some(), |who| who.flex_none().max_w_1_2()))
                 .children(path.map(|path| div().min_w_0().truncate().child(SharedString::from(path))))
                 .child(div().flex_1())

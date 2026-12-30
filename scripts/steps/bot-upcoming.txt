@@ -79,3 +79,12 @@ rclick Check in
 click Run now
 entity automation name="Check in" runs=3
 within 10 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%Automation a2 (Check in): Look over the open tasks%' AND body NOT LIKE '%Scheduled for%' => 1
+# The bot's settings say the same schedules in the same words.
+rclick Watcher
+click Settings
+text Weekdays at 10:00
+textmatch Next (today|tomorrow|[A-Z][a-z]{2}) 10:00 · Ran 0
+text At :00 and :35 every hour
+text Paused · Ran 0
+notext cron 0 10 * * 1-5
+shot settings

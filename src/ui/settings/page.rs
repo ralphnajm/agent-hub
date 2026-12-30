@@ -24,6 +24,7 @@ use super::{Change, changes, store};
 use crate::config;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
+use crate::ui::parts::Selectable as _;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Provider};
@@ -513,19 +514,10 @@ impl SettingsPage {
                 .rounded(theme.radius)
                 .tab_index(0)
                 .cursor_pointer()
-                .text_color(if selected { theme.foreground } else { theme.muted_foreground })
-                .when(selected, |this| this.bg(theme.primary.opacity(0.15)))
-                .hover(|this| this.bg(theme.sidebar_accent))
-                .focus_visible(|this| this.bg(theme.sidebar_accent))
-                .active(|this| this.bg(theme.secondary_active))
+                .text_color(theme.muted_foreground)
+                .selectable(selected, cx)
                 .child(icon(tab_icon(tab), IconSize::Md))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                        .child(tab.label()),
-                )
+                .child(div().min_w_0().truncate().child(tab.label()))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_tab(tab, window, cx)))
         });
         v_flex().w_full().px_1().gap_0p5().children(tabs).into_any_element()

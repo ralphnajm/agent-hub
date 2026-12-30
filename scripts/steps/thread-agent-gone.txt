@@ -53,7 +53,7 @@ shot diff
 click Mark done
 entity thread "title=editfile notes.txt" state=done
 click 130 848                 # History
-text Conversation history
+text Chat history
 type zirconium
 text editfile notes.txt
 shot found

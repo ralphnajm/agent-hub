@@ -12,6 +12,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::Documents;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::parts::{Selectable as _, muted_ink};
 use crate::ui::sidebar::{chevron, matches_query};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::ui_state::SidebarGroup;
@@ -199,7 +200,8 @@ impl Documents {
         let id = folder.id;
         let group = SidebarGroup::DocFolder(id.0);
         let open = self.is_open(&group);
-        let selected = self.target == Some(id);
+        // Where a new document goes, unless one is open: that one is marked then.
+        let selected = self.target == Some(id) && self.open(cx).is_none();
         let renaming = self.renaming.as_ref().filter(|renaming| renaming.id == id).map(|r| r.input.clone());
         let view = cx.weak_entity();
         let empty = !self.library.docs.iter().any(|doc| doc.folder == Some(id))
@@ -219,8 +221,7 @@ impl Documents {
             .rounded_md()
             .tab_index(0)
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .hover(|style| style.bg(theme.sidebar_accent))
+            .selectable(selected, cx)
             .drag_over::<Dragged>(|style, _, _, cx| {
                 style.bg(cx.theme().sidebar_accent).border_1().border_color(cx.theme().ring)
             })
@@ -242,7 +243,7 @@ impl Documents {
             .child(icon(chevron(open), IconSize::Sm).text_color(theme.muted_foreground))
             .child(
                 icon(if open { IconName::FolderOpen } else { IconName::Folder }, IconSize::Md)
-                    .text_color(if selected { theme.primary } else { theme.muted_foreground }),
+                    .text_color(muted_ink(selected, cx)),
             )
             .child(match renaming {
                 Some(input) => div()
@@ -336,24 +337,12 @@ impl Documents {
             .rounded_md()
             .tab_index(0)
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .when(archived && !selected, |row| row.text_color(theme.muted_foreground))
-            .hover(|style| style.bg(theme.sidebar_accent))
+            .when(archived, |row| row.text_color(theme.muted_foreground))
+            .selectable(selected, cx)
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(key, cx)))
-            .child(icon(IconName::FileText, IconSize::Md).text_color(if selected {
-                theme.primary
-            } else {
-                theme.muted_foreground
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
-                    .child(SharedString::from(doc.title.clone())),
-            )
+            .child(icon(IconName::FileText, IconSize::Md).text_color(muted_ink(selected, cx)))
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(doc.title.clone())))
             .when_some(place, |row, place| {
                 row.child(
                     div()

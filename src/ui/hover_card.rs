@@ -37,7 +37,7 @@ use super::thread_route::Route;
 use super::workspace::WorkspaceView;
 use ar_agents::AgentKind;
 use ar_repo::files::FileChange;
-use ar_store::threads::{ThreadState, relative_time};
+use ar_store::threads::{ThreadState, ago};
 use ar_tasks::documents::DocId;
 use ar_tasks::model::PullRequestState;
 use ar_tasks::{AgentSpec, Assignee, Party, Priority, PullRequestOn, PullRequestRef, Status, TaskId, Tasks, ThreadRef};
@@ -464,7 +464,7 @@ impl Card {
             Kind::Ticket => "Ticket",
             Kind::Review => "Pull request",
             Kind::Document => "Document",
-            Kind::Thread(_) => "Thread",
+            Kind::Thread(_) => "Chat",
             Kind::File => "File",
         };
         let mut label = kind.to_owned();
@@ -540,13 +540,6 @@ fn priority_name(priority: Priority) -> &'static str {
         Priority::High => "High",
         Priority::Normal => "Normal",
         Priority::Low => "Low",
-    }
-}
-
-fn ago(now: i64, then: i64) -> String {
-    match relative_time(now, then) {
-        just if just == "now" => just,
-        ago => format!("{ago} ago"),
     }
 }
 
@@ -693,7 +686,7 @@ pub struct ThreadFacts {
 
 /// The card of a thread, from what's known of it; none when it isn't there.
 pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
-    let Some(facts) = facts else { return deleted(Kind::Thread(None), None, Some("Thread")) };
+    let Some(facts) = facts else { return deleted(Kind::Thread(None), None, Some("Chat")) };
     let state = if facts.asking {
         Some(state("Waiting for you", Tone::Warning))
     } else if let Some(works) = &facts.bot_works {
@@ -725,7 +718,7 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
     Card {
         kind: Kind::Thread(Some((facts.agent, facts.model.clone()))),
         id: None,
-        title: if title.is_empty() { "New thread".to_owned() } else { title.to_owned() },
+        title: if title.is_empty() { "New chat".to_owned() } else { title.to_owned() },
         state,
         facts: lines,
         excerpt: None,

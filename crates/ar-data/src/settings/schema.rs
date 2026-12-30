@@ -56,7 +56,7 @@ impl Tab {
             Self::Appearance => "Appearance",
             Self::Models => "Models",
             Self::Integrations => "Integrations",
-            Self::Tasks => "Tasks and pull requests",
+            Self::Tasks => "Tickets and pull requests",
             Self::Keyboard => "Keyboard",
             Self::Storage => "Storage",
             Self::About => "About",
@@ -242,22 +242,22 @@ pub fn secondary(key: &str) -> String {
 /// Those with ids under `fixed.` can't be changed.
 pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
     vec![
-        ("new_thread", "New thread", secondary("n")),
+        ("new_thread", "New chat", secondary("n")),
         ("focus_composer", "Focus the message box", secondary("l")),
         ("fixed.earlier_messages", "Earlier messages", "up".into()),
-        ("next_thread", "Next thread", "ctrl-tab".into()),
-        ("previous_thread", "Previous thread", "ctrl-shift-tab".into()),
-        ("fixed.open_thread", "First to ninth thread", secondary("1")),
+        ("next_thread", "Next chat", "ctrl-tab".into()),
+        ("previous_thread", "Previous chat", "ctrl-shift-tab".into()),
+        ("fixed.open_thread", "First to ninth chat", secondary("1")),
         ("stop_turn", "Stop the agent", "escape".into()),
-        ("voice_input", "Voice input: hold to talk, or press to start and stop", secondary("shift-space")),
+        ("voice_input", "Voice input", secondary("shift-space")),
         ("toggle_sidebar", "Toggle sidebar", secondary("b")),
         ("toggle_terminal", "Toggle terminal", "ctrl-`".into()),
         ("show_shortcuts", "Shortcuts", secondary("/")),
         ("open_settings", "Settings", secondary(",")),
         ("next_review", "Next pull request waiting on you", secondary("shift-r")),
         ("quick_open", "Search", secondary("p")),
-        ("fixed.filter_tasks", "Filter tasks", "f".into()),
-        ("fixed.search_tasks", "Find on the page or search tasks", "ctrl-f".into()),
+        ("fixed.filter_tasks", "Filter tickets", "f".into()),
+        ("fixed.search_tasks", "Find on the page or search tickets", "ctrl-f".into()),
         ("fixed.undo", "Undo what the status bar says was done", secondary("z")),
         ("fixed.inbox_read", "Inbox: mark as read or unread", "u".into()),
         ("fixed.inbox_read_all", "Inbox: mark all as read", "alt-u".into()),
@@ -267,7 +267,7 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
 }
 
 /// The keystrokes `keys` stands for, each with its modifiers in one order,
-/// so the same keys written two ways compare equal. "First to ninth thread"
+/// so the same keys written two ways compare equal. "First to ninth chat"
 /// stands for its nine.
 pub fn keystrokes(id: &str, keys: &str) -> Vec<String> {
     if id == "fixed.open_thread" {
@@ -401,7 +401,7 @@ fn build() -> Vec<Def> {
             .describe("The repo opened on start; the first one when unset")
             .group("Startup and notifications"),
         Def::new("general.desktop_notifications", General, "Desktop notifications", Kind::Toggle)
-            .describe("When a thread or task needs your input")
+            .describe("When a chat or ticket needs your input")
             .group("Startup and notifications"),
         Def::new(
             "appearance.theme",
@@ -443,7 +443,7 @@ fn build() -> Vec<Def> {
             .describe("Of the Claude Code program")
             .group(claude),
         Def::new("general.auto_update_agents", Models, "Update Claude Code and Codex automatically", Kind::Toggle)
-            .describe("Installs a newer version in the background; running threads keep the old one")
+            .describe("Installs a newer version in the background; running chats keep the old one")
             .group(claude),
         Def::new("agents.chatgpt.status", Models, "Account", Kind::Subscription("chatgpt"))
             .describe("The ChatGPT plan its models run on")
@@ -470,7 +470,7 @@ fn build() -> Vec<Def> {
     }
     defs.extend([
         Def::new("storage.data", Storage, "Data folder", Kind::Action { button: "Open" })
-            .describe("Threads, tasks, pull requests and bots"),
+            .describe("Chats, tickets, pull requests and bots"),
         Def::new("storage.settings", Storage, "Settings folder", Kind::Action { button: "Open" })
             .describe("Settings and themes"),
         Def::new("storage.caches", Storage, "Caches", Kind::Action { button: "Clear" })

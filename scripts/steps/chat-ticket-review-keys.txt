@@ -42,7 +42,7 @@ notext Filter files
 # Beside the chat it has the menu of its own page. It isn't a bot's: its thread is in the page.
 click Ticket options
 text Delete
-notext View worker thread
+notext View worker chat
 shot side-menu
 key Escape
 notext Delete

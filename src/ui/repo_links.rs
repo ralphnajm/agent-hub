@@ -58,7 +58,7 @@ impl Link {
         Self {
             target: Target::Thread(ThreadRef { repo: repo.to_path_buf(), id: meta.id.clone() }),
             key: None,
-            title: if title.is_empty() { "New thread" } else { title }.to_owned(),
+            title: if title.is_empty() { "New chat" } else { title }.to_owned(),
             open: meta.state != ThreadState::Done,
         }
     }
@@ -80,7 +80,7 @@ impl Link {
         let kind = match self.target {
             Target::Review(_) => "pull request",
             Target::Ticket(_) => "ticket",
-            _ => "thread",
+            _ => "chat",
         };
         format!("{kind} {}", self.name())
     }

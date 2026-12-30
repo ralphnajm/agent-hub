@@ -24,6 +24,7 @@ use super::sidebar::{chevron, path_name};
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::parts::{Selectable as _, muted_ink};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::app_usage::{Command, How};
 use ar_store::ui_state::{Pane, RepoPage, RepoTab, RepoView, SidebarGroup, SidebarState};
@@ -256,8 +257,7 @@ impl WorkspaceView {
             .rounded_md()
             .tab_index(0)
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .hover(|style| style.bg(theme.sidebar_accent))
+            .selectable(selected, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_repo_graph(&clicked, cx)))
             .child(
                 Button::new("repo-toggle")
@@ -271,19 +271,8 @@ impl WorkspaceView {
                         this.toggle_repo(&toggled, cx);
                     })),
             )
-            .child(icon(IconName::Repo, IconSize::Md).text_color(if selected {
-                theme.primary
-            } else {
-                theme.muted_foreground
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
-                    .child(SharedString::from(name.clone())),
-            )
+            .child(icon(IconName::Repo, IconSize::Md).text_color(muted_ink(selected, cx)))
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name.clone())))
             .when_some(branch, |row, branch| {
                 row.child(
                     div()
@@ -292,7 +281,7 @@ impl WorkspaceView {
                         .max_w_1_2()
                         .truncate()
                         .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
+                        .text_color(muted_ink(selected, cx))
                         .child(SharedString::from(branch)),
                 )
             })

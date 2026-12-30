@@ -10,7 +10,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, tooltip::Tooltip};
 
 use super::conversations::state_mark;
-use super::task_detail::property_row;
+use super::parts::property_row;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::runner::{ThreadRunner, retry_text};

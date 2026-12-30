@@ -29,7 +29,7 @@ sql SELECT json_extract(body, '$.author.type') FROM entities WHERE kind = 'doc_v
 sql SELECT json_extract(body, '$.title') FROM entities WHERE kind = 'document' AND id = 'DOC-1' => AH-1 plan: Export the board
 # The planner's own thread, shown like a worker's: its title says what it plans.
 sql SELECT json_extract(body, '$.title') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.planner.id') FROM entities WHERE kind = 'task' AND id = 't1') => Plan for AH-1: Export the board
-text Open thread Plan for AH-1: Export the board
+text Open chat Plan for AH-1: Export the board
 shot blocked
 # Sent back from the plan's page, with what to change: to the same planner, which writes version 2.
 click DOC-1 AH-1 plan: Export the board

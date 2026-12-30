@@ -27,8 +27,8 @@ click AH-1 Fix the typo
 text Work: Idle
 disabled Pause work
 click Ticket options
-text View planner thread
-notext View worker thread
+text View planner chat
+notext View worker chat
 key Escape
 # Hubie sends it back: its planner hears it and writes version 2.
 sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1", "decision": "reject", "note": "Cover the tests"}' "Sent back"

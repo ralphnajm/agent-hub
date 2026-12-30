@@ -3,7 +3,8 @@
 # coming back to its page, the list's tabs, archiving and restoring it, and the board's Project
 # filter. The rail has no Projects entry.
 click Tickets
-notext Projects
+# Only the sidebar's heading.
+textcount 1 Projects
 text All tickets
 notext Project Website
 click All projects

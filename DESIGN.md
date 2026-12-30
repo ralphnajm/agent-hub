@@ -33,15 +33,17 @@ The tables give the dark theme and its light counterpart, with their token in th
 | Raised | secondary buttons, chips, the message box | `#363c46` | `#e4e8ee` | `secondary`, `accent` |
 | Overlay | menus, popovers, dialogs | `#2f343e` | `#ffffff` | `popover` |
 
-Hover is a step of grey (`list.hover`, `secondary.hover`), never the accent. Selected is the accent
-tint (`list.active`), and keeps it under the pointer.
+Hover, press and selected are three steps of the text's color over whatever they lie on: 5%, 9% and 12% in dark, 4%, 7%
+and 10% in light (`ui::parts::Selectable`). Selected is also medium weight and stays as it is under the pointer; muted
+text on it is a step closer to the text's color (`muted_ink`). The keyboard adds a 1px ring in the accent inside the
+bounds, and nothing else does: a click never brings blue. Checked is said with a check, not by the fill alone.
 
 ### Ink
 
 | Use | Dark | Light | Token |
 |---|---|---|---|
 | Content, names, primary labels | `#dce0e5` | `#1f2430` | `foreground` |
-| Metadata: paths, versions, timestamps | `#a9afbc` | `#5d6675` | `muted.foreground` |
+| Metadata: paths, versions, timestamps | `#abb1be` | `#5a6372` | `muted.foreground` |
 | Hairlines between layers | `#3b404a` | `#d5dae2` | `border` |
 | Input borders | `#464b57` | `#c6ccd6` | `input.border` |
 
@@ -51,7 +53,7 @@ tint (`list.active`), and keeps it under the pointer.
 |---|---|---|---|
 | Accent (`primary`) | `#74ade8` | `#2f6fd6` | primary actions, focus ring, links, running state |
 | Accent hover / pressed | `#88baec` / `#5f9bd8` | `#3f7fe6` / `#255fbe` | |
-| Accent tint (`list.active`) | `#74ade8` at 12% | `#2f6fd6` at 12% | selected rows and cards |
+| Accent tint (`list.active`) | `#74ade8` at 12% | `#2f6fd6` at 12% | what's picked in a menu or a table of gpui-component |
 | Success | `#a1c181` | `#2f8f5b` | done, added lines |
 | Warning | `#dec184` | `#b7861c` | asks for permission, modified |
 | Danger | `#d07277` | `#c9404f` | failed, removed lines, destructive actions |
@@ -80,11 +82,17 @@ lines show plain.
 
 ## Space
 
-- 4px grid. Steps: 4, 8, 12, 16, 24, 32, 48, 64.
-- Inside a control: 8–12. Between related items: 8. Between groups: 24–32. Around a screen's
-  focal point: 48 or more.
-- Content sits in one column, at most 720px wide, centered. Lines of text stay under ~80
-  characters.
+- The steps (`ui::sizes::space`), the same at any text size: 0 between rows; 4 between paired glyphs, tabs, a label
+  and its detail; 8 from an icon to its label, between related controls and stacked cards; 12 inside cards and
+  editors; 16 inside panels and between blocks; 24 for page margins and between sections; 32 between large groups and
+  at the top of a page to read; 48 or more around what's centered on an empty page. The shared parts take no half
+  steps; a test fails on them.
+- Whoever holds two things owns the gap between them, once. Center by the line, not by padding a glyph.
+- Row heights (`ui::sizes::RowHeight`): 32 for a heading, a control or a menu's row, 36 for a row of a sidebar or a
+  property, 40 in a list, 60 with a second line, 28 in a preview. They grow by what their lines do with larger text.
+  Compact density makes the sidebar's 32 and the list's 36, and takes nothing from text, controls or two-line rows.
+- A page to read is one column, at most 720px wide, centered, with lines under ~80 characters. Lists, boards and diffs
+  take the whole width.
 - Before the first message the window is almost empty: the message box in the middle and the
   agent's mark above it. Nothing else competes.
 
@@ -93,8 +101,12 @@ lines show plain.
 - The system UI font; monospace (the theme's mono font) for paths, commands, branches and code.
 - **Text is never smaller than 12px.** The scale (`ui::sizes::Text`, from the theme's typography
   tokens): 12 (`Xs`) only for a few secondary labels such as badges, times and keyboard hints;
-  14 (`Sm`) for the interface; 16 (`Base`) for the conversation and the message box; 18 (`Lg`)
-  and 20 (`Xl`) for titles. Weights: 400, 500 for labels, 600 for titles. Nothing bolder.
+  14 (`Sm`) for the interface; 16 (`Base`) for the conversation and the message box; 20 (`Xl`) for titles.
+  18 (`Lg`) isn't for new screens. Weights: 400, 500 for labels, 600 for titles. Nothing bolder.
+- What a text is gives its size, line height and weight at once (`.typeset(Type::…, cx)`): `Meta` 12/16, `Count` 12/16
+  medium; `Body` 14/20, `Label` 14/20 medium (buttons, what's selected, sidebar and property headings, card titles),
+  `Section` 14/20 semibold; `Prose` 16/24, `EmptyTitle` 16/24 medium, `ProseSection` 16/24 semibold; `Title` 20/28
+  semibold. A heading or a property's name is never 12px, and nothing changes size as it's selected.
 - The theme's base font size is at least 16px; gpui-component sizes its widgets from it.
 - Size text only with `.text(Text::…, cx)`. Never GPUI's `text_xs()`/`text_sm()`/… (they scale
   with the base size) or a hard-coded `text_size`. A test fails on them.
@@ -105,8 +117,8 @@ lines show plain.
 - Radius: the theme's `radius` (4) for controls (buttons, inputs, chips) and `radius.lg` (6) for
   cards, the message box and dialogs; full for icon buttons, people's avatars and agent marks. A
   bot's avatar is a rounded square, its corners a quarter of its size.
-- Borders are 1px hairlines. A focused or selected element gets the accent as its border
-  instead of a thicker one.
+- Borders are 1px hairlines, between panes and around inputs, not between ordinary rows. What has the keyboard gets a
+  1px accent ring inside its bounds, or the accent as its border where it has one, so nothing moves.
 
 ## Bot avatars
 
@@ -203,6 +215,7 @@ icon stands only where no particular bot is meant.
 - Helper text only when it changes a decision, in one line. No step counters, no welcome prose.
 - Errors say what happened and what to do: "Claude Code isn't signed in. Run `claude` to sign
   in."
+- **One word for each thing:** chat, ticket, pull request, bot; and "3m ago" in a sentence, "3m" alone in a row.
 - Address the user as "you" only when needed; never "please", never exclamation marks.
 - Placeholders are short prompts, not instructions.
 
@@ -214,26 +227,41 @@ icon stands only where no particular bot is meant.
 
 ## Components
 
+- **One of each, shared by every screen** (`ui::parts`): one selected row (`Selectable`), one breadcrumb (`ui::breadcrumbs`), one properties column (`property_column`), one message box (`message_box`, `send_button`).
+- **Sidebar** (`sidebar_heading`, `SidebarRow`): 8px under the bar and 16px between sections. A heading is muted 14px
+  medium, 32px high, 12px in, with a 28px **+** at its end when it makes something. A row is inset 4px and starts with
+  a 24px slot for its icon or avatar, so every title starts 44px in, 16px further for each level of a tree; its time
+  or count ends 12px from the edge.
+- **Tabs** (`Tabs`): labels, or icons with a tooltip, with a count after them where there's something to count, 28px
+  high in a group of 32, 4px apart, no outlines. The one shown has the selected fill. The keyboard is on the group as
+  a whole, and the arrows move between them.
+- **Properties column**: on the page's own color with a line to its left, 280px wide unless it's resized. 24px at the
+  top and between sections, each under a muted 14px medium heading; text starts 16px in. Simple facts share one
+  heading, **Properties**, and are rows of 36px: the name, muted and 88px wide, then its value, which is cut short
+  first (`fact`). What says by itself what it is, a person or a branch in a list, is a row led by its mark
+  (`property_row`).
 - **Title bar** (Surface, 40px): the path to the page on the left; what's done to the page, its panel toggle and the
   window controls on the right. Icons are 16px, and buttons have 32px square hit areas. It is the only bar.
-- **Breadcrumbs** (`ui::breadcrumbs`): the way back is the breadcrumb in the title bar, never an arrow in the page. The
-  path starts where the user came from ("Hubie › AH-467 › PR-12"), and Escape goes one step back. Each crumb is
-  plain 14px text at normal weight, muted, the last in the foreground color; a link changes color on hover and has no
-  underline. The first has its section's icon or the bot's avatar, the others none. A ticket, pull request or document
-  is its key alone, as its title heads its page; a process, file or thread is its name. Over 4 crumbs (3 where the main
-  area is under 720px) the middle ones fold into a "…" menu, and the last is cut short last.
+- **Breadcrumbs** (`ui::breadcrumbs`): the way back is the breadcrumb in the title bar, never an arrow in the page.
+  The path starts where the user came from ("Hubie › AH-467 › PR-12"), and Escape goes one step back. Each crumb is
+  plain 14px text at normal weight, 4px from the arrows between them, muted, the last in the foreground color; a link
+  changes color on hover and has no underline. The first has its section's icon or the bot's avatar, the others none.
+  A ticket, pull request or document is its key alone, as its title heads its page; a process, file or thread is its
+  name. Over 4 crumbs (3 where the main area is under 720px) the middle ones fold into a "…" menu, and the last is cut
+  short last.
 - **Nothing opens beside a chat.** A ticket, pull request, document, process or file opens over the whole main area,
   with its own columns. Only the list of files stays beside a file opened from a chat.
-- **Message box** (Raised, radius 6): the text, with attachments and references as chips in it, then a row with
-  **+** on the left and a round accent **Send** on the right. Beside **+**, a regular chat's repo
-  chip shows "repo · branch". Before the first message it opens a searchable menu of repos (No repo and Add repo…
-  included); a repo opens its checkout and a new worktree where available in the same popover,
-  with a back row. After sending, it opens the
-  folder. A bot's conversation has none.
-- **Navigation rail** (Surface, 52px): Inbox first, then Conversations and Tickets, profile and Settings at
-  the bottom; a badge counts what waits on you. Its section sidebar has a search on top (with
-  **+** for what the section makes) and the list below. In Tickets, which makes two things, each heading has its own **+**,
-  and the title bar has one only while the sidebar is hidden.
+- **Message box** (Surface, radius 6, input border): the same in a chat, a ticket and a pull request. 12px inside, at
+  least 88px high: the text, with attachments and references as chips in it, then a row with **+** on the left and a
+  round 32px accent **Send** on the right, off while there's nothing to send, with its keys in its tooltip and never
+  beside it. A comment's says "Leave a comment…". The accent edge says it has the keyboard, or that the agent works.
+  Beside **+**, a regular chat's repo chip shows "repo · branch". Before the first message it opens a searchable menu
+  of repos (No repo and Add repo… included); a repo opens its checkout and a new worktree where available in the same
+  popover, with a back row. After sending, it opens the folder. A bot's conversation has none.
+- **Navigation rail** (Surface, 52px): Inbox first, then Conversations and Tickets, profile and Settings at the
+  bottom; a badge counts what waits on you. Its section sidebar is a list, with **+** on the heading of what the
+  section makes; Ctrl+P is what searches. In Tickets, which makes two things, each heading has its own **+**, and the
+  title bar has one only while the sidebar is hidden.
 - **Find bar** (Ctrl+F: a chat, a process's output, a pull request's files): searching within a page is this
   floating bar, never a field that's always there. It floats over the page's top right corner and moves nothing as it comes and goes:
   the field, "3 of 12", previous, next and close. Enter and Shift+Enter step, Escape closes it and gives the keyboard
@@ -283,12 +311,12 @@ icon stands only where no particular bot is meant.
   Git keeps its place.
 - **Inbox list**: an entry is a row of 60px. On the left a dot while it's unread, whose place stays, and the face of who
   did it (20px); then the subject's status icon, its key in muted text, its title (14px, semibold while unread) and the
-  time, and under them what happened in muted 12px. The open one has the accent as its border while the list has the
+  time, and under them what happened in muted 12px. The open one has the accent ring while the list has the
   keyboard. Actions are in the … menu over the list and each row's context menu, never on the row. What's deleted has
   Undo in the status bar.
 - **Beside the inbox** the page is in one column where the main area is under 720px: its properties come under its text,
   and the title bar has no toggle for them.
-- **Conversations list**: a muted 12px heading per section, **Bots** then **Chats**. A bot row is
+- **Conversations list**: a heading per section, **Bots** then **Chats**. A bot row is
   its avatar, name and one mark: a "Needs you" badge, a dot for unread replies, an orb while it works, or
   a pause icon while a usage limit holds it. The threads
   of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (an orb while running), title, the repo (and
@@ -316,10 +344,8 @@ icon stands only where no particular bot is meant.
 - **Selectable card** (Raised): mark, name, one line of muted metadata, and its checkbox; the
   accent border when selected.
 - **Chip** (Raised, radius 4): icon or thumbnail, a name, and an × that appears on hover.
-- **Buttons**: one primary (accent fill) per view; everything else ghost. Icon buttons are
-  round.
-- **Empty state** (`ui::empty::empty_state`): centred, a muted 24px icon, what's missing (16px),
-  one line on what will show up there (14px), and the branch where it matters; at most one action.
-  No section headers above an empty section.
-- **Panel tabs**: icon tabs (16px) with tooltips naming them, and a small count badge when
-  there's something to count.
+- **Buttons**: one primary (accent fill) for each decision; the others next to it neutral, the rest ghost, and
+  danger's color for what destroys. Icon buttons are round.
+- **Empty state** (`ui::empty::empty_state`): centred, at most 320px wide: a muted 24px icon, 12px, what's missing
+  (16px medium), and only where it helps, 8px under it, one line (14px) or one action. No section headers above an
+  empty section.

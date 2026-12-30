@@ -64,7 +64,7 @@ notext Approve the plan
 shot sent-back
 # A ticket without a plan: New plan makes its document and opens it, with nothing to decide.
 sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Import the board\", \"purpose\": \"The way back.\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}" "Made"
-click Tickets
+click last Tickets             # the rail's, under the heading
 click Back to My tickets
 text Search tickets
 click AH-2 Import the board

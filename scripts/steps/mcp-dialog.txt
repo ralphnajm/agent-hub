@@ -42,7 +42,7 @@ type s3cret-docs
 click More options
 click Start folder
 type /tmp
-click Share between threads
+click Share between chats
 settled
 shot filled
 click Name

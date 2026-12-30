@@ -10,7 +10,7 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Escape, Input, InputEvent, InputState, TextareaState};
+use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
@@ -35,7 +35,8 @@ const WIDTH: f32 = 720.;
 
 /// A new task being written.
 pub struct NewTaskForm {
-    pub title: gpui::Entity<InputState>,
+    /// One line of text, which wraps where it's long.
+    pub title: gpui::Entity<TextareaState>,
     pub description: gpui::Entity<TextareaState>,
     pub props: Props,
     pub create_more: bool,
@@ -154,7 +155,8 @@ impl WorkspaceView {
 
     fn new_task_form(&self, draft: Option<&NewTaskDraft>, window: &mut Window, cx: &mut Context<Self>) -> NewTaskForm {
         let title = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Ticket title");
+            let mut input =
+                TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder("Ticket title");
             if let Some(draft) = draft {
                 input.set_value(draft.title.clone(), window, cx);
             }
@@ -237,7 +239,8 @@ impl WorkspaceView {
     /// opens the ticket.
     fn create_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.board.new_task else { return };
-        let title = form.title.read(cx).value().trim().to_owned();
+        // A pasted title can have line breaks.
+        let title = form.title.read(cx).value().split_whitespace().collect::<Vec<_>>().join(" ");
         if title.is_empty() {
             form.title.update(cx, |input, cx| input.focus(window, cx));
             return;
@@ -543,7 +546,7 @@ impl WorkspaceView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(Input::new(&form.title).large().appearance(false)),
+                            .child(Textarea::new(&form.title).large().appearance(false)),
                     )
                     .child(
                         task_files::takes_files(div().id("new-task-description"), Editor::NewTask, cx.weak_entity())

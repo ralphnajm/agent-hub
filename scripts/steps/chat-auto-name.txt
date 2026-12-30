@@ -27,7 +27,7 @@ entity thread "title=Chat about autoname fix the" title_source=auto
 
 # History search finds the new name, not only the message.
 click 130 848
-text Conversation history
+text Chat history
 type about autoname fix
 text Chat about autoname fix the
 shot history

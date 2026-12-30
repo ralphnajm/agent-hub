@@ -34,7 +34,7 @@ enabled Resume work
 shot offer
 notext Continue with Codex
 click Ticket options
-click View worker thread
+click View worker chat
 # The bot's to move while the ticket is its own; assigned to the operator, theirs.
 text Works for Watcher
 notext Message Claude Code

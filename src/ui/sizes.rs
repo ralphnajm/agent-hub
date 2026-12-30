@@ -2,7 +2,7 @@
 //! from GPUI's rem-based helpers or a hard-coded number, so nothing ends up
 //! smaller than the minimums in DESIGN.md.
 
-use gpui::{App, Pixels, Styled, px};
+use gpui::{App, FontWeight, Pixels, Styled, px};
 use gpui_component::ActiveTheme as _;
 
 pub const NAV_RAIL_WIDTH: Pixels = px(52.);
@@ -12,6 +12,28 @@ pub const CHIP_THUMBNAIL: Pixels = px(20.);
 pub const BOT_AVATAR_LARGE: Pixels = px(40.);
 pub const TITLE_BAR_HEIGHT: Pixels = px(40.);
 pub const TITLE_BAR_CONTROL_SIZE: Pixels = px(32.);
+
+/// The steps between things, in pixels at any text size. Whoever holds two things owns the gap
+/// between them, once.
+#[allow(dead_code, reason = "the whole scale, which the screens move to one by one")]
+pub mod space {
+    use gpui::{Pixels, px};
+
+    /// Paired glyphs, tabs, a label and its detail.
+    pub const XS: Pixels = px(4.);
+    /// An icon and its label, related controls, stacked cards.
+    pub const S: Pixels = px(8.);
+    /// The inside of cards and editors.
+    pub const M: Pixels = px(12.);
+    /// The inside of panels, and blocks that follow each other.
+    pub const L: Pixels = px(16.);
+    /// Page margins and sections.
+    pub const XL: Pixels = px(24.);
+    /// Large groups, and the top of a page to read.
+    pub const XXL: Pixels = px(32.);
+    /// The least room around what's centered on an empty page.
+    pub const XXXL: Pixels = px(48.);
+}
 
 /// No text is smaller than this.
 pub const MIN_TEXT: f32 = 12.;
@@ -53,6 +75,118 @@ impl Text {
     }
 }
 
+impl Text {
+    /// The size and line height at the default text size.
+    fn nominal(self) -> (f32, f32) {
+        match self {
+            Self::Xs => (12., 16.),
+            Self::Sm => (14., 20.),
+            Self::Base => (16., 24.),
+            Self::Lg => (18., 26.),
+            Self::Xl => (20., 28.),
+        }
+    }
+
+    /// The height of a line of text that is `size` tall: the nominal one, grown with the text.
+    fn line_at(self, size: f32) -> f32 {
+        let (nominal, line) = self.nominal();
+        // A hair less, so that a float's error doesn't round up to a pixel more.
+        (line * size / nominal - 0.005).ceil()
+    }
+
+    /// The height of a line of it, scaled as the text is.
+    pub fn line(self, cx: &App) -> Pixels {
+        px(self.line_at(f32::from(self.px(cx))))
+    }
+}
+
+/// What a piece of text is, which gives its size, line height and weight at once. Nothing changes
+/// size as it's selected.
+#[allow(dead_code, reason = "the whole scale, which the screens move to one by one")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Type {
+    /// A time, a key, a repo or a shortcut.
+    Meta,
+    /// A number beside a name.
+    Count,
+    /// Rows, menus, values and controls.
+    Body,
+    /// Buttons, what's selected, sidebar headings and card titles.
+    Label,
+    /// A panel's sections and unread titles.
+    Section,
+    /// Messages, descriptions and comments.
+    Prose,
+    /// What an empty screen is missing.
+    EmptyTitle,
+    /// A section of a page to read, and questions.
+    ProseSection,
+    /// The title of a page.
+    Title,
+}
+
+impl Type {
+    pub fn text(self) -> Text {
+        match self {
+            Self::Meta | Self::Count => Text::Xs,
+            Self::Body | Self::Label | Self::Section => Text::Sm,
+            Self::Prose | Self::EmptyTitle | Self::ProseSection => Text::Base,
+            Self::Title => Text::Xl,
+        }
+    }
+
+    pub fn weight(self) -> FontWeight {
+        match self {
+            Self::Meta | Self::Body | Self::Prose => FontWeight::NORMAL,
+            Self::Count | Self::Label | Self::EmptyTitle => FontWeight::MEDIUM,
+            Self::Section | Self::ProseSection | Self::Title => FontWeight::SEMIBOLD,
+        }
+    }
+}
+
+/// The height of a row of the shared parts. It grows with the text it holds; compact density takes
+/// room only from one-line rows, never from text, controls or two-line spacing.
+#[allow(dead_code, reason = "the whole scale, which the screens move to one by one")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowHeight {
+    /// A sidebar section's name, a control, a menu's row, a group of tabs.
+    Heading,
+    /// A one-line row of a sidebar.
+    Line,
+    /// A row with a second line of detail.
+    Detail,
+    /// A row of a list or a table.
+    List,
+    /// A property and its value.
+    Fact,
+    /// A property that is only read, in a preview.
+    Preview,
+}
+
+impl RowHeight {
+    /// Its height with `sm` and `xs` as the heights of a line of [`Text::Sm`] and [`Text::Xs`].
+    fn at(self, sm: f32, xs: f32, compact: bool) -> f32 {
+        let height = match self {
+            Self::Line if compact => 32.,
+            Self::List if compact => 36.,
+            Self::Heading => 32.,
+            Self::Line | Self::Fact => 36.,
+            Self::List => 40.,
+            Self::Detail => 60.,
+            Self::Preview => 28.,
+        };
+        let more = sm - Text::Sm.nominal().1;
+        let detail = if self == Self::Detail { xs - Text::Xs.nominal().1 } else { 0. };
+        height + more + detail
+    }
+
+    /// The one height to lay out, paint and hit-test the row at.
+    pub fn px(self, cx: &App) -> Pixels {
+        let compact = crate::ui::settings::prefs(cx).compact();
+        px(self.at(f32::from(Text::Sm.line(cx)), f32::from(Text::Xs.line(cx)), compact))
+    }
+}
+
 /// A step of the icon scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconSize {
@@ -84,6 +218,11 @@ pub trait SizeExt: Styled + Sized {
     fn text(self, step: Text, cx: &App) -> Self {
         self.text_size(step.px(cx))
     }
+
+    /// Sets the size, line height and weight of what the text is.
+    fn typeset(self, what: Type, cx: &App) -> Self {
+        self.text_size(what.text().px(cx)).line_height(what.text().line(cx)).font_weight(what.weight())
+    }
 }
 
 impl<E: Styled> SizeExt for E {}
@@ -96,6 +235,55 @@ mod tests {
     fn icons_are_never_below_the_minimum() {
         for size in [IconSize::Sm, IconSize::Md, IconSize::Lg, IconSize::Xl] {
             assert!(size.px() >= px(MIN_ICON), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn lines_grow_with_the_text_and_round_up() {
+        for (step, size, line) in [
+            (Text::Sm, 14., 20.),
+            (Text::Sm, 14. * 1.1, 22.),
+            (Text::Sm, 14. * 1.25, 25.),
+            (Text::Xs, 12. * 1.1, 18.),
+            (Text::Base, 16. * 1.2, 29.),
+            (Text::Xl, 20. * 1.5, 42.),
+        ] {
+            assert!((step.line_at(size) - line).abs() < 1e-3, "{step:?} at {size}: {}", step.line_at(size));
+        }
+    }
+
+    /// The height of `row` with the text `scale` times its default size.
+    fn height(row: RowHeight, scale: f32, compact: bool) -> f32 {
+        row.at(Text::Sm.line_at(14. * scale), Text::Xs.line_at(12. * scale), compact)
+    }
+
+    #[test]
+    fn compact_density_takes_room_only_from_one_line_rows() {
+        let heights = |compact| {
+            [
+                RowHeight::Heading,
+                RowHeight::Line,
+                RowHeight::Detail,
+                RowHeight::List,
+                RowHeight::Fact,
+                RowHeight::Preview,
+            ]
+            .map(|row| height(row, 1., compact))
+        };
+        assert_eq!(heights(false).map(f32::round), [32., 36., 60., 40., 36., 28.]);
+        assert_eq!(heights(true).map(f32::round), [32., 32., 60., 36., 36., 28.]);
+    }
+
+    #[test]
+    fn rows_grow_by_what_their_lines_do() {
+        for compact in [false, true] {
+            for scale in [1.1, 1.25, 1.5] {
+                let (sm, xs) = (Text::Sm.line_at(14. * scale) - 20., Text::Xs.line_at(12. * scale) - 16.);
+                assert!(sm > 0. && xs > 0.);
+                let grown = |row| height(row, scale, compact) - height(row, 1., compact);
+                assert!((grown(RowHeight::Line) - sm).abs() < 1e-3);
+                assert!((grown(RowHeight::Detail) - sm - xs).abs() < 1e-3);
+            }
         }
     }
 

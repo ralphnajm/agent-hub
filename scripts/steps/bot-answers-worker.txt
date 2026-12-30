@@ -34,7 +34,7 @@ text Search tickets
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Pick a colour
 click Ticket options
-click View worker thread
+click View worker chat
 text Works for Watcher
 shot waiting
 click Conversations
@@ -90,7 +90,7 @@ key Escape
 text Search tickets
 click AH-3 Another colour
 click Ticket options
-click View worker thread
+click View worker chat
 text Works for Watcher
 notext Answer
 notext Your own answer

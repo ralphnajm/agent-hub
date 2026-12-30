@@ -25,7 +25,7 @@ use ar_store::bots::BotStore;
 use ar_store::settings::schema::Tab;
 use ar_store::settings::{bots_dir, bots_trash_dir};
 use ar_store::storage_sweep::{self, CleanUp, StorageSummary};
-use ar_store::threads::relative_time;
+use ar_store::threads::{ago, relative_time};
 use ar_tasks::connection::connections;
 use ar_tasks::{Connection, Host};
 
@@ -60,10 +60,7 @@ impl SettingsPage {
             let days_left = bot.purged_at().map_or(0, |at| u64::try_from(at - now).unwrap_or(0).div_ceil(24 * 60 * 60));
             let description = format!(
                 "Deleted {} · removed in {days_left} {}",
-                match relative_time(now, bot.deleted.unwrap_or(now)).as_str() {
-                    "now" => "just now".to_owned(),
-                    ago => format!("{ago} ago"),
-                },
+                ago(now, bot.deleted.unwrap_or(now)),
                 if days_left == 1 { "day" } else { "days" },
             );
             let id = bot.id.clone();
@@ -366,10 +363,7 @@ pub(super) fn status_text(connection: Option<&Connection>, state: Option<&Connec
     }
     let mut text = match state.map(|state| &state.status) {
         None | Some(ConnectorStatus::Syncing | ConnectorStatus::Synced { at: 0 }) => "Checking…".to_owned(),
-        Some(ConnectorStatus::Synced { at }) => match relative_time(now, *at).as_str() {
-            "now" => "Synced just now".to_owned(),
-            ago => format!("Synced {ago} ago"),
-        },
+        Some(ConnectorStatus::Synced { at }) => format!("Synced {}", ago(now, *at)),
         Some(ConnectorStatus::Offline) => "Offline".to_owned(),
         Some(ConnectorStatus::NeedsSignIn) => return "Needs sign-in".to_owned(),
         Some(ConnectorStatus::Error { message }) => format!("Error: {message}"),

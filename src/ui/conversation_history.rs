@@ -138,7 +138,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn render_history_header(cx: &App) -> AnyElement {
-        history_header("Conversation history", cx)
+        history_header("Chat history", cx)
     }
 
     pub(super) fn render_history(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -146,16 +146,11 @@ impl WorkspaceView {
             self.history.page.hits.as_ref().is_some_and(|hits| hits.as_ref().is_ok_and(|hits| !hits.is_empty()));
         let body =
             if self.history.threads.is_empty() {
-                history_empty(
-                    IconName::Archive,
-                    "No conversations in history",
-                    "Conversations appear here when marked done.",
-                    cx,
-                )
+                history_empty(IconName::Archive, "No chats in history", "Chats appear here when marked done.", cx)
             } else {
                 match &self.history.page.hits {
                     Some(Ok(hits)) if hits.is_empty() => {
-                        history_empty(IconName::Search, "No matching conversations", "Try different words.", cx)
+                        history_empty(IconName::Search, "No matching chats", "Try different words.", cx)
                     }
                     Some(Ok(hits)) => {
                         let threads: std::collections::HashMap<_, _> =
@@ -171,7 +166,7 @@ impl WorkspaceView {
                     }
                     Some(Err(_)) => history_empty(
                         IconName::Archive,
-                        "Couldn't load conversation history",
+                        "Couldn't load the chat history",
                         "Change the search to try again.",
                         cx,
                     ),

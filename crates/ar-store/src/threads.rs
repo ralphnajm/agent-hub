@@ -527,6 +527,14 @@ pub fn relative_time(now: i64, then: i64) -> String {
     }
 }
 
+/// How long before `now` something at `then` was, as a sentence says it: "3m ago", "just now".
+pub fn ago(now: i64, then: i64) -> String {
+    match relative_time(now, then).as_str() {
+        "now" => "just now".to_owned(),
+        time => format!("{time} ago"),
+    }
+}
+
 /// Where each repo's threads keep their scratch pad folders, and where
 /// the files from before the data layer are, which [`crate::thread_data`]
 /// imports once and nothing writes again: per repo, an index of the
@@ -881,6 +889,8 @@ mod tests {
         assert_eq!(relative_time(2 * 86_400, 0), "2d");
         assert_eq!(relative_time(21 * 86_400, 0), "3w");
         assert_eq!(relative_time(800 * 86_400, 0), "2y");
+        assert_eq!(ago(400, 100), "5m ago");
+        assert_eq!(ago(100, 100), "just now");
         assert_ne!(new_thread_id(1), new_thread_id(1));
     }
 }

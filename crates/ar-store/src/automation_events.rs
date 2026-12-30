@@ -562,7 +562,8 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
         ("thread", _) if get("author") == Some("me") => "When a worker".into(),
         ("ticket" | "pull_request", Some(key)) => format!("When {key}"),
         ("pull_request", None) => "When a pull request".into(),
-        ("ticket" | "thread", _) => format!("When a {thing}"),
+        ("thread", _) => "When a chat".into(),
+        ("ticket", _) => "When a ticket".into(),
         _ => return format!("On {}", written(event)),
     };
     if thing != "thread"
@@ -880,10 +881,10 @@ mod tests {
         };
         for (line, words) in [
             ("thread finished author:me by:anyone", "When a worker finishes"),
-            ("thread finished author:operator", "When a thread on a ticket by you finishes"),
+            ("thread finished author:operator", "When a chat on a ticket by you finishes"),
             ("thread failed author:me", "When a worker fails"),
-            ("thread paused", "When a thread is paused by a usage limit"),
-            ("thread asked ticket:AH-3", "When a thread on AH-3 asks something"),
+            ("thread paused", "When a chat is paused by a usage limit"),
+            ("thread asked ticket:AH-3", "When a chat on AH-3 asks something"),
             ("ticket status to:done author:me by:anyone", "When a ticket by the bot is done"),
             ("ticket status to:in_review", "When a ticket moves to in review"),
             ("ticket status ticket:AH-3", "When AH-3 changes status"),

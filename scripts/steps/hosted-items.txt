@@ -24,7 +24,7 @@ click 1176 112                # the copy button, on the link's own row at the to
 clipboard WW-9514
 sh sleep 1; test ! -e "$REPO/../opened.txt"
 shot copied
-click Open WW-9514 in Linear
+click 1093 112                # the key itself: the copy button is in the middle of its row
 file $REPO/../opened.txt WW-9514
 click Back to All tickets
 # A ticket whose creation hasn't reached Linear has no key yet and no page.

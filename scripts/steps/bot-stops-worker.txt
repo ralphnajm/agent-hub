@@ -23,7 +23,7 @@ text Search tickets
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Review the index
 click Ticket options
-click View worker thread
+click View worker chat
 text Works for Hubie
 sh python3 scripts/mcp-call.py "hello hubie" thread_stop '{"thread": "@Task AH-1: Review the index", "reason": "pausing all work"}' "Stopped thread"
 item {"type":"notice","text":"Stopped by Hubie: pausing all work"}

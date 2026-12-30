@@ -2,7 +2,7 @@
 # setup: git -C "$REPO" worktree add -q "$(dirname "$REPO")/wt" -b wt-branch && git -C "$(dirname "$REPO")/wt" commit -qm "Local work" --allow-empty && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Clean worktree chat" "$(dirname "$REPO")/wt" done
 entity thread "title=Clean worktree chat" state=done
 click 130 848
-text Conversation history
+text Chat history
 text Clean worktree chat
 text Delete forever
 click 1160 133

@@ -21,7 +21,7 @@ within 30 sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' AND json_
 click Pull requests
 # Clicked, not reached by keys: the list's other pull request may still move above it.
 click demo#17 Import the demo patch
-text Add a comment…
+text Leave a comment…
 text Open Their sketch
 settled
 shot waiting

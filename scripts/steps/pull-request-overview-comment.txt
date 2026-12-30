@@ -6,8 +6,8 @@ text Approve
 click Overview
 # The commits come in after the page and move the composer down.
 text You pushed 1 commit
-text Add a comment…
-click Add a comment…
+text Leave a comment…
+click Leave a comment…
 type Looks good so far.
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"overall":"Looks good so far."%' => 1
 # The composer keeps its text while reading the diff.
@@ -25,7 +25,7 @@ sql SELECT json_array_length(coalesce(json_extract(body, '$.request.threads'), '
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin.review_comment.review') = 1 AND json_extract(body, '$.text') LIKE 'The operator commented on pull request PR-1 (Check the demo): Looks good so far.%' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'task' AND body LIKE '%commented on review%' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
-text Add a comment…
+text Leave a comment…
 entity review id=r1 status=open
 noentity review id=r1 request.waiting_on=author
 text Approve

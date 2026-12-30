@@ -19,7 +19,7 @@ use crate::ui::assets::provider_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
 use crate::ui::orb::orb;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use crate::ui::subscriptions::{self, Spot};
 use crate::ui::title_bar::{self, TitleBar};
 use ar_agents::{AgentKind, Provider};
@@ -415,7 +415,15 @@ impl Render for SetupView {
         };
         let title_bar = TitleBar::new().child(
             h_flex().w_full().h_full().px_3().justify_between().text(Text::Sm, cx).child(title_bar::brand(cx)).child(
-                div().text_color(theme.muted_foreground).child(SharedString::from(format!("Step {number} of 3"))),
+                h_flex()
+                    .id("setup-progress")
+                    .role(gpui::Role::Image)
+                    .aria_label(SharedString::from(format!("Step {number} of 3")))
+                    .gap(space::S)
+                    .children((1..=3).map(|step| {
+                        let color = if step == number { theme.primary } else { theme.muted_foreground.opacity(0.4) };
+                        div().size(px(6.)).rounded_full().bg(color)
+                    })),
             ),
         );
         let body = match self.step {

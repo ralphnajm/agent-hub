@@ -12,7 +12,7 @@ use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
-use super::task_detail::{property_heading, property_row};
+use super::parts::{property_heading, property_row};
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};

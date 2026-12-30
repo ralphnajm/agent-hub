@@ -237,7 +237,7 @@ impl WorkspaceView {
         let (ticket, key) = row.ticket.unzip();
         let (name, link, tip) = match (ticket, &key) {
             (Some(id), Some(key)) => (format!("Open {key} · {}", row.title), Link::Ticket(id), "Open ticket"),
-            _ => (format!("Open {}", row.title), Link::Thread(row.thread.clone()), "Open thread"),
+            _ => (format!("Open {}", row.title), Link::Thread(row.thread.clone()), "Open chat"),
         };
         let thread = row.thread;
         let highlighted = index == self.running.highlighted;

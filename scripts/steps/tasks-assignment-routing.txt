@@ -23,7 +23,7 @@ sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "@Task 
 click Tickets
 text Search tickets
 click AH-1 Choose a colour
-click Open thread Task AH-1: Choose a colour
+click Open chat Task AH-1: Choose a colour
 text Your own answer
 notext Works for Watcher
 shot reassigned

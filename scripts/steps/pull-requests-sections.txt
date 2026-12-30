@@ -56,5 +56,5 @@ key BackSpace
 text PR-1 Check the demo
 # A review opens from the history.
 click PR-2 Check the footer
-within 20 text Open the thread: second chat
+within 20 text Open the chat: second chat
 shot opened

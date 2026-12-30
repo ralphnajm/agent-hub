@@ -32,6 +32,7 @@ use crate::data::Live;
 use crate::ui::avatar::{self, Who};
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::parts::{Selectable as _, muted_ink};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::{Actor, Entity as _};
 use ar_repo::graph::{Edge, GraphRow};
@@ -580,7 +581,6 @@ impl RepoGraph {
 
     /// The row of what isn't committed, over the commits.
     fn render_uncommitted(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let count = uncommitted(self.working.read(cx).get().as_ref());
         let files = files_words(count);
         h_flex()
@@ -596,8 +596,7 @@ impl RepoGraph {
             .text(Text::Sm, cx)
             .tab_index(0)
             .cursor_pointer()
-            .hover(|row| row.bg(theme.list_hover))
-            .when(self.uncommitted_picked(), |row| row.bg(theme.list_active))
+            .selectable(self.uncommitted_picked(), cx)
             .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::Uncommitted, cx)))
             .child(lanes(&Dot::Uncommitted { joined: look.head.is_some() }, look))
             .child(div().flex_1().min_w_0().truncate().child("Uncommitted changes"))
@@ -605,7 +604,7 @@ impl RepoGraph {
                 div()
                     .flex_none()
                     .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted_ink(self.uncommitted_picked(), cx))
                     .child(SharedString::from(files)),
             )
             .into_any_element()
@@ -645,9 +644,8 @@ impl RepoGraph {
         let full = SharedString::from(avatar::name_in_full(author, cx));
         let details: Vec<String> = names.chain([name.clone(), age.clone(), row.short_id().to_owned()]).collect();
         let picked = row.id.clone();
-        let muted = |width: f32| {
-            div().flex_none().w(px(width)).truncate().text(Text::Xs, cx).text_color(theme.muted_foreground)
-        };
+        let muted =
+            |width: f32| div().flex_none().w(px(width)).truncate().text(Text::Xs, cx).text_color(muted_ink(marked, cx));
         h_flex()
             .id(("graph-row", index))
             .role(gpui::Role::ListItem)
@@ -661,8 +659,7 @@ impl RepoGraph {
             .text(Text::Sm, cx)
             .tab_index(0)
             .cursor_pointer()
-            .hover(|row| row.bg(theme.list_hover))
-            .when(marked, |row| row.bg(theme.list_active))
+            .selectable(marked, cx)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.pick(Pick::Commit(picked.clone()), cx);
             }))
@@ -897,9 +894,10 @@ impl Render for RepoGraph {
         let failed = self.request.read(cx).get().as_ref().and_then(|request| request.failed.clone());
         let body = match &self.shown {
             _ if self.search.is_on() => self.render_found(cx),
+            // Nothing while it's read, which is soon.
+            None if failed.is_none() => div().size_full().into_any_element(),
             None => {
-                let text = failed
-                    .map_or_else(|| "Reading…".to_owned(), |failed| format!("Couldn't read the commits: {failed}"));
+                let text = format!("Couldn't read the commits: {}", failed.unwrap_or_default());
                 div()
                     .id("graph-state")
                     .role(gpui::Role::Status)

@@ -33,12 +33,13 @@ use crate::ui::chat::activity_orb;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::outcomes::{Outcome, say};
+use crate::ui::parts::{Selectable as _, muted_ink, selected_fill};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::app_usage::{Command, How};
 use ar_orbs::{OrbSize, OrbState};
 use ar_repo::worktree::Removal;
 use ar_store::bots::Bot;
-use ar_store::threads::{Participants, Pause, ThreadMeta, ThreadState, TitleSource, relative_time};
+use ar_store::threads::{Participants, Pause, ThreadMeta, ThreadState, TitleSource, ago, relative_time};
 use ar_tasks::{Tasks, ThreadRef, participants};
 
 /// Which threads the list of chats shows: chats the operator started, not a
@@ -171,7 +172,7 @@ impl Checkout {
 }
 
 fn open_thread_item(workspace: Entity<WorkspaceView>, repo: PathBuf, id: String) -> PopupMenuItem {
-    PopupMenuItem::new("Open").on_click(move |_, window, cx| {
+    PopupMenuItem::new("Open").icon(icon(IconName::Chat, IconSize::Sm)).on_click(move |_, window, cx| {
         workspace.update(cx, |this, cx| this.open_thread(&repo, &id, window, cx));
     })
 }
@@ -242,15 +243,17 @@ fn add_worktree_action(
                     let (repo, id) = (thread.repo.clone(), thread.id.clone());
                     let view = workspace.clone();
                     let menu = menu.item(open_thread_item(workspace.clone(), repo.clone(), id.clone())).item(
-                        PopupMenuItem::new("Remove worktree").on_click(move |_, _, cx| {
-                            workspace.update(cx, |this, cx| {
-                                if let Some(runner) = this.load_runner(&repo, &id, cx) {
-                                    runner.update(cx, |runner, cx| {
-                                        runner.remove_checked_worktree(&folder, landed.clone(), cx);
-                                    });
-                                }
-                            });
-                        }),
+                        PopupMenuItem::new("Remove worktree")
+                            .icon(icon(IconName::FolderDashed, IconSize::Sm))
+                            .on_click(move |_, _, cx| {
+                                workspace.update(cx, |this, cx| {
+                                    if let Some(runner) = this.load_runner(&repo, &id, cx) {
+                                        runner.update(cx, |runner, cx| {
+                                            runner.remove_checked_worktree(&folder, landed.clone(), cx);
+                                        });
+                                    }
+                                });
+                            }),
                     );
                     with_delete_chat(menu, view, thread, can_delete)
                 });
@@ -426,7 +429,7 @@ impl WorkspaceView {
         if let Some(status) = activity.status() {
             status
         } else if let Some(meta) = self.workspace.thread(&self.bot_store.home(&bot.id), &bot.thread) {
-            format!("Active {}", relative_time(now(), meta.updated))
+            format!("Active {}", ago(now(), meta.updated))
         } else {
             "No activity yet".into()
         }
@@ -588,7 +591,6 @@ impl WorkspaceView {
     }
 
     fn render_bot_row(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let activity = self.bot_activity(bot, cx);
         let status = self.bot_status(bot, &activity);
         let mark = BotMark::of(activity).render(&bot.id, cx);
@@ -608,8 +610,7 @@ impl WorkspaceView {
             .rounded_md()
             .tab_index(0)
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .hover(|style| style.bg(theme.sidebar_accent))
+            .selectable(selected, cx)
             .tooltip(move |window, cx| Tooltip::new(status.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_bot(&bot_id, window, cx);
@@ -620,14 +621,7 @@ impl WorkspaceView {
                 }
             }))
             .child(crate::ui::avatar::BotAvatar::new(bot.id.clone(), IconSize::Xl.px()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
-                    .child(SharedString::from(bot.name.clone())),
-            )
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(bot.name.clone())))
             .children(mark)
             .context_menu(move |menu, _, _| {
                 let (view, id) = (view.clone(), menu_id.clone());
@@ -653,7 +647,6 @@ impl WorkspaceView {
     }
 
     fn render_draft_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let repo_label = self.new_chat_place(cx).and_then(|(repo, checkout)| self.repo_label(&repo, checkout, cx));
         h_flex()
             .mx_1()
@@ -661,16 +654,16 @@ impl WorkspaceView {
             .px_2()
             .gap_2()
             .rounded_md()
-            .bg(theme.sidebar_accent)
-            .text_color(theme.sidebar_accent_foreground)
-            .child(row_mark(icon(IconName::Circle, IconSize::Sm).text_color(theme.muted_foreground)))
-            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("New chat"))
+            .bg(selected_fill(cx))
+            .font_weight(FontWeight::MEDIUM)
+            .child(row_mark(icon(IconName::Circle, IconSize::Sm).text_color(muted_ink(true, cx))))
+            .child(div().flex_none().child("New chat"))
             .children(repo_label.map(|repo| {
                 div()
                     .min_w_0()
                     .truncate()
                     .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted_ink(true, cx))
                     .child(SharedString::from(repo))
             }))
             .into_any_element()
@@ -733,8 +726,7 @@ impl WorkspaceView {
             .rounded_md()
             .tab_index(0)
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .hover(|style| style.bg(theme.sidebar_accent))
+            .selectable(selected, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open_repo, &open_id, window, cx)))
             .child(row_mark(marker))
             .child(
@@ -751,14 +743,10 @@ impl WorkspaceView {
                             }))
                             .child(Input::new(&input).small())
                             .into_any_element(),
-                        None => div()
-                            .truncate()
-                            .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
-                            .child(title)
-                            .into_any_element(),
+                        None => div().truncate().child(title).into_any_element(),
                     })
                     .child(
-                        h_flex().min_w_0().gap_1().text(Text::Xs, cx).text_color(theme.muted_foreground).children(
+                        h_flex().min_w_0().gap_1().text(Text::Xs, cx).text_color(muted_ink(selected, cx)).children(
                             repo_label.map(|repo| div().min_w_0().truncate().child(SharedString::from(repo))),
                         ),
                     ),
@@ -767,7 +755,7 @@ impl WorkspaceView {
                 div()
                     .flex_none()
                     .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted_ink(selected, cx))
                     .child(SharedString::from(relative_time(now(), timestamp))),
             )
             .when(self.thread_unread_for_user(&repo, &id, cx), |row| row.child(super::notifications::unread_dot(cx)))
@@ -796,13 +784,17 @@ impl WorkspaceView {
                 } else if state != ThreadState::Running {
                     let (repo, id, workspace) = (repo.clone(), id.clone(), workspace.clone());
                     menu = menu.when(!is_bot_home, |menu| {
-                        menu.item(PopupMenuItem::new("Mark done").on_click(move |_, window, cx| {
-                            workspace.update(cx, |this, cx| {
-                                if !this.runners.get(&id).is_some_and(|runner| runner.read(cx).is_busy()) {
-                                    this.mark_done(&repo, &id, window, cx);
-                                }
-                            });
-                        }))
+                        menu.item(
+                            PopupMenuItem::new("Mark done").icon(icon(IconName::CircleCheck, IconSize::Sm)).on_click(
+                                move |_, window, cx| {
+                                    workspace.update(cx, |this, cx| {
+                                        if !this.runners.get(&id).is_some_and(|runner| runner.read(cx).is_busy()) {
+                                            this.mark_done(&repo, &id, window, cx);
+                                        }
+                                    });
+                                },
+                            ),
+                        )
                     });
                 }
                 with_delete_chat(menu, workspace.clone(), thread_ref.clone(), can_delete)

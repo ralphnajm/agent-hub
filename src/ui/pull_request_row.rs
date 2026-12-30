@@ -7,13 +7,14 @@
 use std::path::Path;
 
 use gpui::{
-    App, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    App, InteractiveElement as _, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, div,
 };
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 
 use crate::ui::host_mark::host_mark;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::parts::{Selectable as _, muted_ink};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_tasks::model::PullRequestState;
 use ar_tasks::{Host, PullRequest, PullRequestId, Tasks, review_activity};
@@ -101,7 +102,6 @@ impl PullRequestRow {
     /// The row, for the caller to add its click to. `selected` marks the review open, `cursor` the
     /// one the keys are on; neither changes its size.
     pub fn render(&self, selected: bool, cursor: bool, now: i64, cx: &App) -> Stateful<gpui::Div> {
-        let theme = cx.theme();
         let time = ar_store::threads::relative_time(now, self.activity);
         let threads = (self.open_threads > 0).then(|| {
             h_flex()
@@ -119,28 +119,21 @@ impl PullRequestRow {
             .py_1p5()
             .min_w_0()
             .rounded_md()
+            // The room of the border it had, whose place the ring takes.
             .border_1()
-            .border_color(if cursor { theme.ring } else { gpui::transparent_black() })
+            .border_color(gpui::transparent_black())
             .tab_index(0)
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .hover(|style| style.bg(theme.sidebar_accent))
-            .focus_visible(|style| style.border_color(theme.ring))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .truncate()
-                    .when(selected, |title| title.font_weight(FontWeight::SEMIBOLD))
-                    .child(SharedString::from(self.title.clone())),
-            )
+            .selectable(selected, cx)
+            .keys_here(cursor, cx)
+            .child(div().w_full().min_w_0().truncate().child(SharedString::from(self.title.clone())))
             .child(
                 h_flex()
                     .w_full()
                     .min_w_0()
                     .gap_1()
                     .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted_ink(selected, cx))
                     .children(self.host.map(|host| div().flex_none().child(host_mark(host, cx))))
                     .child(div().flex_1().min_w_0().truncate().child(SharedString::from(self.meta(time))))
                     .children(threads),

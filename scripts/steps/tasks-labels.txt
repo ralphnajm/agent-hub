@@ -45,7 +45,7 @@ text Search tickets
 click New ticket
 text Ticket title
 type A second ticket with a title long enough to have to be cut short in the list beside its labels
-click 815 327                     # the Labels chip
+click 815 343                     # the Labels chip
 text Add labels…
 click Bug
 key Escape

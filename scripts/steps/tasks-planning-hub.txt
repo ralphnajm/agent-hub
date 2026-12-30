@@ -26,7 +26,7 @@ within 30 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 't
 sh set -- "$REPO"/.agent-hub/worktrees/*/ && [ $# = 1 ] && [ -e "$1/.git" ] && [ -z "$(git -C "$1" status --porcelain)" ]
 shot blocked
 restart
-click Tickets
+click last Tickets             # the rail's, under the heading
 click DOC-1 AH-1 plan: Export the board
 text Approve the plan
 click Send back the plan

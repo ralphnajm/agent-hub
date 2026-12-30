@@ -53,7 +53,7 @@ fn legacy_card(text: &str, origin: Origin, view: &Entity<ChatView>, cx: &App) ->
         {
             return workspace.thread_card(&thread, display);
         }
-        return MessageCard { title: "Thread update".into(), text: display, source: None };
+        return MessageCard { title: "Chat update".into(), text: display, source: None };
     }
     if origin == Origin::Task {
         let id = text.split_whitespace().take(4).find_map(|word| TaskId::named(word.trim_end_matches(':')));
@@ -70,7 +70,7 @@ fn batch_label(cards: &[MessageCard]) -> String {
     let mut names: Vec<String> = Vec::new();
     for card in cards {
         let name = card.title.split_once(" · ").map_or(card.title.as_str(), |(key, _)| key);
-        let name = THREAD_ID.replace_all(name, "Thread").into_owned();
+        let name = THREAD_ID.replace_all(name, "Chat").into_owned();
         if !names.contains(&name) {
             names.push(name);
         }
@@ -168,7 +168,7 @@ pub(super) fn render(
     let view = view.clone();
 
     let updates = cards.iter().enumerate().map(|(number, card)| {
-        let title = SharedString::from(THREAD_ID.replace_all(&card.title, "Thread").into_owned());
+        let title = SharedString::from(THREAD_ID.replace_all(&card.title, "Chat").into_owned());
         // A bot writing from its own chat shows as itself; a worker as its agent.
         let mark = match card.source.as_ref() {
             Some(source) => {
@@ -206,7 +206,7 @@ pub(super) fn render(
 
         // Keep markdown intact when collapsed, including emphasis around
         // wrapped words, lists and code fences that span the preview.
-        let body = THREAD_ID.replace_all(card.text.trim(), "the thread");
+        let body = THREAD_ID.replace_all(card.text.trim(), "the chat");
         let folder = chat.folder.read(cx);
         let body = link_markdown(&body, folder.path(), |_| false, &crate::tasks::hosted_keys(cx));
         let body = TextView::markdown(("update-body", number), SharedString::from(body));

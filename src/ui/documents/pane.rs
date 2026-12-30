@@ -25,7 +25,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::{Error, Hub, Reader};
-use ar_store::threads::relative_time;
+use ar_store::threads::ago;
 use ar_tasks::documents::{self, Applied, DocAction, DocId, DocState, DocVersion, Document, Op};
 use ar_tasks::{Actor, Role, TaskId};
 
@@ -469,11 +469,11 @@ impl Render for DocPane {
                 .text(Text::Sm, cx)
                 .child(icon(IconName::RotateCcw, IconSize::Sm).text_color(theme.muted_foreground))
                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(format!(
-                    "Version {} of {}, by {}, {} ago",
+                    "Version {} of {}, by {}, {}",
                     version.n,
                     doc.id,
                     author(&version.author, cx),
-                    relative_time(now(), version.written),
+                    ago(now(), version.written),
                 ))))
                 .child(
                     Button::new("document-back")

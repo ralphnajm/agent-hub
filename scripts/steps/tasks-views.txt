@@ -96,7 +96,7 @@ text AH-2 Pick a logo
 notext AH-1 Write the notes
 # The view last shown is where the board opens next time, saved views included.
 restart
-click Tickets
+click last Tickets             # the rail's, under the heading
 text Search tickets
 text Done
 text AH-2 Pick a logo

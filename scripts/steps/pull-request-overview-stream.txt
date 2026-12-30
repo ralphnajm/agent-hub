@@ -53,7 +53,7 @@ shot stream
 scroll 670 500 10
 shot stream-end
 # The comment box posts at once.
-click Add a comment…
+click Leave a comment…
 type Agreed, ship it.
 click Comment
 within 10 sql SELECT json_extract(body, '$.request.timeline[5].text') FROM entities WHERE kind = 'review' AND id = 'r1' => Agreed, ship it.
@@ -89,7 +89,7 @@ click Overview
 text You approved
 text You commented: Agreed, ship it.
 # Over, its conversation still takes comments, as a merged pull request's does.
-text Add a comment…
+text Leave a comment…
 notext Resolve
 shot approved-top
 scroll 670 500 20

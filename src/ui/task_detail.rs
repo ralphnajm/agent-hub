@@ -5,8 +5,9 @@
 //! the properties pane toggle.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -36,10 +37,14 @@ use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::{app_mark, host_icon};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::parts::{
+    BoxState, PLACEHOLDER, facts, message_box, message_text, property_column, property_row, property_section,
+    send_button, send_keys,
+};
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, show_pane, workspace_width};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use ar_data::app_usage::How;
-use ar_store::threads::relative_time;
+use ar_store::threads::{ago, relative_time};
 use ar_store::ui_state::{PageStep, Pane};
 use ar_tasks::data::HistoryEntry;
 use ar_tasks::history::Change;
@@ -141,7 +146,7 @@ impl WorkspaceView {
                                 None => "You can restore it from Tickets › Recently deleted.".to_owned(),
                             }))
                             .child(div().text_color(theme.muted_foreground).child(
-                                "Linked threads are kept and unlinked from deleted tickets. Running threads continue.",
+                                "Linked chats are kept and unlinked from deleted tickets. Running chats continue.",
                             ))
                         })
                         .when(has_subtasks, |this| {
@@ -316,7 +321,7 @@ impl WorkspaceView {
         let draft = places::store().read(|state| state.board_drafts.comments.get(&id.0).cloned()).unwrap_or_default();
         let dirs = Editor::Comment(id).dirs(&FileStore::app());
         let comment = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Leave a comment…");
+            let mut input = TextareaState::new(window, cx).auto_grow(1, 8).placeholder(PLACEHOLDER);
             input.set_value(attachments::editor_content(&draft, &dirs, &crate::tasks::hosted_files(cx)), window, cx);
             input
         });
@@ -525,7 +530,7 @@ impl WorkspaceView {
     fn render_task_page(&mut self, id: TaskId, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let task = self.tasks.tasks().get_including_deleted(id)?.clone();
         if task.deleted {
-            return Some(self.render_deleted_task_page(&task, cx));
+            return Some(self.render_deleted_task_page(&task, window, cx));
         }
         let theme = cx.theme().clone();
         let page = self.page(id)?;
@@ -613,7 +618,7 @@ impl WorkspaceView {
                 .child(div().flex_1().child(Input::new(input).small()))
         });
         let threads = self.thread_rows(&task, cx);
-        let activity = self.render_activity(&task, cx);
+        let activity = self.render_activity(&task, window, cx);
         let review = self.review_section(&task, cx);
         let files = self.render_attachments(&task, cx);
         // Without files, Attach files sits beside Add subtask.
@@ -712,7 +717,7 @@ impl WorkspaceView {
             })
             .when(!threads.is_empty(), |this| {
                 this.child(
-                    v_flex().gap_1().text(Text::Sm, cx).child(section_heading("Threads".into(), cx)).children(threads),
+                    v_flex().gap_1().text(Text::Sm, cx).child(section_heading("Chats".into(), cx)).children(threads),
                 )
             })
             .child(div().h(px(1.)).bg(theme.border))
@@ -744,13 +749,8 @@ impl WorkspaceView {
                 .child(div().flex_1().min_w_0().h_full().child(column(text.into_any_element())))
                 .when(pane_visible(Pane::TaskProperties), |row| {
                     row.child(
-                        self.render_properties(&task, cx)
-                            .id("task-properties")
-                            .w(split.width)
-                            .flex_none()
-                            .h_full()
-                            .border_l_1()
-                            .border_color(theme.border)
+                        property_column("task-properties", split.width, cx)
+                            .child(self.render_properties(&task, cx).min_h_full())
                             .overflow_y_scrollbar(),
                     )
                     .child(split.handle(window, cx, None))
@@ -759,7 +759,7 @@ impl WorkspaceView {
         )
     }
 
-    fn render_deleted_task_page(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+    fn render_deleted_task_page(&self, task: &Task, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let host = task.remote.as_ref().map(|remote| host_row("task-host", remote, Some(&task.key()), cx));
         div()
             .id("deleted-task-page")
@@ -794,7 +794,7 @@ impl WorkspaceView {
                         ))
                     })
                     .children(self.render_attachments(task, cx))
-                    .child(self.render_activity(task, cx)),
+                    .child(self.render_activity(task, window, cx)),
             )
             .into_any_element()
     }
@@ -929,7 +929,7 @@ impl WorkspaceView {
             .enumerate()
             .map(|(index, (thread, role))| {
                 let meta = self.workspace.thread(&thread.repo, &thread.id);
-                let title = meta.map_or_else(|| "New thread".to_owned(), |meta| meta.title.clone());
+                let title = meta.map_or_else(|| "New chat".to_owned(), |meta| meta.title.clone());
                 let mark = meta.map_or_else(
                     || icon(IconName::Chats, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
                     |meta| {
@@ -941,7 +941,7 @@ impl WorkspaceView {
                 h_flex()
                     .id(("task-thread", index))
                     .role(gpui::Role::Link)
-                    .aria_label(SharedString::from(format!("Open thread {title}")))
+                    .aria_label(SharedString::from(format!("Open chat {title}")))
                     .hover_card(Link::Thread(thread.clone()))
                     .gap_2()
                     .px_2()
@@ -995,7 +995,7 @@ impl WorkspaceView {
     }
 
     /// The task's history in words and its comments, oldest first, then the comment box.
-    fn render_activity(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+    fn render_activity(&self, task: &Task, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let history = self.tasks.history_rows(task.id);
         let id = task.id;
@@ -1020,15 +1020,13 @@ impl WorkspaceView {
             .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Activity"))
             .child(v_flex().gap_3().children(entries))
             .children(comment.map(|comment| {
-                let comment_box = task_files::takes_files(v_flex().id("comment-box"), editor, cx.weak_entity());
+                let focused = comment.focus_handle(cx).is_focused(window);
+                let state = if blocking { BoxState::Blocks } else { BoxState::Ready { focused } };
+                let empty = comment.read(cx).value().trim().is_empty();
+                let comment_box =
+                    task_files::takes_files(message_box("comment-box", state, cx), editor, cx.weak_entity());
                 Self::takes_picker_keys(id, comment_box, cx)
-                    .mt_2()
-                    .p_3()
-                    .gap_2()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(if blocking { theme.danger.opacity(0.6) } else { theme.border })
-                    .bg(theme.secondary.opacity(0.55))
+                    .mt(space::S)
                     .when(blocking, |this| {
                         this.child(
                             h_flex()
@@ -1047,7 +1045,7 @@ impl WorkspaceView {
                                 ),
                         )
                     })
-                    .child(task_files::textarea(&comment).appearance(false).disabled(read_only.is_some()))
+                    .child(message_text(task_files::textarea(&comment).disabled(read_only.is_some())))
                     .children(self.render_mention_picker(id, PickerBox::Comment, cx))
                     .child(
                         h_flex()
@@ -1068,22 +1066,19 @@ impl WorkspaceView {
                                 )
                             }))
                             .child(div().flex_1())
-                            .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("Ctrl+Enter"))
                             .child(if blocking {
                                 Button::new("send-comment")
                                     .disabled(read_only.is_some())
                                     .icon(icon(IconName::CircleSlash, IconSize::Sm))
                                     .label("Block")
                                     .danger()
-                                    .small()
+                                    .tooltip(format!("Block ({})", send_keys()))
+                                    .accessibility_label("Block")
                                     .on_click(cx.listener(move |this, _, window, cx| this.add_comment(id, window, cx)))
                             } else {
-                                Button::new("send-comment")
-                                    .icon(icon(IconName::ArrowUp, IconSize::Sm))
-                                    .primary()
-                                    .small()
-                                    .disabled(read_only.is_some())
-                                    .tooltip(read_only.clone().unwrap_or_else(|| "Comment".into()))
+                                send_button("send-comment", "Comment", send_keys())
+                                    .disabled(empty || read_only.is_some())
+                                    .when_some(read_only.clone(), Button::tooltip)
                                     .on_click(cx.listener(move |this, _, window, cx| this.add_comment(id, window, cx)))
                             }),
                     )
@@ -1466,13 +1461,9 @@ impl WorkspaceView {
         let add_blocker = chip(self, Field::BlockedBy, muted_icon(IconName::Hand), "Blocked by…".to_owned(), true, cx);
         let add_blocking =
             chip(self, Field::Blocking, muted_icon(IconName::CircleSlash), "Blocking…".to_owned(), true, cx);
-        let ago = |at: i64| {
-            let ago = relative_time(now(), at);
-            if ago == "now" { ago } else { format!("{ago} ago") }
-        };
         let created = jiff::Timestamp::from_second(task.created).ok().map_or_default(|at| {
             let day = at.to_zoned_datetime(TimeZone::system()).strftime("%b %-d, %Y").to_string();
-            format!("Created {day} · {}", ago(task.created))
+            format!("Created {day} · {}", ago(now(), task.created))
         });
         // Details read as muted sentences in the same rows, not as a grid of
         // labels and values, so their text starts at the edge every label does.
@@ -1481,14 +1472,9 @@ impl WorkspaceView {
                 .text_color(theme.muted_foreground)
                 .child(div().min_w_0().truncate().child(SharedString::from(text)))
         };
-        v_flex()
-            .px_3()
-            .py_6()
-            .gap_6()
-            .text(Text::Sm, cx)
+        facts(cx)
             .child(
-                v_flex()
-                    .child(property_heading("Properties", cx))
+                property_section("Properties", cx)
                     .children(host)
                     .child(h_flex().gap_1().child(div().flex_1().min_w_0().child(status)).children(run))
                     .child(priority)
@@ -1500,29 +1486,25 @@ impl WorkspaceView {
                     .child(in_project)
                     .children(milestone),
             )
+            .child(property_section("Labels", cx).child(add_label).when(!label_chips.is_empty(), |this| {
+                this.child(h_flex().flex_wrap().gap_1().px_2().pt_1().children(label_chips))
+            }))
+            .child(property_section("Watching", cx).children(watchers))
             .child(
-                v_flex().child(property_heading("Labels", cx)).child(add_label).when(!label_chips.is_empty(), |this| {
-                    this.child(h_flex().flex_wrap().gap_1().px_2().pt_1().children(label_chips))
-                }),
-            )
-            .child(v_flex().child(property_heading("Watching", cx)).children(watchers))
-            .child(
-                v_flex()
-                    .child(property_heading("Relations", cx))
+                property_section("Relations", cx)
                     .children(blocker_rows)
                     .child(add_blocker)
                     .children(blocking_rows)
                     .child(add_blocking),
             )
             .child(
-                v_flex()
-                    .child(property_heading("Details", cx))
+                property_section("Details", cx)
                     .child(detail(
                         self.actor_avatar(&task.created_by, IconSize::Md, cx),
                         format!("Created by {}", self.actor_name(&task.created_by)),
                     ))
                     .child(detail(muted_icon(IconName::CalendarPlus), created))
-                    .child(detail(muted_icon(IconName::Clock), format!("Updated {}", ago(task.updated))))
+                    .child(detail(muted_icon(IconName::Clock), format!("Updated {}", ago(now(), task.updated))))
                     .children(copy_key.map(|copy| detail(muted_icon(IconName::Hash), task.key()).child(copy))),
             )
             .child(
@@ -1651,27 +1633,6 @@ pub(super) fn section_heading(title: String, cx: &App) -> impl IntoElement + use
         .child(SharedString::from(title))
 }
 
-/// A section's heading in the properties sidebar: small, muted and medium
-/// weight, one row high, starting where the rows' marks do.
-pub(super) fn property_heading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
-    h_flex()
-        .id(SharedString::from(format!("property-heading-{title}")))
-        .role(gpui::Role::Heading)
-        .aria_label(title)
-        .h_8()
-        .px_2()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(cx.theme().muted_foreground)
-        .child(title)
-}
-
-/// A row of the properties sidebar, and of the task lists that share its
-/// shape: one height and inset, its mark in the slot every row has, so its
-/// label starts at the edge every other label does.
-pub(super) fn property_row(mark: impl IntoElement, cx: &App) -> gpui::Div {
-    h_flex().h_8().px_2().gap_2().rounded(cx.theme().radius).child(mark_slot(mark))
-}
-
 /// What a history entry did, in words.
 #[cfg(test)]
 pub fn describe(change: &Change) -> String {
@@ -1763,9 +1724,9 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
         Change::Watching { watch: false, party: None } => "stopped watching it".into(),
         Change::Watching { watch: true, party: Some(_) } => "added a watcher".into(),
         Change::Watching { watch: false, party: Some(_) } => "removed a watcher".into(),
-        Change::Linked { executing: true, .. } => "gave it a thread".into(),
-        Change::Linked { .. } => "attached a thread".into(),
-        Change::Unlinked { .. } => "detached a thread".into(),
+        Change::Linked { executing: true, .. } => "gave it a chat".into(),
+        Change::Linked { .. } => "attached a chat".into(),
+        Change::Unlinked { .. } => "detached a chat".into(),
         Change::Started { .. } => "started it".into(),
         Change::FileAdded { name, .. } => format!("attached {name}"),
         Change::FileRemoved { name, .. } => format!("removed the attachment {name}"),

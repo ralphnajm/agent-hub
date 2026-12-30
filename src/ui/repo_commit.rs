@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
@@ -22,6 +23,8 @@ use super::repo_links::{Link, link, more};
 use crate::clock::now;
 use crate::data::Live;
 use crate::ui::avatar::{self, Who};
+use crate::ui::empty::empty_state;
+use crate::ui::icons::IconName;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Entity as _;
 use ar_repo::commit::{CommitInfo, FileStat, Listed, Signature};
@@ -80,6 +83,18 @@ enum Info {
     Failed(String),
 }
 
+/// How long the panel keeps showing the last commit while the next is read, so that it changes at
+/// once and whole.
+const KEPT: Duration = Duration::from_millis(200);
+
+/// A commit as the panel shows it.
+#[derive(Clone)]
+struct Shown {
+    picked: Picked,
+    merged: Rc<[Link]>,
+    info: Info,
+}
+
 /// The commit panel of one repo.
 pub struct RepoCommit {
     root: PathBuf,
@@ -91,6 +106,9 @@ pub struct RepoCommit {
     scroll: UniformListScrollHandle,
     message: ScrollHandle,
     reading: Task<()>,
+    /// What shows until the picked commit is read, or [`KEPT`] is over: the one before, or nothing.
+    before: Option<Shown>,
+    waiting: Option<Task<()>>,
 }
 
 impl EventEmitter<CommitEvent> for RepoCommit {}
@@ -114,6 +132,8 @@ impl RepoCommit {
             scroll: UniformListScrollHandle::new(),
             message: ScrollHandle::new(),
             reading: Task::ready(()),
+            before: None,
+            waiting: None,
         }
     }
 
@@ -122,6 +142,9 @@ impl RepoCommit {
         if self.picked == picked {
             return;
         }
+        if self.waiting.is_none() {
+            self.before = self.current().filter(|shown| matches!(shown.info, Info::Read(_)));
+        }
         let same = matches!((&self.picked, &picked), (Some(shown), Some(picked)) if shown.id == picked.id);
         // Its row left memory as the graph scrolled on: what it said stays.
         if !(same && picked.as_ref().is_some_and(|picked| picked.subject.is_none())) {
@@ -129,11 +152,31 @@ impl RepoCommit {
         }
         if !same {
             self.info = Info::Reading { asked: false };
-            self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
-            self.message.set_offset(gpui::Point::default());
+            self.waiting = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(KEPT).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.settle();
+                    cx.notify();
+                });
+            }));
             self.read(cx);
         }
         cx.notify();
+    }
+
+    /// The picked commit, as far as it's read.
+    fn current(&self) -> Option<Shown> {
+        let picked = self.picked.clone()?;
+        Some(Shown { picked, merged: self.merged.clone(), info: self.info.clone() })
+    }
+
+    /// Goes on to the picked commit, from its top.
+    fn settle(&mut self) {
+        if self.waiting.take().is_some() {
+            self.before = None;
+            self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+            self.message.set_offset(gpui::Point::default());
+        }
     }
 
     pub fn set_merged(&mut self, merged: Rc<[Link]>, cx: &mut Context<Self>) {
@@ -144,8 +187,8 @@ impl RepoCommit {
     }
 
     /// The pull request it merged, by its key and title, which opens it.
-    fn render_merged(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let first = self.merged.first()?;
+    fn render_merged(merged: &Rc<[Link]>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let first = merged.first()?;
         let title = SharedString::from(first.title.clone());
         Some(
             h_flex()
@@ -155,7 +198,7 @@ impl RepoCommit {
                 .child("Merged")
                 .child(link("commit-pull-request", first, false, cx).text_color(cx.theme().link))
                 .child(div().min_w_0().truncate().child(title))
-                .children(more("commit-more-pull-requests".into(), &self.merged, cx))
+                .children(more("commit-more-pull-requests".into(), merged, cx))
                 .into_any_element(),
         )
     }
@@ -182,6 +225,7 @@ impl RepoCommit {
                         };
                         avatar::look_up_authors(&this.root, [by], cx);
                         this.info = Info::Read(Box::new(info));
+                        this.settle();
                     }
                     (None, Info::Reading { asked: false }) => {
                         this.info = Info::Reading { asked: true };
@@ -190,6 +234,7 @@ impl RepoCommit {
                     (None, _) => {
                         if let Some(failed) = failed {
                             this.info = Info::Failed(failed);
+                            this.settle();
                         }
                     }
                 }
@@ -198,8 +243,8 @@ impl RepoCommit {
         });
     }
 
-    fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Info::Read(info) = &self.info else { return div().into_any_element() };
+    fn render_row(info: &Info, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Info::Read(info) = info else { return div().into_any_element() };
         let Some(file) = info.changed.files.get(index) else { return more_row(info.changed.more, cx) };
         let (commit, path) = (info.id.clone(), file.path.clone());
         let (view, of) = (cx.weak_entity(), (info.id.clone(), file.path.clone()));
@@ -217,9 +262,10 @@ impl RepoCommit {
             .into_any_element()
     }
 
-    fn render_header(&self, picked: &Picked, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let info = match &self.info {
+        let Shown { picked, merged, info } = shown;
+        let info = match info {
             Info::Read(info) => Some(info.as_ref()),
             _ => None,
         };
@@ -253,7 +299,7 @@ impl RepoCommit {
             )
             .child(render_about(made.as_ref(), short(&picked.id), cx))
             .children(committer.map(|info| render_committer(&info.committer, cx)))
-            .children(self.render_merged(cx))
+            .children(Self::render_merged(merged, cx))
             .children(merge.then(|| words("commit-merge", "Merge, compared with its first parent", cx)))
             .children(body.map(|body| {
                 let body = SharedString::from(body);
@@ -407,21 +453,28 @@ pub(super) fn file_row(
 
 impl Render for RepoCommit {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(picked) = self.picked.clone() else {
-            return v_flex().size_full().child(note("Pick a commit to see its files".to_owned(), cx));
+        let shown = if self.waiting.is_some() { self.before.clone() } else { self.current() };
+        let Some(shown) = shown else {
+            let empty = self.picked.is_none().then(|| {
+                let title = "Pick a commit to see its files";
+                let empty = empty_state(IconName::GitCommitVertical, title, None, None, cx);
+                div().id("no-commit").role(gpui::Role::Label).aria_value(title).size_full().child(empty)
+            });
+            return v_flex().size_full().children(empty);
         };
-        let header = self.render_header(&picked, cx);
-        let (count, body) = match &self.info {
+        let header = self.render_header(&shown, cx);
+        let (count, body) = match &shown.info {
             Info::Reading { .. } => (None, div().into_any_element()),
             Info::Failed(error) => (None, note(format!("Couldn't read this commit: {error}"), cx)),
             Info::Read(info) if info.changed.count() == 0 => (None, note("It changed no files".to_owned(), cx)),
             Info::Read(info) => {
                 let rows = info.changed.files.len() + usize::from(info.changed.more > 0);
+                let files = shown.info.clone();
                 let list = uniform_list(
                     "commit-files",
                     rows,
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|index| this.render_row(index, cx)).collect()
+                    cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|index| Self::render_row(&files, index, cx)).collect()
                     }),
                 )
                 .track_scroll(&self.scroll)

@@ -11,6 +11,6 @@ scroll 835 400 -150
 scroll 835 400 -150
 shot scrolled
 key ctrl+f
-text Find in thread
+text Find in chat
 type the first of them all
 shot found

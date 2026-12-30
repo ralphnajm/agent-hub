@@ -24,7 +24,7 @@ use crate::ui::assets::provider_icon;
 use crate::ui::avatar::face;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use ar_agents::{AgentKind, Provider};
 use ar_data::app_usage::{Command, How};
 use ar_tasks::{
@@ -1123,7 +1123,7 @@ impl WorkspaceView {
         let trigger = Button::new(id.clone())
             .small()
             .disabled(disabled.is_some())
-            .when(wide, |button| button.custom(row).w_full().h_8().px_2())
+            .when(wide, |button| button.custom(row).w_full().h_8().px(space::S))
             .when(!wide, |button| button.outline().rounded_full())
             .child(h_flex().w_full().gap_2().child(content))
             .tooltip(tooltip);
@@ -1308,7 +1308,7 @@ impl WorkspaceView {
     pub(super) fn chip_content(mark: AnyElement, label: impl Into<SharedString>, muted: bool, cx: &App) -> AnyElement {
         let theme = cx.theme();
         h_flex()
-            .gap_2()
+            .gap(space::S)
             .min_w_0()
             .child(mark_slot(mark))
             .child(

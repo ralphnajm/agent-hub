@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 use gpui_component::tooltip::Tooltip;
 
-use super::task_detail::property_row;
+use super::parts::property_row;
 use crate::ui::assets::host_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};

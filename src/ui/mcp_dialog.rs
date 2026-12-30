@@ -132,7 +132,7 @@ impl Form {
             headers,
             // Open for a server that uses one of them.
             more: shared || !folder.is_empty(),
-            folder: field("The thread's folder", folder, window, cx),
+            folder: field("The chat's folder", folder, window, cx),
             shared,
             original,
         }
@@ -459,7 +459,7 @@ impl McpDialog {
                 this.form.more = !this.form.more;
                 cx.notify();
             }));
-        let share = Switch::new("share-server").label("Share between threads").checked(form.shared).on_click(
+        let share = Switch::new("share-server").label("Share between chats").checked(form.shared).on_click(
             cx.listener(|this, on: &bool, _, cx| {
                 this.form.shared = *on;
                 cx.notify();

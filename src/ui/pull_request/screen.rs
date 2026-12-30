@@ -64,12 +64,15 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::keep_place::KeepPlace;
 use crate::ui::lightbox::{self, Picture};
 use crate::ui::outcomes::{Outcome, say};
+use crate::ui::parts::{
+    PLACEHOLDER, Selectable as _, fact, facts, property_column, property_row, property_section, send_button, send_keys,
+};
 use crate::ui::privacy::{Mark, choice, private_mark, time_and_mark};
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
-use crate::ui::task_detail::{property_heading, property_row};
 use crate::ui::task_files::{self, TakesFiles, attach_button, stage_into, takes_files, without_refused};
+use crate::ui::task_picker::mark_slot;
 use ar_data::Entity as _;
 use ar_repo::diff::FileDiff;
 use ar_repo::files::FileChange;
@@ -787,7 +790,7 @@ impl PullRequestScreen {
         let diff = crate::ui::diff_view::state(mode, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let overall = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Add a comment…");
+            let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder(PLACEHOLDER);
             let reviews = reviews.read(cx);
             input.set_value(written_content(reviews.overall(id), reviews.get(id), cx), window, cx);
             cursor_to_end(&mut input, window, cx);
@@ -1541,7 +1544,7 @@ impl PullRequestScreen {
             .and_then(|index| self.reviews.read(cx).written(self.id).get(index))
             .map_or_default(|comment| (comment.text.clone(), comment.private));
         let input = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Leave a comment");
+            let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder(PLACEHOLDER);
             input.set_value(written_content(&text, self.reviews.read(cx).get(self.id), cx), window, cx);
             cursor_to_end(&mut input, window, cx);
             input
@@ -2170,7 +2173,7 @@ impl PullRequestScreen {
                     .icon(icon(IconName::Chats, IconSize::Md))
                     .ghost()
                     .small()
-                    .accessibility_label(format!("Open the thread: {title}"))
+                    .accessibility_label(format!("Open the chat: {title}"))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenThread(thread.clone()))));
                 hover_link("review-thread-card", target, button)
             }))
@@ -2434,8 +2437,7 @@ impl PullRequestScreen {
                     .gap_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.sidebar_accent.opacity(0.6)))
-                    .when(selected, |this| this.bg(theme.sidebar_accent))
+                    .selectable(selected, cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.select(&path, cx)))
                     .child(
                         div()
@@ -3131,14 +3133,7 @@ impl PullRequestScreen {
             .child(div().flex_1().min_w_0().h_full().child(main))
             .when(pane_visible(Pane::ReviewProperties), |row| {
                 row.child(
-                    properties
-                        .id("review-properties")
-                        .w(split.width)
-                        .flex_none()
-                        .h_full()
-                        .border_l_1()
-                        .border_color(theme.border)
-                        .overflow_y_scrollbar(),
+                    property_column("review-properties", split.width, cx).child(properties).overflow_y_scrollbar(),
                 )
                 .child(split.handle(window, cx, None))
             })
@@ -3152,7 +3147,8 @@ impl PullRequestScreen {
         let theme = cx.theme().clone();
         let muted = |glyph| icon(glyph, IconSize::Md).text_color(theme.muted_foreground).into_any_element();
         let author = self.name(&review.created_by, cx);
-        let author_row = property_row(face(&review.created_by, IconSize::Md, cx), cx)
+        let author_row = fact("Author", cx)
+            .child(mark_slot(face(&review.created_by, IconSize::Md, cx)))
             .id("review-author")
             .role(gpui::Role::ListItem)
             .aria_label(SharedString::from(format!("Author {author}")))
@@ -3168,7 +3164,8 @@ impl PullRequestScreen {
                     });
                 let title = facts.as_ref().map_or_default(|(title, _)| title.clone());
                 let status = facts.as_ref().map_or_default(|(_, status)| status.label());
-                property_row(icon(glyph, IconSize::Md).text_color(color), cx)
+                fact("Ticket", cx)
+                    .child(mark_slot(icon(glyph, IconSize::Md).text_color(color)))
                     .id("review-ticket-chip")
                     .role(gpui::Role::Link)
                     .aria_label(SharedString::from(format!("Ticket {key}: {title}, {status}")))
@@ -3182,18 +3179,17 @@ impl PullRequestScreen {
                     )
                     .into_any_element()
             }
-            None => property_row(muted(IconName::Kanban), cx)
+            None => fact("Ticket", cx)
+                .child(mark_slot(muted(IconName::Kanban)))
                 .id("review-no-ticket")
                 .role(gpui::Role::ListItem)
                 .aria_label("No ticket")
-                .text_color(theme.muted_foreground)
-                .child("No ticket")
+                .child(div().text_color(theme.muted_foreground).child("None"))
                 .into_any_element(),
         };
         let branches =
             self.lands.as_ref().map(|lands| {
-                v_flex()
-                    .child(property_heading("Branches", cx))
+                property_section("Branches", cx)
                     .child(
                         property_row(muted(IconName::GitBranch), cx)
                             .id("review-branches-head")
@@ -3213,31 +3209,23 @@ impl PullRequestScreen {
                 .text_color(theme.muted_foreground)
                 .child(div().min_w_0().truncate().child(SharedString::from(text)))
         };
-        v_flex()
-            .px_3()
-            .py_6()
-            .gap_6()
-            .text(Text::Sm, cx)
+        let host = review.remote.as_ref().map(|remote| host_row("review-host", remote, Some(&review.key()), cx));
+        facts(cx)
             .child(
-                v_flex()
-                    .child(property_heading("Status", cx))
-                    .child(h_flex().h_8().px_2().child(status_chip(review, cx))),
+                property_section("Properties", cx)
+                    .children(host)
+                    .child(fact("Status", cx).child(status_chip(review, cx)))
+                    .child(author_row)
+                    .child(ticket),
             )
-            .children(review.remote.as_ref().map(|remote| {
-                let row = host_row("review-host", remote, Some(&review.key()), cx);
-                v_flex().child(property_heading("Host", cx)).child(row)
-            }))
-            .child(v_flex().child(property_heading("Author", cx)).child(author_row))
             .child(self.render_reviewers(review, cx))
-            .child(v_flex().child(property_heading("Ticket", cx)).child(ticket))
             .children(branches)
             .child(
-                v_flex()
-                    .child(property_heading("Details", cx))
+                property_section("Details", cx)
                     .child(detail(
                         "review-opened",
                         IconName::CalendarPlus,
-                        format!("Opened {}", relative_time(now, review.created)),
+                        format!("Opened {}", ar_store::threads::ago(now, review.created)),
                     ))
                     .children(
                         self.thread
@@ -3296,11 +3284,7 @@ impl PullRequestScreen {
                     menu
                 })
         });
-        v_flex()
-            .child(property_heading("Reviewers", cx))
-            .children(rows)
-            .children(add.map(|add| h_flex().child(add)))
-            .into_any_element()
+        property_section("Reviewers", cx).children(rows).children(add.map(|add| h_flex().child(add))).into_any_element()
     }
 
     /// The Overview's stream, oldest first ([`stream`]): commits and what
@@ -3734,12 +3718,8 @@ impl PullRequestScreen {
                             )
                             .child(div().flex_1())
                             .child(
-                                Button::new("review-post-comment")
-                                    .label("Comment")
-                                    .primary()
-                                    .small()
+                                send_button("review-post-comment", "Comment", send_keys())
                                     .disabled(empty || busy)
-                                    .tooltip("Ctrl+Enter")
                                     .on_click(cx.listener(|this, _, window, cx| this.keep_overall(window, cx))),
                             ),
                     ),

@@ -24,6 +24,6 @@ text Search tickets
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Tidy the readme
 click Ticket options
-click View worker thread
+click View worker chat
 text Works for Watcher
 notext Mark done

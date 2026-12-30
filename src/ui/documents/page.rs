@@ -15,6 +15,7 @@ use crate::ui::empty::empty_state;
 use crate::ui::host_mark::host_row;
 use crate::ui::icons::IconName;
 use crate::ui::pages::open_page;
+use crate::ui::parts::{Selectable as _, facts, muted_ink, property_column, property_section};
 use crate::ui::sizes::{SizeExt as _, Text};
 use crate::ui::trail;
 use ar_store::threads::relative_time;
@@ -66,9 +67,6 @@ impl Documents {
 impl DocPage {
     fn render_side(&self, detail: &Detail, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let heading = |label: &'static str| {
-            div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(label)
-        };
         let latest = detail.doc.latest;
         let versions: Vec<AnyElement> =
             detail.versions.iter().rev().map(|version| self.render_version(version, latest, cx)).collect();
@@ -102,19 +100,7 @@ impl DocPage {
                     .into_any_element()
             })
             .collect();
-        v_flex()
-            .id("document-side")
-            .w(px(SIDE))
-            .h_full()
-            .flex_none()
-            .overflow_y_scroll()
-            .px_3()
-            .py_4()
-            .gap_5()
-            .border_l_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .text(Text::Sm, cx)
+        let content = facts(cx)
             .children(
                 detail
                     .doc
@@ -122,17 +108,16 @@ impl DocPage {
                     .as_ref()
                     .map(|remote| host_row("document-host", remote, Some(&detail.doc.id.key()), cx)),
             )
-            .child(v_flex().gap_1().child(heading("History")).children(versions))
-            .child(v_flex().gap_1().child(heading("Referenced by")).child(if links.is_empty() {
+            .child(property_section("History", cx).children(versions))
+            .child(property_section("Referenced by", cx).child(if links.is_empty() {
                 div().px_2().text_color(theme.muted_foreground).child("No ticket links it").into_any_element()
             } else {
-                v_flex().gap_0p5().children(links).into_any_element()
-            }))
-            .into_any_element()
+                v_flex().children(links).into_any_element()
+            }));
+        property_column("document-side", px(SIDE), cx).overflow_y_scroll().child(content).into_any_element()
     }
 
     fn render_version(&self, version: &DocVersion, latest: u32, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let n = version.n;
         let shown = self.pane.read(cx).viewing.unwrap_or(latest) == n;
         v_flex()
@@ -143,25 +128,24 @@ impl DocPage {
             .py_1()
             .rounded_md()
             .cursor_pointer()
-            .when(shown, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .hover(|style| style.bg(theme.sidebar_accent))
+            .selectable(shown, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.pane.update(cx, |pane, cx| pane.view_version(n, cx))))
             .child(
                 h_flex()
                     .gap_2()
                     .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(format!("Version {n}"))))
                     .when(n == latest, |row| {
-                        row.child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("current"))
+                        row.child(div().text(Text::Xs, cx).text_color(muted_ink(shown, cx)).child("current"))
                     })
                     .child(div().flex_1())
                     .child(
                         div()
                             .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
+                            .text_color(muted_ink(shown, cx))
                             .child(SharedString::from(relative_time(now(), version.written))),
                     ),
             )
-            .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).truncate().child(SharedString::from(
+            .child(div().text(Text::Xs, cx).text_color(muted_ink(shown, cx)).truncate().child(SharedString::from(
                 match &version.note {
                     Some(note) => format!("{} · {note}", author(&version.author, cx)),
                     None => author(&version.author, cx),

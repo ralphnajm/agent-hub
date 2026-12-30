@@ -30,6 +30,7 @@ use crate::app_usage::ran;
 use crate::clock::now;
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::parts::Selectable as _;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Actor as DataActor;
 use ar_data::app_usage::{Command, How};
@@ -626,10 +627,10 @@ impl WorkspaceView {
             .gap_2()
             .rounded_md()
             .border_1()
-            .border_color(if open && focused { theme.ring } else { gpui::transparent_black() })
+            .border_color(gpui::transparent_black())
             .cursor_pointer()
-            .when(open, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .hover(|style| style.bg(theme.sidebar_accent))
+            .selectable(open, cx)
+            .keys_here(open && focused, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.open_entry(&subject, window, cx)))
             // Its place stays when it's read.
             .child(div().w(px(6.)).flex_none().when(unread, |slot| slot.child(unread_dot(cx))))

@@ -24,7 +24,7 @@ text Filter files
 text 0 / 2 viewed
 text Merge
 notext Comment on the whole
-notext Add a comment…
+notext Leave a comment…
 text Side by side
 text Unified
 shot files
@@ -36,7 +36,7 @@ notext main ← work
 text Copy main
 text Merge
 text Approve
-text Add a comment…
+text Leave a comment…
 notext Side by side
 notext Unified
 shot overview

@@ -23,8 +23,8 @@ within 30 sql SELECT json_extract(body, '$.output[0]') FROM sequences WHERE kind
 click Conversations
 text Start a chat
 click Watcher
-text When a thread fails
-text When a thread is paused by a usage limit
-text When a thread asks something
-text When a thread finishes
+text When a chat fails
+text When a chat is paused by a usage limit
+text When a chat asks something
+text When a chat finishes
 shot upcoming

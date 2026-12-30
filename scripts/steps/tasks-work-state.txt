@@ -62,11 +62,11 @@ unchanged 1022 312 264 290
 shot failed
 # The menu has the ticket's own actions, and opens its worker's thread.
 click Ticket options
-text View worker thread
+text View worker chat
 text Delete
-notext View planner thread
+notext View planner chat
 shot menu
-click View worker thread
+click View worker chat
 text Works for Hubie
 notext Message Hub
 notext Leave a comment…

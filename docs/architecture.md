@@ -321,7 +321,8 @@ an account, the oldest listed, as the newest may not be pushed yet, and asks Git
 GraphQL batches of 25 through `gh`. The account's number is read from its picture's address. A
 GitHub noreply address names its account itself. An address is looked up at most once a day; one whose
 account is known only has its picture fetched again. Without an answer (offline, no `gh`, signed out)
-nothing is stored. An author isn't a person: nobody can assign them, and they're in no picker.
+nothing is stored. An author isn't a person: nobody can assign them, and they're in no picker. What's learned of one may
+tell that two people are one, or whose the address is ([Tickets' people](#tickets-people)).
 Initials are generated locally with a stable palette index derived from a key the caller gives.
 
 The caller supplies the cache directory. It holds a versioned JSON record of the
@@ -1861,6 +1862,27 @@ is the account that stands for them on a host, such as in an assignment that's s
 first, then the smallest id. A pull updates the accounts and settles (`store_people` in
 [`hosted.rs`](../crates/ar-tasks/src/hosted.rs)). Only `Person::can_be_picked`, an active human, is
 in the pickers: an app (GitHub's bots, Linear's app users) keeps its name and face in history.
+
+**Who is the same person** is found by [`people::matching`](../crates/ar-tasks/src/people/matching.rs), a
+pure function of the people, the `git_author` rows, Git's addresses here and the user's choices. The
+strongest evidence goes first: what the user said (a `person_choice` between two accounts or addresses,
+which nothing writes yet), one account on a host, Linear's link to a GitHub number, a shared address, a
+GitHub noreply address, the account GitHub says makes an address's commits, and Git's `user.email` for the
+operator. A name never joins anyone. Evidence joins nobody when two would have accounts in use on the same
+host, the address leads to two GitHub accounts, one is an app, or the user said they aren't the same; the
+refusal is logged at debug. It only ever joins, so evidence that goes away splits nobody. An address in
+commits that leads to one person becomes theirs.
+
+[`people::join::run`](../crates/ar-tasks/src/people/join.rs) carries it out inside the action that stored
+the new fact (`store_people`, and the profile connector's), and the migration `2026_12_29_people_joined`
+calls it for those from before. The operator is kept, else the one with a Linear account, else the smaller
+id. The other's id becomes an alias, and every row that names them is rewritten in the same transaction:
+tickets, history, projects, updates, documents, plans, pull requests, drafts, the inbox, automations and their waiting
+events, views, and unsent outbox effects. A new kind of entity that holds a `Party`, `Actor` or `Assignee`
+must be added to its `rewrite_all`. The rewrite runs under `Tx::quietly`, so no event, notification or
+effect follows from it. Each join leaves a `person_join`: the person as they were, the rule, and each place
+that was changed, for undoing it. What isn't rewritten (a mention in a comment, a bot's notes, a tool call
+with `person:<former id>`) is resolved through `people::Former`.
 
 - **Assignee**: one party, or nobody (`Assignee`). The ticket's agent works on their behalf,
   and its finished work waits on them in review.

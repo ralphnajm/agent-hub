@@ -396,9 +396,10 @@ fn the_viewer_is_the_operator_and_a_shared_address_is_one_person() {
     assert_eq!((operator.name.as_str(), operator.account(LINEAR).unwrap().id.as_str()), ("Ralph", "u-ada"));
     assert_eq!(operator.emails, ["ralph@example.test", "ada@example.test"], "the viewer's address is theirs");
     assert_eq!(people.len(), 2, "the viewer isn't a person of their own: {people:?}");
-    // Matched by email: the account joins them and their id stays; Linear says what they're called.
-    let grace = people.iter().find(|person| person.id == "gh").unwrap();
+    // Joined by email: the one with a Linear account is kept, and the other's id stays theirs.
+    let grace = people.iter().find(|person| person.id == "grace-hopper").unwrap();
     assert_eq!((grace.name.as_str(), grace.account(LINEAR).unwrap().id.as_str()), ("Grace Hopper", "u-grace"));
+    assert_eq!(grace.aliases, ["gh"]);
 }
 
 #[test]
@@ -497,23 +498,25 @@ fn a_shared_address_never_joins_two_members_or_an_app_and_a_human() {
         hub.apply(&DataActor::App, &Said(host, people, None)).unwrap();
         hub.read(crate::people::all).unwrap().split_off(1)
     };
-    let mut one = person("u-1", "Sam One", "team@example.test");
+    let one = person("u-1", "Sam One", "team@example.test");
     let two = person("u-2", "Sam Two", "team@example.test");
-    assert_eq!(apply(LINEAR, vec![one.clone(), two]).len(), 2);
-    let bot = person("BOT_1", "build", "team@example.test");
-    let people = apply(Host::Github, vec![bot]);
-    assert_eq!(people.len(), 3);
+    assert_eq!(apply(LINEAR, vec![one, two]).len(), 2);
+    let bot = person("BOT_1", "build", "ann@example.test");
+    let mut ann = person("u-3", "Ann", "ann@example.test");
+    apply(Host::Github, vec![bot]);
+    let people = apply(LINEAR, vec![ann.clone()]);
+    assert_eq!(people.len(), 4);
     assert!(people.iter().any(|person| person.id == "build" && person.app && !person.can_be_picked()));
     // A member whose account was closed and made again is the same person, with both.
-    one.active = false;
-    let people = apply(LINEAR, vec![person("u-3", "Sam One", "one@example.test"), one.clone()]);
-    assert_eq!(people.len(), 4);
-    let mut again = person("u-4", "Sam Once", "team@example.test");
-    again.url = Some("https://linear.example/sam".into());
-    let people = apply(LINEAR, vec![again]);
-    let sam = people.iter().find(|person| person.id == "sam-one").unwrap();
-    assert_eq!((people.len(), sam.name.as_str(), sam.active), (4, "Sam Once", true));
-    assert_eq!(sam.accounts[&LINEAR].iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["u-4", "u-1"]);
+    let mut sam = person("u-4", "Sam", "sam@example.test");
+    sam.active = false;
+    ann.active = false;
+    assert_eq!(apply(LINEAR, vec![ann, sam]).len(), 5);
+    let people = apply(LINEAR, vec![person("u-5", "Sam Once", "SAM@example.test")]);
+    let sam = people.iter().find(|person| person.id == "sam").unwrap();
+    assert_eq!((people.len(), sam.name.as_str(), sam.active), (5, "Sam Once", true));
+    assert_eq!(sam.accounts[&LINEAR].iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["u-5", "u-4"]);
+    assert_eq!(sam.aliases, ["sam-once"]);
 }
 
 #[test]
@@ -1053,4 +1056,37 @@ fn a_pull_marks_the_images_of_open_items_and_stored_texts_are_scanned_once() {
     let scan = HostedFileAction::Want { host: LINEAR, texts };
     hub.apply(&DataActor::Connector { name: "linear-images".into() }, &scan).unwrap();
     assert_eq!(wanted(&hub), [1, 3]);
+}
+
+#[test]
+fn a_teammates_github_key_makes_them_the_operator_unless_they_are_two_members() {
+    let github = |id: &str, login: &str, number| PulledPerson {
+        login: Some(login.into()),
+        github: Some(number),
+        email: None,
+        ..person(id, login, "")
+    };
+    let people = |hub: &Hub| hub.read(crate::people::all).unwrap();
+    // Zora is known from GitHub by a node id; the key's own account comes with its number for one.
+    let hub = hub();
+    let apply = |hub: &Hub, said: Said| hub.apply(&DataActor::App, &said).unwrap();
+    let ada = github("1", "ada", 1);
+    apply(&hub, Said(Host::Github, vec![github("U_zora", "zora", 2)], Some(ada.clone())));
+    assert_eq!(people(&hub).len(), 2);
+    apply(&hub, Said(Host::Github, vec![github("U_ada", "ada", 1)], Some(github("2", "zora", 2))));
+    let now = people(&hub);
+    assert_eq!((now.len(), now[0].aliases.as_slice()), (2, ["zora".to_owned()].as_slice()));
+    assert!(now[0].has_account(Host::Github, "U_zora") && now[1].has_account(Host::Github, "U_ada"));
+
+    // With a Linear account of her own beside the operator's, she isn't them: only the account moves.
+    let hub = Hub::in_memory().unwrap();
+    let zora = PulledPerson { github: Some(2), ..person("u-zora", "Zora", "zora@example.test") };
+    apply(&hub, Said(LINEAR, vec![zora], Some(person("u-ada", "Ada", "ada@example.test"))));
+    apply(&hub, Said(Host::Github, vec![github("U_zora", "zora", 2)], Some(ada)));
+    assert_eq!(people(&hub).len(), 2);
+    apply(&hub, Said(Host::Github, Vec::new(), Some(github("2", "zora", 2))));
+    let now = people(&hub);
+    assert_eq!((now.len(), now[1].name.as_str()), (2, "Zora"));
+    assert!(now[0].has_account(Host::Github, "2") && now[1].account(Host::Github).is_none());
+    assert!(now[0].has_account(LINEAR, "u-ada") && now[1].has_account(LINEAR, "u-zora"));
 }

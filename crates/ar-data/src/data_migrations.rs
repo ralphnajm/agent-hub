@@ -90,6 +90,13 @@ impl EntityRow {
         .collect()
     }
 
+    /// The kinds of entities there are, for a look at them all.
+    pub fn kinds(read: &Reader<'_>) -> Result<Vec<String>, Error> {
+        let mut statement = read.conn.prepare("SELECT DISTINCT kind FROM entities ORDER BY kind")?;
+        let kinds = statement.query_map([], |row| row.get(0))?;
+        Ok(kinds.collect::<Result<_, _>>()?)
+    }
+
     /// Writes the row through the action, keeping the stored key.
     pub fn put(&self, tx: &mut crate::Tx<'_>, kind: &'static str) {
         tx.put_entity(kind, self.id.clone(), &self.body);

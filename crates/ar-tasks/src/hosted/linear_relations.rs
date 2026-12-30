@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-use super::linear_edits::{LINEAR, decode, linear_account, require_connection};
+use super::linear_edits::{LINEAR, decode, linear_account, linear_accounts, require_connection};
 use crate::Tasks;
 use crate::connection::Connection;
 use crate::data::invalid;
@@ -168,7 +168,10 @@ fn queue_subscriber(tx: &mut Tx<'_>, task: &Task, issue: &str, person: &str, val
     if value && person == OPERATOR && task.assignee.is_operator() {
         return Ok(());
     }
-    let Some(account) = linear_account(&tx.read(), person).map_err(invalid)? else { return Ok(()) };
+    let mut accounts = linear_accounts(&tx.read(), person).map_err(invalid)?;
+    if accounts.is_empty() {
+        return Ok(());
+    }
     require_connection(&tx.read(), task)?;
     let target = watcher_target(task.id, person);
     let edits = tx.unsent_field_edits(LINEAR, &target).map_err(invalid)?;
@@ -179,10 +182,16 @@ fn queue_subscriber(tx: &mut Tx<'_>, task: &Task, issue: &str, person: &str, val
     if was == value {
         return Ok(());
     }
-    let edit =
-        SubscriberEdit { task: task.id, issue: issue.to_owned(), person: person.to_owned(), account, value, was };
     let kind = if value { "issue.subscribe" } else { "issue.unsubscribe" };
-    tx.sync_field_effect(LINEAR, kind, json!(edit), target, json!(value));
+    if value {
+        accounts.truncate(1);
+    }
+    // Any of their accounts may be the one that watches it there: they all stop.
+    for account in accounts {
+        let edit =
+            SubscriberEdit { task: task.id, issue: issue.to_owned(), person: person.to_owned(), account, value, was };
+        tx.sync_field_effect(LINEAR, kind, json!(edit), target.clone(), json!(value));
+    }
     Ok(())
 }
 

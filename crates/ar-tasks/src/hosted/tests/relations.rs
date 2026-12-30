@@ -177,3 +177,39 @@ fn discarding_a_relation_or_a_subscription_puts_it_back() {
     hub.apply(&DataActor::Operator, &LinearEditAction::Discard { id }).unwrap();
     assert!(task(&hub, one).watchers.contains(&grace));
 }
+
+/// Grace with a second account in Linear, closed, that holds WW-1.
+fn grace_twice(hub: &Hub) -> Party {
+    let mut held = ticket("i-1", "WW-1", "s-todo");
+    held.assignee = Some("u-grace-old".into());
+    held.updated = 3_000;
+    let mut pulled = page(vec![held]);
+    pulled.people.push(PulledPerson { active: false, ..person("u-grace-old", "Grace", "grace@example.test") });
+    store(hub, pulled);
+    task_of(hub, "i-1").assignee.party().unwrap()
+}
+
+#[test]
+fn an_issue_a_second_account_holds_stays_with_it_and_unwatching_goes_to_each() {
+    let (hub, one, _, _) = setup();
+    let grace = grace_twice(&hub);
+    let person = hub.read(|read| read.all::<Person>()).unwrap().into_iter().find(|p| p.party() == grace).unwrap();
+    assert_eq!((person.accounts[&LINEAR].len(), person.account(LINEAR).unwrap().id.as_str()), (2, "u-grace"));
+    let assign = |assignee: Assignee| {
+        let op = Op::Assign { id: one, assignee: Some(assignee), agent: crate::AgentChange::Keep };
+        run(&hub, op).unwrap().effects
+    };
+    // Hers already: nothing to send, whichever account it is.
+    assert_eq!(assign(grace.clone().into()), []);
+    assert_eq!(assign(Assignee::operator())[0].payload["value"], "u-ada");
+    // Given back, it's as it was there.
+    assert_eq!(assign(grace.clone().into())[0].payload["value"], "u-grace-old");
+
+    let watch = |watch| run(&hub, Op::SetWatcher { id: one, party: grace.clone(), watch }).unwrap().effects;
+    let sent = |effects: Vec<ar_data::Effect>| -> Vec<(String, Value)> {
+        effects.into_iter().map(|effect| (effect.kind, effect.payload["account"].clone())).collect()
+    };
+    assert_eq!(sent(watch(true)), [("issue.subscribe".to_owned(), json!("u-grace"))]);
+    let both = ["u-grace", "u-grace-old"].map(|account| ("issue.unsubscribe".to_owned(), json!(account)));
+    assert_eq!(sent(watch(false)), both);
+}

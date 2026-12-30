@@ -254,7 +254,7 @@ fn resolve_who(filter: &str, value: &str, known: Known<'_>) -> Result<String, St
             .map_err(|e| e.to_string());
     }
     if let Some(id) = value.strip_prefix("person:") {
-        let found = known.people.iter().find(|person| person.id == id);
+        let found = known.people.iter().find(|person| person.goes_by(id));
         return found.map(|person| party(&person.party())).ok_or_else(|| format!("There's no teammate {id}"));
     }
     let name = value.strip_prefix('@').unwrap_or(value);
@@ -262,6 +262,7 @@ fn resolve_who(filter: &str, value: &str, known: Known<'_>) -> Result<String, St
     let bots = known.bots.iter().filter(|bot| is(&bot.id) || is(&bot.name)).map(|bot| format!("bot:{}", bot.id));
     let people = known.people.iter().filter(|person| {
         is(&person.id)
+            || person.aliases.iter().any(|id| is(id))
             || is(&person.name)
             || person.accounts.values().flatten().any(|account| account.login.as_deref().is_some_and(is))
     });

@@ -154,7 +154,7 @@ impl WorkspaceView {
             return self.bots.iter().find(|bot| bot.id == id).map(|bot| bot.name.clone());
         }
         if let Some(id) = id.strip_prefix("person:") {
-            return self.tasks.people().iter().find(|person| person.id == id).map(|person| person.name.clone());
+            return self.tasks.people().iter().find(|person| person.goes_by(id)).map(|person| person.name.clone());
         }
         let project = ar_tasks::ProjectId::named(id)?;
         self.tasks.projects().iter().find(|found| found.id == project).map(|found| found.name.clone())

@@ -13,7 +13,7 @@ use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, Sync
 use ar_data::{Action, Actor, Effect, Entity, Error, Reader, Refused, Tx};
 
 use ar_tasks::GitAuthor;
-use ar_tasks::people::address;
+use ar_tasks::people::{address, join};
 
 use crate::{CommitAuthor, Lookup, Profile, Profiles, one_each};
 
@@ -133,16 +133,28 @@ impl Action for ProfileAction {
             }
             Self::Operator { repo, profile, asked_at } => {
                 let entity = OperatorProfile { repo: repo.clone(), profile: profile.clone() };
-                if tx.read().get::<OperatorProfile>(&entity.id()).map_err(invalid)?.as_ref() != Some(&entity) {
+                let known = tx.read().get::<OperatorProfile>(&entity.id()).map_err(invalid)?;
+                if known.as_ref() != Some(&entity) {
                     tx.put(&entity);
+                    // Whoever has that address is the operator.
+                    if known.is_none_or(|known| known.profile.email != entity.profile.email) {
+                        join::run(tx)?;
+                    }
                 }
                 retire(tx, &request_id(repo, &Ask::Operator { refresh: false }), *asked_at)?;
             }
             Self::Authors { repo, asked, authors } => {
+                let mut accounts = false;
                 for author in authors {
-                    if tx.read().get::<GitAuthor>(&author.id()).map_err(invalid)?.as_ref() != Some(author) {
+                    let known = tx.read().get::<GitAuthor>(&author.id()).map_err(invalid)?;
+                    if known.as_ref() != Some(author) {
                         tx.put(author);
+                        accounts |= known.and_then(|known| known.github) != author.github;
                     }
+                }
+                // GitHub's word on whose an address is may tell that two people are one.
+                if accounts {
+                    join::run(tx)?;
                 }
                 // Those asked for meanwhile still wait.
                 let id = request_id(repo, &Ask::Authors { authors: Vec::new() });
@@ -334,6 +346,53 @@ mod tests {
         assert_eq!(hub.read(requests).unwrap(), []);
         // Without an address there's nothing to ask.
         hub.apply(&Actor::App, &ask(Ask::Authors { authors: vec![commit("abc", " ")] })).unwrap();
+        assert_eq!(hub.read(requests).unwrap(), []);
+    }
+
+    struct Put(Vec<ar_tasks::people::Person>);
+
+    impl Action for Put {
+        fn name(&self) -> &'static str {
+            "test.people"
+        }
+
+        fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+            self.0.iter().for_each(|person| tx.put(person));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn whose_an_address_is_joins_the_people_it_tells_are_one() {
+        use ar_tasks::Host;
+        use ar_tasks::people::{Person, PersonAccount};
+        let person = |id: &str, host, account: PersonAccount| {
+            let mut person = Person::new(id, id);
+            person.learn(host, account);
+            person
+        };
+        let at = |email: &str| PersonAccount { email: Some(email.into()), ..PersonAccount::new(email) };
+        let hub = Hub::in_memory().unwrap();
+        let sam = PersonAccount { login: Some("Sam-S".into()), ..PersonAccount::new("U_sam") };
+        let people = vec![
+            person("sam", Host::Linear, at("sam@example.test")),
+            person("sam-s", Host::Github, sam),
+            person("ada", Host::Linear, at("ada@example.test")),
+        ];
+        hub.apply(&Actor::App, &Put(people)).unwrap();
+        #[allow(clippy::redundant_closure_for_method_calls)] // the method alone is not general enough
+        let ids = || hub.read(|read| read.all::<Person>()).unwrap().into_iter().map(|p| p.id).collect::<Vec<_>>();
+        let connector = Actor::Connector { name: CONNECTOR.into() };
+        let github = GithubAuthor { login: "sam-s".into(), name: None, number: Some(7) };
+        let author = GitAuthor { github: Some(github), ..GitAuthor::new("sam@example.test").unwrap() };
+        let repo = PathBuf::from("/p");
+        let found = ProfileAction::Authors { repo: repo.clone(), asked: Vec::new(), authors: vec![author] };
+        hub.apply(&connector, &found).unwrap();
+        assert_eq!(ids(), ["ada", "sam"]);
+        // Git's own address here is the operator's.
+        let profile = Profile { email: Some("ADA@example.test".into()), ..self::person("Ada") };
+        hub.apply(&connector, &ProfileAction::Operator { repo, profile, asked_at: 0 }).unwrap();
+        assert_eq!(ids(), ["operator", "sam"]);
         assert_eq!(hub.read(requests).unwrap(), []);
     }
 

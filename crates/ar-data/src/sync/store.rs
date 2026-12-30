@@ -39,7 +39,46 @@ fn decode_unsent(connector: &str, row: (String, String, String, String, Option<S
     })
 }
 
+/// What an effect not sent yet says, to rewrite with [`Tx::rewrite_waiting`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub id: String,
+    pub kind: String,
+    pub payload: serde_json::Value,
+    /// The field it edits, when it edits one.
+    pub field: Option<String>,
+}
+
 impl Tx<'_> {
+    /// Has `rewrite` change what the effects not sent yet say, of every connector and also one being sent, such
+    /// as the id of something that has another now. It says whether it changed one; their order and retries stay,
+    /// and nothing is queued.
+    pub fn rewrite_waiting(&mut self, mut rewrite: impl FnMut(&mut Waiting) -> bool) -> Result<(), Error> {
+        let waiting = {
+            let mut statement = self.tx.prepare(
+                "SELECT o.id, o.kind, o.payload, f.field FROM outbox o LEFT JOIN outbox_fields f ON f.effect_id = o.id
+                 WHERE o.state IN ('pending', 'failed', 'running') ORDER BY o.rowid",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get(3)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (id, kind, payload, field) in waiting {
+            let payload = serde_json::from_str(&payload)
+                .map_err(|error| Error::Corrupt(format!("outbox effect {id}: {error}")))?;
+            let mut effect = Waiting { id, kind, payload, field };
+            if !rewrite(&mut effect) {
+                continue;
+            }
+            let Waiting { id, payload, field, .. } = effect;
+            self.tx.execute("UPDATE outbox SET payload = ?2 WHERE id = ?1", params![id, payload.to_string()])?;
+            self.tx.execute("UPDATE outbox_fields SET field = ?2 WHERE effect_id = ?1", params![id, field])?;
+            outbox_change(self, &id);
+        }
+        Ok(())
+    }
+
     /// Retry after a failure, preserving the effect's original identity and order.
     pub fn retry_unsent(&mut self, connector: &str, id: &str) -> Result<(), Refused> {
         self.change_unsent(

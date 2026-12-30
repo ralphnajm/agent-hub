@@ -1966,7 +1966,7 @@ fn picked(base: &impl TaskBase, agent: &mut Option<AgentSpec>, strongest: bool) 
 fn refuse_inactive(hub: &ar_data::Hub, assignee: &Assignee) -> std::result::Result<(), String> {
     let Assignee::Person { id } = assignee else { return Ok(()) };
     let people = hub.read(ar_tasks::people::all).map_err(|err| err.to_string())?;
-    match people.iter().find(|person| person.id == *id) {
+    match people.iter().find(|person| person.goes_by(id)) {
         Some(person) if !person.active => Err(format!(
             "{} (person:{id}) has been deactivated in Linear and can't be assigned work: choose someone else, or leave it unassigned",
             person.name
@@ -2462,7 +2462,8 @@ fn entry_line(entry: &Entry, dir: &Path, files: &FileStore, tasks: &Tasks) -> Op
         Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
         Changed::LegacyBlocked { from, .. } => format!("marked it blocked from {}", status_name(*from)),
         Changed::Comment { text, .. } => {
-            format!("commented: {}", readable(&mentions::plain(text), dir, files, hosted))
+            let text = mentions::plain(&tasks.former().update_mentions(text));
+            format!("commented: {}", readable(&text, dir, files, hosted))
         }
         Changed::Watching { watch: true, party: None } => "started watching it".to_owned(),
         Changed::Watching { watch: false, party: None } => "stopped watching it".to_owned(),

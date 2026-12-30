@@ -20,6 +20,7 @@ use ar_store::threads::{Participant, Participants};
 
 use crate::history::{Change, Entry};
 use crate::model::{Actor, Assignee, Party, Status, Task, ThreadRef};
+use crate::people::Former;
 use crate::permissions::Role;
 use crate::tasks::{Op, Refused as TaskRefused};
 
@@ -120,6 +121,20 @@ pub(crate) fn resolve_bots(op: &mut Op, bots: &[Bot]) -> Result<(), TaskRefused>
         Op::Assign { assignee: Some(named), .. } => assignee(named),
         Op::SetWatcher { party: named, .. } | Op::AddReviewer { party: named, .. } => party(named),
         _ => Ok(()),
+    }
+}
+
+/// Has `op` name the people it names by a former id by the one they have now.
+pub(crate) fn resolve_people(op: &mut Op, former: &Former) {
+    match op {
+        Op::ForOperator(inner) => resolve_people(inner, former),
+        Op::Create(new) => {
+            former.update_assignee(&mut new.assignee);
+            new.watchers.iter_mut().for_each(|party| former.update_party(party));
+        }
+        Op::Assign { assignee: Some(named), .. } => former.update_assignee(named),
+        Op::SetWatcher { party: named, .. } | Op::AddReviewer { party: named, .. } => former.update_party(named),
+        _ => {}
     }
 }
 

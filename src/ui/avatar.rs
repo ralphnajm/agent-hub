@@ -25,7 +25,7 @@ use ar_profiles::{Avatar, CommitAuthor, Profile, UNKNOWN};
 use ar_store::bot_avatar::{self, Look};
 use ar_store::bots::{Bot, BotStore};
 use ar_tasks::model::OPERATOR;
-use ar_tasks::people::{Person, address};
+use ar_tasks::people::{Former, Person, address};
 use ar_tasks::{Actor, GitAuthor, Party};
 
 /// What the operator is called, wherever a person is named.
@@ -65,6 +65,8 @@ pub struct People {
     asked: HashMap<(PathBuf, String), Instant>,
     /// The people of the tickets, by id.
     by_id: HashMap<String, Person>,
+    /// Who has gone by an id that isn't theirs any more, which a comment may still mention.
+    former: Former,
     /// Whose id each address is.
     by_address: HashMap<String, String>,
 }
@@ -117,6 +119,7 @@ impl People {
     }
 
     pub fn set_people(&mut self, people: &[Person]) {
+        self.former = Former::of(people);
         self.by_id = people.iter().map(|person| (person.id.clone(), person.clone())).collect();
         self.index();
     }
@@ -154,7 +157,7 @@ impl People {
     /// The person `who` is; none for a bot and for a commit's author nobody knows.
     fn person<'a>(&'a self, who: Who<'a>) -> Option<&'a str> {
         match who {
-            Who::Party(Party::Person { id }) => Some(id),
+            Who::Party(Party::Person { id }) => Some(self.former.current(id)),
             Who::Party(Party::Bot { .. }) => None,
             Who::Commit { email, .. } => self.person_of_commit(email),
         }

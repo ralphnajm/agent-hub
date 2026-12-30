@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::data::acts_as;
 use crate::model::{Party, number, strip_key};
+use crate::people::Former;
 use crate::remote::{Host, Remote};
 use crate::{NewHost, Role, Task};
 
@@ -270,14 +271,20 @@ impl Action for ProjectAction {
 }
 
 fn run(tx: &mut Tx<'_>, op: &Op) -> Result<ProjectId, Refused> {
+    let former = Former::read(&tx.read()).map_err(invalid)?;
     let id = match op {
-        Op::Create(new) => return create(tx, new),
+        Op::Create(new) => {
+            let mut new = new.clone();
+            new.lead.iter_mut().for_each(|lead| former.update_party(lead));
+            return create(tx, new);
+        }
         Op::Update { id, .. } | Op::Archive(id) | Op::Restore(id) => *id,
     };
     let before = require(&tx.read(), id)?;
     match op {
         Op::Update { edit, .. } => {
             let mut edit = edit.clone();
+            edit.lead.iter_mut().flatten().for_each(|lead| former.update_party(lead));
             if let Some(text) = &mut edit.description {
                 *text = crate::hosted::files::linear_text(&tx.read(), before.remote.as_ref(), text).map_err(invalid)?;
             }
@@ -302,8 +309,7 @@ pub(crate) fn next_id(tx: &mut Tx<'_>) -> Result<ProjectId, Refused> {
     Ok(id)
 }
 
-fn create(tx: &mut Tx<'_>, new: &NewProject) -> Result<ProjectId, Refused> {
-    let mut new = new.clone();
+fn create(tx: &mut Tx<'_>, mut new: NewProject) -> Result<ProjectId, Refused> {
     let remote = linear::resolve_new_host(&tx.read(), &mut new)?;
     let name = checked_name(&tx.read(), &new.name, None, remote.as_ref())?;
     check_dates(new.start, new.target)?;

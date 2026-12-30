@@ -56,6 +56,8 @@ mod mcp_sign_in_by_the_app;
 mod open_approved_pull_requests;
 #[path = "2026_12_29_paths_opened.rs"]
 mod paths_opened;
+#[path = "2026_12_29_people_joined.rs"]
+mod people_joined;
 #[path = "2026_12_29_person_accounts_as_lists.rs"]
 mod person_accounts_as_lists;
 #[path = "2026_12_11_person_external_as_accounts.rs"]
@@ -232,8 +234,11 @@ pub const SCRIPTS: &[Script] = &[
     paths_opened::SCRIPT,
     // Raw rows: bots, tickets, settings and views in their current shape.
     all_work_on_hub::SCRIPT,
-    // Last: reads tickets, plans and pull requests as stored now.
+    // Reads tickets, plans and pull requests as stored now.
     inbox_from_what_waits::SCRIPT,
+    // After them all: it reads people and commits' authors typed, and rewrites whatever names a person,
+    // typed too, when it finds two who are one.
+    people_joined::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed; whether none did.
@@ -318,6 +323,101 @@ mod tests {
         people.iter().map(|person| (person.0["id"].as_str().unwrap_or_default().to_owned(), of(&person.0))).collect()
     }
 
+    /// The people each row names, by its kind and id.
+    type References = std::collections::BTreeMap<(String, String), Vec<String>>;
+
+    /// How often each person is named in each kind, whatever kinds there are, printed with what waits to be
+    /// sent; and whom each row names, to tell which changed.
+    #[expect(clippy::print_stdout, reason = "part of the dry run")]
+    fn references(hub: &Hub) -> References {
+        fn named(value: &serde_json::Value, found: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(fields) => {
+                    match (
+                        fields.get("type").and_then(|kind| kind.as_str()),
+                        fields.get("id").and_then(|id| id.as_str()),
+                    ) {
+                        (Some("person"), Some(id)) => return found.push(id.to_owned()),
+                        // How an actor who's the operator is written.
+                        (Some("operator"), None) => return found.push(ar_tasks::OPERATOR.to_owned()),
+                        _ => {}
+                    }
+                    fields.values().for_each(|value| named(value, found));
+                }
+                serde_json::Value::Array(items) => items.iter().for_each(|value| named(value, found)),
+                serde_json::Value::String(text) => {
+                    found.extend(
+                        ["person:", "watcher:"]
+                            .iter()
+                            .filter_map(|prefix| text.strip_prefix(prefix))
+                            .map(str::to_owned),
+                    );
+                }
+                _ => {}
+            }
+        }
+        use std::collections::BTreeMap;
+        let (rows, unsent) = hub
+            .read(|read| {
+                let mut rows = BTreeMap::new();
+                for kind in data_migrations::EntityRow::kinds(read)?.into_iter().filter(|kind| kind != "person_join") {
+                    for row in data_migrations::EntityRow::matching(read, &kind, "1", &[])? {
+                        let mut found = Vec::new();
+                        named(&row.body, &mut found);
+                        rows.insert((kind.clone(), row.id), found);
+                    }
+                }
+                let unsent = ["linear", "github", "git", "review-delivery"]
+                    .map(|name| read.unsent(name).map(|all| (name, all.len())));
+                Ok((rows, unsent.into_iter().collect::<Result<BTreeMap<_, _>, _>>()?))
+            })
+            .unwrap();
+        let (mut kinds, mut people) = (BTreeMap::<&str, usize>::new(), BTreeMap::<&str, usize>::new());
+        for ((kind, _), found) in &rows {
+            *kinds.entry(kind).or_default() += found.len();
+            for id in found {
+                *people.entry(id).or_default() += 1;
+            }
+        }
+        kinds.retain(|_, count| *count > 0);
+        println!("  references by kind, {} in all: {kinds:?}", kinds.values().sum::<usize>());
+        println!("  references by person: {people:?}");
+        println!("  unsent effects: {unsent:?}");
+        rows
+    }
+
+    /// Prints who joined whom and by what, and how many rows of each kind name other people than `before`.
+    #[expect(clippy::print_stdout, reason = "part of the dry run")]
+    fn print_joins(hub: &Hub, before: &References) -> References {
+        use ar_tasks::people::join::{PersonJoin, pending};
+        for join in hub.read(|read| read.filter::<PersonJoin>("", &[])).unwrap() {
+            println!("  joined: {} is {}, by {:?}: {}", join.former.id, join.kept, join.rule, join.by);
+        }
+        for person in hub.read(ar_tasks::people::all).unwrap() {
+            let given = |email: &&String| !person.accounts.values().flatten().any(|a| a.email.as_ref() == Some(email));
+            for email in person.emails.iter().filter(given) {
+                println!("  address no account of theirs gives: {email} is {}'s", person.id);
+            }
+        }
+        let found = hub.read(pending).unwrap();
+        for refused in &found.refused {
+            println!(
+                "  not joined: {}, by {:?} {}: {}",
+                refused.people.join(" and "),
+                refused.rule,
+                refused.by,
+                refused.why
+            );
+        }
+        let mut changed = std::collections::BTreeMap::<&str, usize>::new();
+        let after = references(hub);
+        for ((kind, _), _) in after.iter().filter(|(row, found)| before.get(row).is_some_and(|was| was != *found)) {
+            *changed.entry(kind).or_default() += 1;
+        }
+        println!("  rows that name others than before: {changed:?}");
+        after
+    }
+
     /// Prints how many rows and addresses there are of commits' authors, by commit as before and by address.
     #[expect(clippy::print_stdout, reason = "part of the dry run")]
     fn count_authors(hub: &Hub) {
@@ -396,6 +496,7 @@ mod tests {
         };
         println!("Before: {:?}", counts(&hub));
         let people = people_of(&hub);
+        let named = references(&hub);
         count_authors(&hub);
         let (with_general, to_convert, summaries) = general(&hub);
         println!(
@@ -422,6 +523,7 @@ mod tests {
                 println!("  {id}: {was:?} is now {now:?}");
             }
         }
+        let after_first = print_joins(&hub, &named);
         for plan in hub.read(ar_data::usage::all).unwrap() {
             println!("  usage: {plan:?}");
         }
@@ -465,6 +567,8 @@ mod tests {
         let converted: Vec<_> =
             again.outcomes.iter().map(|(name, outcome)| (*name, outcome.as_ref().ok().copied())).collect();
         println!("Again: {converted:?}");
+        people_of(&hub);
+        assert_eq!(references(&hub), after_first, "a second start names nobody else");
         count_authors(&hub);
         assert!(converted.iter().all(|(name, outcome)| *outcome == Some(0) || name.contains("branch_pairs")));
     }

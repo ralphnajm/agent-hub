@@ -178,6 +178,15 @@ impl Tx<'_> {
         self.observed.clear();
     }
 
+    /// What `write` writes is no news to the observers, while the rest of the action is: the same facts written
+    /// another way, such as under another id. Before the action writes any of them for another reason.
+    pub fn quietly<R>(&mut self, write: impl FnOnce(&mut Self) -> R) -> R {
+        let observed = std::mem::take(&mut self.observed);
+        let done = write(self);
+        self.observed = observed;
+        done
+    }
+
     /// Keeps entity `id` as it is, before the action's first write to it, when an observer wants its kind.
     fn touch(&mut self, kind: &'static str, id: &str) {
         if !self.observed.contains(&kind) || self.touched.contains_key(&(kind, id.to_owned())) {

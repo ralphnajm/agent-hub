@@ -3,7 +3,12 @@
 //! people brought in from one (such as Linear) can be assigned and watch. What they're called,
 //! their picture and whether they're still a member follow from that in one place
 //! ([`Person::settle`]), whichever host answered last. The operator is the first, built in: the
-//! app shows them as their profile in the open repo has them.
+//! app shows them as their profile in the open repo has them. Who is the same person is found by
+//! [`matching`] and joined by [`join`]; what still names someone by a former id finds them through
+//! [`Former`].
+
+pub mod join;
+pub mod matching;
 
 use std::collections::BTreeMap;
 
@@ -11,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use ar_data::{Entity, Error, Reader};
 
-use crate::model::{OPERATOR, Party};
+use crate::model::{Assignee, OPERATOR, Party};
 use crate::remote::Host;
 
 /// A person.
@@ -182,7 +187,41 @@ impl Person {
 
     /// Whether `email` is one of theirs, in any case.
     pub fn has_email(&self, email: &str) -> bool {
-        self.emails.iter().any(|mine| mine.eq_ignore_ascii_case(email))
+        let Some(email) = address(email) else { return false };
+        self.emails.iter().any(|mine| address(mine).as_ref() == Some(&email))
+    }
+
+    /// Whether `id` is theirs, or was before they were found to be who they are.
+    pub fn goes_by(&self, id: &str) -> bool {
+        self.id == id || self.aliases.iter().any(|alias| alias == id)
+    }
+
+    /// Takes everything known of `other`, who is them.
+    fn absorb(&mut self, other: &Self) {
+        for (host, accounts) in &other.accounts {
+            let mine = self.accounts.entry(*host).or_default();
+            for account in accounts {
+                match mine.iter_mut().find(|known| known.id == account.id) {
+                    Some(known) => {
+                        known.email = known.email.take().or_else(|| account.email.clone());
+                        known.avatar = known.avatar.take().or_else(|| account.avatar.clone());
+                        known.github = known.github.or(account.github);
+                    }
+                    None => mine.push(account.clone()),
+                }
+            }
+        }
+        for email in &other.emails {
+            if !self.has_email(email) {
+                self.emails.push(email.clone());
+            }
+        }
+        for id in std::iter::once(&other.id).chain(&other.aliases) {
+            if !self.goes_by(id) {
+                self.aliases.push(id.clone());
+            }
+        }
+        self.settle();
     }
 
     /// Takes what `host` says of an account of theirs: a new one, or what changed on one they
@@ -240,6 +279,64 @@ impl Person {
         }
         (self.active, self.avatar) = (active, avatar);
         self.app = known().any(|account| account.app);
+    }
+}
+
+/// Who the former ids of people are the ids of now: for what still names someone by one, such as a
+/// mention in a comment or what a bot noted down.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Former(BTreeMap<String, String>);
+
+impl Former {
+    pub fn read(read: &Reader<'_>) -> Result<Self, Error> {
+        Ok(Self::of(&read.filter::<Person>("json_type(body, '$.aliases') = 'array'", &[])?))
+    }
+
+    pub fn of(people: &[Person]) -> Self {
+        let ids = people.iter().flat_map(|person| person.aliases.iter().map(|id| (id.clone(), person.id.clone())));
+        Self(ids.collect())
+    }
+
+    /// The id that `id` is now.
+    pub fn current<'a>(&'a self, id: &'a str) -> &'a str {
+        self.0.get(id).map_or(id, String::as_str)
+    }
+
+    pub fn update_party(&self, party: &mut Party) {
+        if let Party::Person { id } = party {
+            self.update(id);
+        }
+    }
+
+    pub fn update_assignee(&self, assignee: &mut Assignee) {
+        if let Assignee::Person { id } = assignee {
+            self.update(id);
+        }
+    }
+
+    fn update(&self, id: &mut String) {
+        if let Some(now) = self.0.get(id) {
+            id.clone_from(now);
+        }
+    }
+
+    /// `text` with whom it mentions linked by their id now.
+    pub fn update_mentions<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.0.is_empty() || !text.contains(crate::mentions::SCHEME) {
+            return text.into();
+        }
+        let (mut updated, mut copied) = (String::with_capacity(text.len()), 0);
+        for mention in crate::mentions::find(text) {
+            let mut party = mention.party.clone();
+            self.update_party(&mut party);
+            if party != mention.party {
+                updated.push_str(&text[copied..mention.range.start]);
+                updated.push_str(&crate::mentions::link(&party, mention.label.trim_start_matches('@')));
+                copied = mention.range.end;
+            }
+        }
+        updated.push_str(&text[copied..]);
+        updated.into()
     }
 }
 

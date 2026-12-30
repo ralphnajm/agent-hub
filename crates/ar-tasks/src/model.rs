@@ -623,7 +623,7 @@ impl From<Party> for Assignee {
 
 /// Who did something to a task.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", from = "ActorRecord")]
 pub enum Actor {
     Operator,
     Bot {
@@ -644,6 +644,33 @@ pub enum Actor {
     Host {
         host: crate::remote::Host,
     },
+}
+
+/// An actor as it's written. Someone found to be the operator is written as the person `operator`,
+/// as everywhere else that names people ([`crate::people::join`]): that's [`Actor::Operator`].
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ActorRecord {
+    Operator,
+    Bot { id: String },
+    Agent { thread: ThreadRef },
+    App,
+    Person { id: String },
+    Host { host: crate::remote::Host },
+}
+
+impl From<ActorRecord> for Actor {
+    fn from(record: ActorRecord) -> Self {
+        match record {
+            ActorRecord::Person { id } if id == OPERATOR => Self::Operator,
+            ActorRecord::Operator => Self::Operator,
+            ActorRecord::Bot { id } => Self::Bot { id },
+            ActorRecord::Agent { thread } => Self::Agent { thread },
+            ActorRecord::App => Self::App,
+            ActorRecord::Person { id } => Self::Person { id },
+            ActorRecord::Host { host } => Self::Host { host },
+        }
+    }
 }
 
 impl Actor {

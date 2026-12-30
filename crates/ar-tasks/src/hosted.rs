@@ -35,7 +35,7 @@ use crate::keys::next_hosted_task;
 use crate::labels::{Label, LabelId};
 use crate::milestones;
 use crate::model::{Actor, Assignee, Party, Priority, RemoteState, Status, Task, TaskId, TaskThreads};
-use crate::people::{Person, PersonAccount, is_app_account};
+use crate::people::{Person, PersonAccount, is_app_account, join};
 use crate::remote::{Host, Remote, RemoteId};
 
 use linear_edits::{IssueBaseline, IssueField, apply_comment_body, apply_issue_field, pending_comment_entries};
@@ -508,6 +508,7 @@ type People = BTreeMap<String, String>;
 
 /// Stores what `host` says of people: each account is updated on whoever has it, and they're
 /// settled from all their accounts ([`Person::settle`]), so it doesn't matter which host spoke last.
+/// Someone new is a person of their own until what's known says who they are ([`join::run`]).
 fn store_people(
     tx: &mut Tx<'_>,
     host: Host,
@@ -522,14 +523,6 @@ fn store_people(
 
     // The viewer is the operator.
     if let Some(viewer) = viewer {
-        // An account is one person's: a teammate imported earlier who is the viewer now (the
-        // key was switched to theirs) is the operator, not them as well.
-        for person in stored.iter_mut().filter(|person| !person.is_operator()) {
-            if person.has_account(host, &viewer.id) {
-                person.accounts.entry(host).or_default().retain(|account| account.id != viewer.id);
-                person.settle();
-            }
-        }
         let at = stored.iter().position(Person::is_operator).unwrap_or_else(|| {
             stored.push(Person::operator());
             stored.len() - 1
@@ -547,28 +540,9 @@ fn store_people(
         }
         operator.learn(host, account_of(host, viewer));
     }
-    let others = people.iter().filter(|found| viewer.is_none_or(|viewer| viewer.id != found.id));
-
-    // Those already known first, so who is still a member is settled before anyone new is matched.
-    let mut unknown = Vec::new();
-    for found in others {
-        match stored.iter_mut().find(|person| person.has_account(host, &found.id)) {
-            Some(person) => person.learn(host, account_of(host, found)),
-            None => unknown.push(found),
-        }
-    }
-    for found in unknown {
+    for found in people.iter().filter(|found| viewer.is_none_or(|viewer| viewer.id != found.id)) {
         let account = account_of(host, found);
-        // Someone with the same address, unless they're on this host with an account still in use:
-        // that's another member. An app is never a human.
-        let same = stored.iter_mut().find(|person| {
-            !person.is_operator()
-                && found.email.as_deref().is_some_and(|email| !email.is_empty() && person.has_email(email))
-                && person.app == account.app
-                && !(account.active && person.account(host).is_some_and(|theirs| theirs.active))
-        });
-        if let Some(person) = same {
-            // An id is never reused or renamed.
+        if let Some(person) = stored.iter_mut().find(|person| person.has_account(host, &found.id)) {
             person.learn(host, account);
         } else {
             let mut person = Person::new(unique_id(&found.name, &mut taken), found.name.clone());
@@ -576,21 +550,45 @@ fn store_people(
             stored.push(person);
         }
     }
-    for person in &stored {
-        if !before.contains(person) {
+    let changed: Vec<&Person> = stored.iter().filter(|person| !before.contains(person)).collect();
+    if !changed.is_empty() {
+        for person in changed {
             tx.put(person);
         }
+        if join::run(tx)? {
+            stored = tx.read().all::<Person>().map_err(invalid)?;
+        }
+        if let Some(viewer) = viewer {
+            release_account(tx, host, viewer, &mut stored);
+        }
     }
-    // The operator last, so an account that two people carry (stored before this was kept
-    // unique) is the operator's.
-    let (operator, others): (Vec<_>, Vec<_>) = stored.iter().partition(|person| person.is_operator());
+    // The operator last, so an account someone else is still stored with is the operator's.
     let mut people = People::new();
-    for person in others.into_iter().chain(operator) {
+    stored.sort_by_key(Person::is_operator);
+    for person in &stored {
         for account in person.accounts.get(&host).into_iter().flatten() {
             people.insert(account.id.clone(), person.id.clone());
         }
     }
     Ok(people)
+}
+
+/// An account is one person's: a teammate imported earlier who has the viewer's, and couldn't be
+/// joined with the operator as they have another account in use where the operator does, keeps the
+/// rest.
+fn release_account(tx: &mut Tx<'_>, host: Host, viewer: &PulledPerson, stored: &mut [Person]) {
+    for person in stored.iter_mut().filter(|person| !person.is_operator()) {
+        let Some(accounts) = person.accounts.get_mut(&host) else { continue };
+        let had = accounts.len();
+        accounts.retain(|account| {
+            account.id != viewer.id
+                && !(host == Host::Github && viewer.github.is_some() && account.github == viewer.github)
+        });
+        if accounts.len() != had {
+            person.settle();
+            tx.put(person);
+        }
+    }
 }
 
 fn account_of(host: Host, person: &PulledPerson) -> PersonAccount {

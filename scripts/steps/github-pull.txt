@@ -24,7 +24,8 @@ sh python3 -c 'import sys; lines = open(sys.argv[1]).read().splitlines(); limite
 sh python3 -c 'import sys; times = [int(line) for line in open(sys.argv[1])]; assert len(times) >= 8; assert min(b-a for a,b in zip(times,times[1:])) >= 350_000_000' "$XDG/state/fake-github.times"
 noentity review remote.key=demo#18
 noentity review remote.key=demo#20
-entity person id=operator accounts.github.0.login=ada accounts.github.0.github=583231 emails.0=ada@home.test
+entity person id=operator accounts.github.0.login=ada accounts.github.0.github=583231
+sql SELECT count(*) FROM entities, json_each(body, '$.emails') WHERE kind = 'person' AND entities.id = 'operator' AND value IN ('ada@home.test', 'demo@example.com') => 2
 entity person accounts.github.0.login=grace name="Grace Hopper"
 sql SELECT json_extract(body, '$.request.threads[0].resolved') || ' ' || json_array_length(json_extract(body, '$.request.threads[0].comments')) FROM entities WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#17' => 1 2
 sql SELECT count(*) FROM entities, json_each(body, '$.request.timeline') WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#17' AND json_extract(value, '$.event') IN ('submitted', 'comment') => 2

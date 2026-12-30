@@ -122,6 +122,7 @@ pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
     Ok(Tasks::new(read.all::<Task>()?, next)
         .with_milestones(milestones)
         .with_labels(crate::labels::all(read)?)
+        .with_former(crate::people::Former::read(read)?)
         .with_reviews(read.all::<PullRequest>()?, next_review)
         .with_plans(plans)
         .with_projects(projects.map(|project| project.id))
@@ -437,6 +438,7 @@ fn applied_as(
     {
         return Ok(Err(refused));
     }
+    crate::participants::resolve_people(&mut op, tasks.former());
     // Files already uploaded stay linked by their address.
     uploaded_links(tx, &tasks, &mut op).map_err(invalid)?;
     // A ticket made for a host is checked against its connection, and takes its id there.

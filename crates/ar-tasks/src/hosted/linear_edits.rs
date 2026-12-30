@@ -446,6 +446,20 @@ pub(super) fn linear_account(read: &Reader<'_>, id: &str) -> Result<Option<Strin
     Ok(read.get::<Person>(id)?.and_then(|person| Some(person.account(Host::Linear)?.id.clone())))
 }
 
+/// All the accounts person `id` has in Linear, the one that stands for them first.
+pub(super) fn linear_accounts(read: &Reader<'_>, id: &str) -> Result<Vec<String>, Error> {
+    let accounts = read.get::<Person>(id)?.and_then(|mut person| person.accounts.remove(&Host::Linear));
+    let mut accounts = accounts.unwrap_or_default();
+    accounts.sort_by_cached_key(|account| (!account.active, account.id.clone()));
+    Ok(accounts.into_iter().map(|account| account.id).collect())
+}
+
+/// Whether `account` in Linear is `assignee`'s.
+fn holds(read: &Reader<'_>, assignee: &Assignee, account: &str) -> Result<bool, Error> {
+    let Assignee::Person { id } = assignee else { return Ok(false) };
+    Ok(read.get::<Person>(id)?.is_some_and(|person| person.has_account(Host::Linear, account)))
+}
+
 fn assignee(read: &Reader<'_>, assignee: &Assignee) -> Result<Option<String>, Refused> {
     let invalid_account = || Refused::Invalid("Choose a teammate with a Linear account".into());
     match assignee {
@@ -542,10 +556,17 @@ pub(crate) fn queue_issue(tx: &mut Tx<'_>, before: &Task, task: &Task) -> Result
         check_estimate(&conn, task)?;
     }
     for field in changed {
-        let Some(value) = field.outgoing(&tx.read(), task, map)? else { continue };
+        let Some(mut value) = field.outgoing(&tx.read(), task, map)? else { continue };
         let target = field.target(task.id);
         let edits = tx.unsent_field_edits(LINEAR, &target).map_err(invalid)?;
         let baseline = tx.read().get::<IssueBaseline>(&task.id.key()).map_err(invalid)?;
+        // Held by another of their accounts there, it stays with that one.
+        if field == IssueField::Assignee
+            && let Some(account) = baseline.as_ref().and_then(|baseline| baseline.assignee.as_ref())
+            && holds(&tx.read(), &task.assignee, account).map_err(invalid)?
+        {
+            value = json!(account);
+        }
         let (was, unknown_priority) = match edits.last() {
             Some(last) => (last.value.clone(), false),
             None => (

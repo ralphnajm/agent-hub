@@ -22,8 +22,8 @@ sql SELECT json_extract(body, '$.active') FROM entities WHERE kind = 'person' AN
 sql SELECT json_extract(body, '$.active') IS NULL FROM entities WHERE kind = 'person' AND json_extract(body, '$.accounts.linear[0].login') = 'grace' => 1
 entity person id=codey app=true
 entity person id=grace-hopper accounts.linear.0.github=5550199
-# The key's owner has the address of their account.
-entity person id=operator emails.0=ada@example.test
+# The key's owner has the address of their account, and Git's here.
+sql SELECT count(*) FROM entities, json_each(body, '$.emails') WHERE kind = 'person' AND entities.id = 'operator' AND value IN ('ada@example.test', 'demo@example.com') => 2
 sh test -s "$XDG/cache/agent-hub/linear-avatars/"*.img
 sh test "$(grep -c '^https://example.test/grace.png$' "$XDG/state/fake-curl.log")" = 1
 click Done

@@ -21,7 +21,7 @@ use std::path::Path;
 use crate::PullRequestHost;
 use crate::files::FileStore;
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
-use crate::hosted::files::{HostedFiles, readable};
+use crate::hosted::files::readable;
 use crate::model::{Actor, Assignee, Priority, PullRequestChange, Status, Task, TaskId, ThreadRef, Verdict};
 use crate::plan::PlanVersion;
 use crate::pull_request::{PullRequestId, PullRequestNews};
@@ -925,9 +925,7 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Ent
     if let Some(brief) = tasks.plan(id).and_then(crate::plan::brief) {
         let _ = write!(text, "\n\n{brief}");
     }
-    if let Some(comments) =
-        comments_brief(&tasks.known_key(id), history, &files.task_dir(id), files, tasks.hosted_files())
-    {
+    if let Some(comments) = comments_brief(tasks, id, history, files) {
         let _ = write!(text, "\n\n{comments}");
     }
     if let Some(parent) = task.parent.and_then(|parent| tasks.get(parent)) {
@@ -971,9 +969,7 @@ pub fn planner_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[
     if let Some(version) = tasks.plan(id).and_then(|plan| plan.current().cloned()) {
         let _ = write!(text, "\n\n## The plan so far (version {})\n\n{}", version.n, version.text.trim());
     }
-    if let Some(comments) =
-        comments_brief(&tasks.known_key(id), history, &files.task_dir(id), files, tasks.hosted_files())
-    {
+    if let Some(comments) = comments_brief(tasks, id, history, files) {
         let _ = write!(text, "\n\n{comments}");
     }
     if let Some(parent) = task.parent.and_then(|parent| tasks.get(parent)) {
@@ -999,12 +995,14 @@ const COMMENTS_BUDGET: usize = 4_000;
 /// and dates, under "## Comments": the newest that fit [`COMMENTS_BUDGET`],
 /// saying how many older ones were left out. Their files link by their paths
 /// from `dir`, the task's folder.
-fn comments_brief(key: &str, history: &[Entry], dir: &Path, files: &FileStore, hosted: &HostedFiles) -> Option<String> {
+fn comments_brief(tasks: &Tasks, id: TaskId, history: &[Entry], files: &FileStore) -> Option<String> {
+    let (key, dir, hosted) = (tasks.known_key(id), &files.task_dir(id), tasks.hosted_files());
     let comments: Vec<String> = history
         .iter()
         .filter_map(|entry| match &entry.change {
             Change::Comment { text, .. } if !text.trim().is_empty() => {
-                let said = readable(crate::mentions::plain(text).trim(), dir, files, hosted);
+                let text = crate::mentions::plain(&tasks.former().update_mentions(text));
+                let said = readable(text.trim(), dir, files, hosted);
                 Some(format!("{}, {}:\n{said}", capitalised(&actor_name(&entry.actor)), comment_date(entry.at)))
             }
             _ => None,

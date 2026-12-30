@@ -626,12 +626,17 @@ Tools: `project_list`, `project_get`, `project_create` (`name`, `lead`, `status`
   Two syncs in either order give the same, and GitHub never undoes Linear's "deactivated".
 - An app is a person with `app`: Linear's `User.app`, GitHub's `__typename` of `Bot`, or what
   `is_app_account` tells from its id, login or address. It's in no picker, and never one with a human.
-- The same human on both hosts is one person when their emails match (Linear gives it), unless both
-  accounts are in use on the same host. Otherwise they're two people for now.
+- The same human on both hosts is one person once something tells it: the same account, Linear's
+  `gitHubUserId`, a shared address, a GitHub noreply address, whose commits GitHub says an address
+  makes, or Git's own address here for the operator. A name never does. Two with accounts in use on the
+  same host stay two, as do an app and a human. The rules, and what joining rewrites, are in
+  [Tickets' people](architecture.md#tickets-people).
+- With several accounts on a host, `Person::account` is the one that's sent. An issue another of their
+  Linear accounts holds isn't reassigned unless the assignee changes, and unwatching goes to each of them.
 - Who makes commits is no person of their own but a `git_author`, one for each address, with the GitHub
   account it's of once GitHub was asked about one of its commits (see
   [Profiles and avatars](architecture.md#profiles-and-avatars)). It's asked about a person's address
-  too: the answer says which GitHub account is theirs. Nothing joins the two yet.
+  too: the answer says which GitHub account is theirs, which joins the two.
 - **The operator.** A connection's `viewer` is who the token belongs to. Its account is written to
   the `operator` person's `accounts`, with its address and picture, so an
   issue assigned to Ralph in Linear is assigned to the operator here, lands in My tickets, and a

@@ -546,6 +546,8 @@ pub struct Tasks {
     milestones: BTreeMap<MilestoneId, ProjectId>,
     /// The labels a ticket may carry.
     labels: Vec<Label>,
+    /// The people texts and callers may still name by a former id.
+    former: crate::people::Former,
     /// The files hosts have of the texts here.
     hosted_files: crate::hosted::files::HostedFiles,
 }
@@ -571,6 +573,7 @@ impl Tasks {
             projects: BTreeSet::new(),
             milestones: BTreeMap::new(),
             labels: Vec::new(),
+            former: crate::people::Former::default(),
             hosted_files: crate::hosted::files::HostedFiles::default(),
         }
     }
@@ -612,6 +615,17 @@ impl Tasks {
     pub fn with_labels(mut self, labels: Vec<Label>) -> Self {
         self.labels = labels;
         self
+    }
+
+    /// These tasks knowing who people's `former` ids are.
+    #[must_use]
+    pub fn with_former(mut self, former: crate::people::Former) -> Self {
+        self.former = former;
+        self
+    }
+
+    pub fn former(&self) -> &crate::people::Former {
+        &self.former
     }
 
     /// Every label, offered or not.
@@ -1167,13 +1181,13 @@ impl Run<'_> {
             Op::Comment { id, text } => {
                 self.task(id)?;
                 let text = non_empty(&text, "The comment is empty")?;
-                self.comment(id, text);
+                self.comment(id, &text);
                 Ok(())
             }
             Op::CommentForOperator { id, text } => {
                 self.task(id)?;
                 let text = non_empty(&text, "The comment is empty")?;
-                self.comment_as(id, text, !matches!(self.actor, Actor::Operator));
+                self.comment_as(id, &text, !matches!(self.actor, Actor::Operator));
                 Ok(())
             }
             Op::SetWatch { id, watch } => self.set_watch(id, watch),
@@ -1463,7 +1477,7 @@ impl Run<'_> {
         self.task_mut(id).files = self.files_added(kept, files);
         // A comment shows the files it embeds; files added on their own show as such.
         match comment {
-            Some(text) => self.comment(id, text),
+            Some(text) => self.comment(id, &text),
             None => {
                 for file in new {
                     self.record(id, Change::FileAdded { file: file.id, name: file.name });
@@ -2299,7 +2313,7 @@ impl Run<'_> {
             && !resumes
             && self.starts_agent(task);
         if let Some(text) = comment {
-            self.comment(id, text);
+            self.comment(id, &text);
         }
         if (starts || plans) && self.tasks.tasks[&id].handler() == Assignee::Unassigned {
             self.assign(id, Some(self.caller_party()), AgentChange::Keep)?;
@@ -2345,6 +2359,7 @@ impl Run<'_> {
             return Err(Refused::Invalid(format!("{id} is {}: reopen it first", task.status.label().to_lowercase())));
         }
         let own = self.actor.party();
+        let comment = comment.map(|text| self.tasks.former.update_mentions(&text).into_owned());
         let parties: Vec<Party> = comment
             .as_deref()
             .map_or_else(Vec::new, crate::mentions::parties)
@@ -2358,7 +2373,7 @@ impl Run<'_> {
             )));
         };
         let back_to = if task.status == Status::Blocked { task.unblocks_to } else { Some(task.status) };
-        self.comment(id, text);
+        self.comment(id, &text);
         if self.tasks.tasks[&id].status == Status::Blocked {
             // Asked again: it waits on them rather than on its owner.
             self.task_mut(id).answered.clear();
@@ -2380,12 +2395,13 @@ impl Run<'_> {
     /// blocked waiting on them, that's their answer: it stays blocked, and
     /// its owner hears it and moves it on ([`Applied::answered`]); a comment
     /// that isn't an answer but asks someone makes it wait on them again.
-    fn comment(&mut self, id: TaskId, text: String) {
+    fn comment(&mut self, id: TaskId, text: &str) {
         self.comment_as(id, text, false);
     }
 
-    fn comment_as(&mut self, id: TaskId, text: String, for_operator: bool) {
+    fn comment_as(&mut self, id: TaskId, text: &str, for_operator: bool) {
         let own = self.actor.party();
+        let text = self.tasks.former.update_mentions(text).into_owned();
         let mentioned = crate::mentions::parties(&text);
         let asks: Vec<Party> = mentioned.iter().filter(|party| Some(*party) != own.as_ref()).cloned().collect();
         self.record(id, Change::Comment { remote: None, text, for_operator });

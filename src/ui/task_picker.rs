@@ -344,7 +344,7 @@ impl WorkspaceView {
     pub(super) fn party_name(&self, party: &Party) -> String {
         match party {
             Party::Person { id } => {
-                crate::ui::avatar::person_name(id, self.tasks.people().iter().find(|person| person.id == *id))
+                crate::ui::avatar::person_name(id, self.tasks.people().iter().find(|person| person.goes_by(id)))
             }
             Party::Bot { id } => self.bot_name(id),
         }

@@ -1,0 +1,64 @@
+# The same human from GitHub and from Linear: two people while only their name is the same, and one
+# from when GitHub says that the address she has in Linear makes the commits of her GitHub account.
+# Her pull request is then by the person her tickets name, she's in a picker once, and she stays one
+# after another sync and a restart. Made-up people, recorded responses (scripts/fake-curl.sh) and a
+# stand-in for `gh`: nothing reaches Linear or GitHub. The remote keeps its github.com address, which
+# the lookup of authors goes by, so the pull request's commits aren't fetched here.
+# setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
+# setup: printf '\nThe GitHub pull request adds this line.\nSecond line of the patch.\n' >> "$XDG/../github-source/README.md" && git -C "$XDG/../github-source" commit -qam "A GitHub change"
+# setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git
+# setup: mkdir -p "$XDG/state" && printf initial > "$XDG/state/github-stage" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
+# setup: cd "$REPO" && printf 'One\n' >> README.md && git commit -qa --author='ghopper <GRACE@Example.TEST>' -m 'Keep a log of the moths'
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\n[ "$2" = graphql ] || exit 1\n[ -e "%s/state/online" ] || exit 1\ncommit=c0; case "$6" in *c1:*) commit=c1;; esac\nprintf '"'"'{"data": {"repository": {"%%s": {"author": {"user": {"login": "grace", "name": "Grace", "avatarUrl": "https://avatars.githubusercontent.com/u/77?v=4"}}}}}}'"'"' "$commit"\n' "$XDG" > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+within 30 entity review remote.key=demo#17 created_by.id=grace-hopper
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 30 entity task remote.key=WW-4 deleted=true
+# One name, and nothing else that tells: two people.
+entity person id=grace-hopper-2 emails.0=grace@example.test
+entity review remote.key=demo#17 created_by.id=grace-hopper
+click Done
+sh touch "$XDG/state/online"
+click Repos
+click demo · main
+text Keep a log of the moths
+within 30 entity git_author email=grace@example.test github.login=grace
+entity person id=grace-hopper-2 aliases.0=grace-hopper accounts.github.0.login=grace accounts.linear.0.login=grace
+noentity person id=grace-hopper
+entity person_join former.id=grace-hopper kept=grace-hopper-2 rule=commit by=grace@example.test
+entity review remote.key=demo#17 created_by.id=grace-hopper-2
+sql SELECT count(*) FROM entities WHERE kind NOT IN ('person', 'person_join') AND body LIKE '%"grace-hopper"%' => 0
+text By Grace Hopper
+click Tickets
+click All tickets
+click WW-3 Read comments from Linear
+key a
+type grace
+textcount 1 Grace Hopper
+settled
+shot picker
+key Escape
+# Her pull request, once it's read again too. A start opens on Settings here.
+restart
+click Manage GitHub
+sh printf updated > "$XDG/state/github-stage"
+click Sync GitHub now
+within 30 entity review remote.key=demo#17 request.hosted.checks=passing created_by.id=grace-hopper-2
+click Done
+restart
+click Pull requests
+text demo#17 Import the demo patch
+settled
+shot pull-requests
+sql SELECT count(*) FROM entities WHERE kind = 'person' AND json_extract(body, '$.name') = 'Grace Hopper' => 1

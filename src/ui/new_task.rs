@@ -76,13 +76,16 @@ impl WorkspaceView {
             .filter(|_| self.rail() == Rail::Tasks && self.tickets_page() == TicketsPage::Project)
             .map(|project| project.id);
         let repo = self.default_repo();
-        let assignee = self.board_only("assignee").filter(|who| who == "me").map(|_| Assignee::operator());
+        // On a view of the operator's own tickets it's theirs, or it wouldn't show there once made.
+        let on_board = self.rail() == Rail::Tasks && self.tickets_page() != TicketsPage::Project;
+        let theirs = self.board_only("assignee").is_some_and(|who| who == "me")
+            || on_board && self.board_only("involves").is_some_and(|how| how == "assignee");
         if let Some(form) = &mut self.board.new_task {
             let fresh = !form.open && form.title.read(cx).value().trim().is_empty();
             if fresh {
                 form.props.repo = repo;
-                if let Some(assignee) = assignee {
-                    form.props.assignee = assignee;
+                if theirs {
+                    form.props.assignee = Assignee::operator();
                 }
             }
             if let Some(status) = status {

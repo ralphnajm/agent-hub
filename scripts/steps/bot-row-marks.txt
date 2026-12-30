@@ -90,8 +90,8 @@ changed 340 86 25 20
 mark
 changed 340 194 25 20
 shot marks
-# Held's pause icon is in the paused colour; Quiet's and Waits' rows have no mark at all.
-sh convert "$XDG/../bot-row-marks-marks.png" -crop 20x20+345+230 -format %c histogram:info: | grep -i '#DEC184' >/dev/null
+# Held's pause icon is in the paused colour (nearly: its thin lines are smoothed); Quiet's and Waits' rows have no mark at all.
+sh convert "$XDG/../bot-row-marks-marks.png" -crop 20x20+345+230 -fuzz 12% -fill '#DEC184' -opaque '#DEC184' -format %c histogram:info: | grep -i '#DEC184' >/dev/null
 sh ! convert "$XDG/../bot-row-marks-marks.png" -crop 60x56+300+266 -format %c histogram:info: | grep -Ei '#DEC184|#74ADE8' >/dev/null
 # The tooltips, which show after a delay and only in the shots.
 move 200 212

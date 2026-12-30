@@ -7,6 +7,8 @@ text Ticket title
 type Tidy the readme
 key ctrl+Return
 entity task "title=Tidy the readme"
+# Made in My tickets, it's the operator's.
+entity task "title=Tidy the readme" assignee.type=person
 notext Ticket title
 click AH-1 Tidy the readme                 # its card opens its page
 text Leave a comment…

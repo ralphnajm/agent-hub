@@ -284,7 +284,11 @@ mod tests {
         std::fs::write(root.join("kept.txt"), "new\n").unwrap();
         git(root, &["add", "-A"]);
         commit(root, "Ours\n");
-        let merged = std::process::Command::new("git").arg("-C").arg(root).args(["merge", "-q", "side"]).output();
+        let merged = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "merge", "-q", "side"])
+            .output();
         assert!(!merged.unwrap().status.success());
 
         let repo = Repo::discover(root).unwrap();

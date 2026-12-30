@@ -24,10 +24,10 @@ text Resume now
 notext Continue with
 shot paused
 click Model and effort
-text Stay on Codex
+text Codex models
 settled
 shot picker
-click Claude models
+click Hub models
 click Claude Sonnet 5.5
 # The message box names who the message goes to.
 text Message Hub

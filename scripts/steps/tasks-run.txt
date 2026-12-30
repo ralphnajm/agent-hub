@@ -1,5 +1,5 @@
 # Run, beside the status on a ticket's page: it's disabled and says why without a repo, starts on the model its menu
-# names with Enter, or on one picked behind its provider, by mouse and by keyboard. It's gone while the agent works and
+# names with Enter, or on one picked behind its agent, by mouse and by keyboard. It's gone while the agent works and
 # on a closed ticket. The ticket keeps the model it ran with, and a bot's starts at once on the bot's choice.
 # env: FAKE_HUB_OLDER=1
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan the work.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
@@ -36,11 +36,12 @@ click Repo: No repo
 click demo
 enabled Run
 settled
-# The menu names the model; its other rows are the providers.
+# The menu names the model; its other rows are the agents there are: Codex isn't installed.
 click Run
 text Run with GPT-6.2 Sol
-text Claude
-text ChatGPT
+text Claude Code
+text Hub
+notext Codex
 notext Default model
 notext Use the strongest model
 settled
@@ -62,14 +63,14 @@ within 10 textmatch Ran GPT-6.2 Sol.*
 enabled Run
 settled
 shot ran
-# By keyboard: R, down to Claude, its first model, Opus, and its fourth effort. It goes on in the thread it has.
+# By keyboard: R, down to Hub, its first model, Opus, and its fourth effort. It goes on in the thread it has.
 key r
 text Run with GPT-6.2 Sol
 settled
-key Down Return
+key Down Down Return
 text Claude Opus 5.5
 notext Claude Opus 5
-text Older models
+text Older Claude models
 settled
 shot models
 key Return
@@ -86,16 +87,19 @@ within 10 textmatch Ran .*Claude Opus 5.5 · High
 click Run
 text Run with Claude Opus 5.5 · High
 # The older models are behind their row, and back leads out again.
-click Claude
-click Older models
+click Hub
+click Older ChatGPT models
+text GPT-6.1 Sol
+click Older ChatGPT models
+click Older Claude models
 text Claude Opus 5
 text Claude Sonnet 5
 notext Claude Fable 5.2
 settled
 shot older
-click Older models
+click Older Claude models
 text Claude Fable 5.2
-click Claude
+click Hub
 text Run with Claude Opus 5.5 · High
 # A search finds the models of both, older ones too.
 type sol

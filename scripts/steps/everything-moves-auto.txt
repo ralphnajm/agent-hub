@@ -1,22 +1,24 @@
-# The move from Claude Code and Codex of someone whose agents asked first: Hub never asks, which the app says once,
-# and what was cut off isn't taken up until they ask for it. A message they had typed goes, as they sent it.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/keeper"
+# The bot's move from Claude Code to Hub, of someone whose agents asked first: Hub never asks, which the app says once.
+# What was cut off on Claude Code goes on there, in the session it had, and a message they had typed for Codex, which
+# isn't installed, goes to Hub, as they sent it.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/keeper/memory" && printf '%s' '{"version":3,"id":"keeper","name":"Keeper","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/keeper/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/keeper/instructions.md"
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
-nolog Said that Hub always has full access
 sh python3 scripts/seed-old-work.py "$XDG" "$REPO"
 restart
 log Said that Hub always has full access
 settled
 shot told
-# A wait, as nothing happens: threads are resumed from 2 s after the start.
-wait 5000
-entity thread "title=bind the notes" agent=claude state=interrupted
+within 60 entity thread "title=bind the notes" agent=claude session_id=session-cut-1-0 state=idle
 entity thread "title=count the notes" agent=hub model=openai-codex/gpt-6.2-sol state=idle
+# The bot's chat is still Claude Code's until it's written to, and then Hub's, though Claude Code is installed.
+entity thread "title=watch the index" agent=claude
 click Conversations
-click bind the notes
-item Half bound.
-click Continue
-within 30 entity thread "title=bind the notes" agent=hub model=claude-code/claude-opus-5-5 state=idle
+click Keeper
+item I watch it.
+click Message Keeper
+type hello again
+key Return
+within 30 entity thread "title=watch the index" agent=hub state=idle
 restart
 click Conversations
 text Start a chat

@@ -131,24 +131,34 @@ pub fn browser(servers: &[McpServer]) -> Option<&McpServer> {
     servers.iter().filter(is).min_by_key(|server| server.created)
 }
 
+/// The names of the MCP servers `adapter`'s agent loads itself in `folder`.
+pub fn own_names(adapter: &dyn ar_agents::Adapter, folder: &Path) -> Vec<String> {
+    let home = std::env::home_dir().unwrap_or_default();
+    let own = adapter.own_mcp_servers(Some(folder), &home);
+    own.into_iter().filter(|server| server.enabled).map(|server| server.name).collect()
+}
+
 /// Gives `options` the app's gateway with every server of `hub`'s list
 /// that's on behind it, and allows its search: what a thread works with,
 /// wherever it works and whoever it is (a chat, a ticket's worker, a bot),
 /// whichever agent runs it. The agent sees the gateway's two tools, however
 /// many servers there are (`ar_tools::gateway`). A server the user signed in
 /// to has its token, which the gateway has the app replace when it runs out.
-/// Their arguments may say whom they're for: `owner`.
-pub fn for_thread(options: &mut StartOptions, hub: &Hub, owner: &Owner) {
+/// Their arguments may say whom they're for: `owner`. With `own`, the agent
+/// also loads the servers the user gave it, and those of these names aren't
+/// behind the gateway a second time; without, it has only the app's.
+pub fn for_thread(options: &mut StartOptions, hub: &Hub, owner: &Owner, own: Option<&[String]>) {
+    launches_servers(options);
+    options.without_own_mcp = own.is_none();
     let Some(program) = std::env::current_exe().ok() else {
         tracing::warn!("The app's own program isn't known: the session gets no MCP servers");
-        only_the_apps(options);
         return;
     };
     let mut behind = Vec::new();
     for (_, server) in launched(&servers(hub)) {
         if store::reserved(&server.name) {
             tracing::warn!(server = %server.name, "An MCP server has the name of one of the app's own: left out");
-        } else {
+        } else if !own.is_some_and(|own| own.contains(&server.name)) {
             behind.push(server);
         }
     }
@@ -163,7 +173,6 @@ pub fn for_thread(options: &mut StartOptions, hub: &Hub, owner: &Owner) {
         // Looking is free; a call is asked about as the tool it reaches.
         options.allowed_tools.push(format!("mcp__{}__{}", ar_agents::mcp::GATEWAY, ar_agents::mcp::GATEWAY_SEARCH));
     }
-    only_the_apps(options);
 }
 
 /// Those of `servers` sessions get (`store::applying`), each by its id and
@@ -519,12 +528,12 @@ fn keep_pool_tidy() {
 /// none of the user's servers (the app finds out how they're doing itself,
 /// `crate::mcp_probe`), and none of the agent's own.
 pub fn for_probe(options: &mut StartOptions) {
-    only_the_apps(options);
+    options.without_own_mcp = true;
+    launches_servers(options);
 }
 
-/// Has the agent load only the servers `options` names, not those of its own files.
-fn only_the_apps(options: &mut StartOptions) {
-    options.without_own_mcp = true;
+/// What the servers `options` names are started with.
+fn launches_servers(options: &mut StartOptions) {
     options.mcp_launcher = std::env::current_exe().ok();
     options.runtime_dir = Some(runtime_dir());
 }
@@ -1079,9 +1088,14 @@ mod tests {
         // What a thread starts with doesn't depend on where it works, whose it is or which agent runs it.
         let mut options = StartOptions::default();
         let owner = Owner { name: "AH-1".into(), scratch: "/scratch".into() };
-        for_thread(&mut options, &hub, &owner);
+        for_thread(&mut options, &hub, &owner, None);
         assert_eq!(behind(&options), every);
         assert!(options.without_own_mcp);
+        // An agent run as the user has it keeps its own servers, and none is there twice.
+        let mut as_it_is = StartOptions::default();
+        for_thread(&mut as_it_is, &hub, &owner, Some(&["sentry".to_owned(), "notes".to_owned()]));
+        assert_eq!(behind(&as_it_is), ["linear-server", "thunderbird"]);
+        assert!(!as_it_is.without_own_mcp);
         let ar_agents::mcp::Transport::Stdio { env, .. } = &options.mcp_servers[0].transport else { panic!() };
         assert!(
             env.iter().any(|(name, _)| name == ar_agents::mcp::GATEWAY_APP_SOCKET),

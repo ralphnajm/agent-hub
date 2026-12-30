@@ -67,7 +67,11 @@ const RETIRED: [(&str, &str); 3] = [
         "default_agent is default_model now: set default_model to a model, such as opus or gpt-6.2-sol, or to null for \
          the newest Sol",
     ),
-    ("permission_mode", "There's no permission mode any more: Hub always has full access"),
+    (
+        "permission_mode",
+        "There's no permission mode setting any more: Hub always has full access, and Claude Code and Codex keep the mode \
+         they had",
+    ),
     ("agents.hub.enabled", "Hub is always on"),
 ];
 

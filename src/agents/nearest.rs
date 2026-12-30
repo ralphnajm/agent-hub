@@ -1,6 +1,8 @@
-//! What an agent, model and effort, as someone says them, are on Agent Hub's
-//! own agent: the one place that turns `claude`, `codex`, a short name such as
-//! `opus` or a model that's gone since into a model there is now.
+//! What an agent, model and effort, as someone says them, are: the one place
+//! that turns a short name such as `opus`, or a model that's gone since, into a
+//! model there is now, on Agent Hub's own agent or on Claude Code or Codex
+//! themselves, and `claude` or `codex` into a model on Agent Hub's own where
+//! they aren't there.
 
 use ar_agents::{AgentKind, ModelOption, Provider};
 use ar_tasks::AgentSpec;
@@ -65,11 +67,16 @@ fn family(id: &str) -> impl Iterator<Item = String> {
     words.into_iter().filter(names)
 }
 
+/// The id of the model `option` runs: Claude Code's `opus` says which it is only by that.
+fn runs(option: &ModelOption) -> &str {
+    option.model.as_deref().unwrap_or(&option.id)
+}
+
 /// The newest model of the family `word` among `models`.
 fn newest<'a>(word: &str, models: &[&'a ModelOption]) -> Option<&'a ModelOption> {
-    let of_family = models.iter().filter(|model| family(&model.id).any(|name| name == word));
+    let of_family = models.iter().filter(|model| family(runs(model)).any(|name| name == word));
     // The first listed of equals: an alias may stand beside the model it names.
-    of_family.rev().max_by_key(|model| ar_pi::model_version(&model.id)).copied()
+    of_family.rev().max_by_key(|model| ar_pi::model_version(runs(model))).copied()
 }
 
 /// `models` as they're offered to pick from: the newest of each family, then the rest. A
@@ -83,10 +90,10 @@ pub fn by_age(models: &[ModelOption]) -> (Vec<ModelOption>, Vec<ModelOption>) {
         .filter(|model| !is_alias(model) || !named(&own_name(model)))
         .map(|model| ModelOption { name: own_name(model), ..model.clone() })
         .collect();
-    let of = |model: &ModelOption| family(&model.id).collect::<Vec<_>>();
+    let of = |model: &ModelOption| family(runs(model)).collect::<Vec<_>>();
     let is_newest = |model: &ModelOption| {
-        let version = ar_pi::model_version(&model.id);
-        !listed.iter().any(|other| of(other) == of(model) && ar_pi::model_version(&other.id) > version)
+        let version = ar_pi::model_version(runs(model));
+        !listed.iter().any(|other| of(other) == of(model) && ar_pi::model_version(runs(other)) > version)
     };
     listed.iter().cloned().partition(is_newest)
 }
@@ -142,27 +149,35 @@ pub fn nearest(
         let model = usual(provider, &on(Some(provider), models), work)?;
         return Some((spec(Some(model.id.clone()), lowered(effort, model)), Took::Asked));
     };
-    let there = on(provider, models);
     // Claude Code's own mix: Opus to plan, Sonnet to work.
     let named = match named {
         "opusplan" if work == Use::Plan => "opus",
         "opusplan" => "sonnet",
         named => named,
     };
-    let is_named = |option: &&&ModelOption| plain(&option.id) == plain(named) || plain(&option.name) == plain(named);
-    let same = there.iter().find(|option| option.id == named).or_else(|| there.iter().find(is_named)).copied();
-    // The family alone (`opus`) is a name for its newest.
-    let alone = family(named).any(|word| word == plain(named));
-    let of_family = || family(named).find_map(|word| newest(&word, &there));
-    let (model, took) = if let Some(model) = same {
-        (model, Took::Asked)
-    } else if let Some(model) = of_family() {
-        (model, if alone { Took::Asked } else { Took::Family })
+    let (model, took) = if let Some(found) = called(named, &on(provider, models)) {
+        found
     } else {
         let provider = provider.or_else(|| AgentKind::Hub.plan(Some(named)))?;
         (usual(provider, &on(Some(provider), models), work)?, Took::Usual)
     };
     Some((spec(Some(model.id.clone()), lowered(effort, model)), took))
+}
+
+/// The one of `there` that `named` names, by its id, its name or the model it
+/// runs, else the newest of its family.
+fn called<'a>(named: &str, there: &[&'a ModelOption]) -> Option<(&'a ModelOption, Took)> {
+    let is_named = |option: &&&ModelOption| plain(&option.id) == plain(named) || plain(&option.name) == plain(named);
+    // Several may run one model, such as a default and that model itself, whose own name says more.
+    let runs_it = |option: &&&ModelOption| plain(runs(option)) == plain(named);
+    let same = there.iter().find(|option| option.id == named).or_else(|| there.iter().find(is_named));
+    if let Some(same) = same.or_else(|| there.iter().find(runs_it)) {
+        return Some((same, Took::Asked));
+    }
+    // The family alone (`opus`) is a name for its newest.
+    let alone = family(named).any(|word| word == plain(named));
+    let newest = family(named).find_map(|word| newest(&word, there))?;
+    Some((newest, if alone { Took::Asked } else { Took::Family }))
 }
 
 /// What work from before, of `spec` on Claude Code or Codex, goes on with on
@@ -193,8 +208,8 @@ pub fn moved(spec: &AgentSpec, models: &[ModelOption], work: Use) -> Result<Agen
     Ok(AgentSpec { kind: AgentKind::Hub, model, effort: effort.map(str::to_owned) })
 }
 
-/// What a tool's `agent`, `model` and `effort` come to, with what to say when
-/// it's another model than the one named.
+/// What a tool's `agent`, `model` and `effort` come to on Agent Hub's own
+/// agent, with what to say when it's another model than the one named.
 ///
 /// # Errors
 /// For whoever called the tool: the provider isn't signed in, there's no such
@@ -207,9 +222,7 @@ pub fn asked(
     work: Use,
 ) -> Result<(AgentSpec, Option<String>), String> {
     let agent = agent.unwrap_or(AgentKind::Hub);
-    if let Some(effort) = effort.filter(|effort| !is_effort(effort)) {
-        return Err(format!("There's no effort {effort}: use low, medium, high, xhigh or max"));
-    }
+    known_effort(effort)?;
     let there = on(provider_of(agent), models);
     if there.is_empty() && (provider_of(agent).is_some() || model.is_some()) {
         return Err(match provider_of(agent) {
@@ -221,16 +234,63 @@ pub fn asked(
             None => "No models are known yet: leave model out to use the default model, or try again later".to_owned(),
         });
     }
-    let unknown = |model: &str| {
-        let names: Vec<&str> =
-            there.iter().map(|option| option.id.split_once('/').map_or(option.id.as_str(), |(_, name)| name)).collect();
-        format!("There's no model {model}: use one of {}", names.join(", "))
-    };
     let (spec, took) = match (nearest(agent, model, effort, models, work), model) {
-        (Some((_, Took::Usual)) | None, Some(model)) => return Err(unknown(model)),
+        (Some((_, Took::Usual)) | None, Some(model)) => return Err(no_model(model, &there)),
         (Some(found), _) => found,
         (None, None) => return Err("No models are known yet: try again later".to_owned()),
     };
+    let said = other_than_named(&spec, took, model, effort, models);
+    Ok((spec, said))
+}
+
+/// [`asked`] of Claude Code or Codex themselves (`agent`), where they're
+/// installed: a model is one of their own list (`models`), and none named is
+/// their own default. Until they've listed any, what's named goes to them as it is.
+///
+/// # Errors
+/// For whoever called the tool: there's no such model or no such effort.
+pub fn asked_itself(
+    agent: AgentKind,
+    model: Option<&str>,
+    effort: Option<&str>,
+    models: &[ModelOption],
+) -> Result<(AgentSpec, Option<String>), String> {
+    known_effort(effort)?;
+    let as_said = |model: Option<&str>| AgentSpec {
+        kind: agent,
+        model: model.map(str::to_owned),
+        effort: effort.map(str::to_owned),
+    };
+    let model = model.map(str::trim).filter(|model| !model.is_empty());
+    let Some(named) = model.filter(|_| !models.is_empty()) else { return Ok((as_said(model), None)) };
+    let there: Vec<&ModelOption> = models.iter().collect();
+    let (found, took) = called(named, &there).ok_or_else(|| no_model(named, &there))?;
+    let spec = AgentSpec { effort: lowered(effort, found), ..as_said(Some(&found.id)) };
+    let said = other_than_named(&spec, took, model, effort, models);
+    Ok((spec, said))
+}
+
+fn known_effort(effort: Option<&str>) -> Result<(), String> {
+    match effort.filter(|effort| !is_effort(effort)) {
+        Some(effort) => Err(format!("There's no effort {effort}: use low, medium, high, xhigh or max")),
+        None => Ok(()),
+    }
+}
+
+fn no_model(model: &str, there: &[&ModelOption]) -> String {
+    let names: Vec<&str> =
+        there.iter().map(|option| option.id.split_once('/').map_or(option.id.as_str(), |(_, name)| name)).collect();
+    format!("There's no model {model}: use one of {}", names.join(", "))
+}
+
+/// What to say when `spec` is another model or effort than the ones named.
+fn other_than_named(
+    spec: &AgentSpec,
+    took: Took,
+    model: Option<&str>,
+    effort: Option<&str>,
+    models: &[ModelOption],
+) -> Option<String> {
     let name =
         |id: &str| models.iter().find(|option| option.id == id).map_or(id.to_owned(), |option| option.name.clone());
     let said = match (&spec.model, took) {
@@ -245,7 +305,7 @@ pub fn asked(
         None => format!("{} takes no effort", name(id)),
     });
     let said: Vec<String> = said.into_iter().chain(lower).collect();
-    Ok((spec, (!said.is_empty()).then(|| said.join(". "))))
+    (!said.is_empty()).then(|| said.join(". "))
 }
 
 #[cfg(test)]
@@ -284,6 +344,12 @@ mod tests {
         let (newest, older) = by_age(&[option("claude-code/default", "Default (Claude Opus 5.6)", &ALL)]);
         assert_eq!((newest[0].name.as_str(), older.len()), ("Claude Opus 5.6", 0));
         assert_eq!(by_age(&[]), (Vec::new(), Vec::new()));
+        // Claude Code's own, whose newest go by their family alone.
+        let own = [("opus", "claude-opus-5-6"), ("claude-opus-5", "claude-opus-5"), ("haiku", "claude-haiku-5-5")]
+            .map(|(id, model)| ModelOption { model: Some(model.into()), ..option(id, id, &ALL) });
+        let ids = |models: Vec<ModelOption>| models.into_iter().map(|model| model.id).collect::<Vec<_>>();
+        let (newest, older) = by_age(&own);
+        assert_eq!((ids(newest), ids(older)), (vec!["opus".into(), "haiku".into()], vec!["claude-opus-5".into()]));
     }
 
     /// What Hub listed on Dec 28, 2026 with both signed in.
@@ -470,6 +536,47 @@ mod tests {
         let gpt: Vec<_> = models().into_iter().filter(|model| model.id.starts_with("openai")).collect();
         let refused = moved(&spec(CLAUDE, Some("opus"), None), &gpt, Use::Chat).unwrap_err();
         assert!(refused.starts_with("Claude isn't signed in"), "{refused}");
+    }
+
+    #[test]
+    fn an_installed_agents_name_is_the_agent_with_a_model_of_its_own() {
+        let own = |id: &str, model: &str, name: &str| ModelOption {
+            model: Some(model.to_owned()),
+            ..option(id, name, &["low", "medium", "high"])
+        };
+        let claude = [
+            own("opus", "claude-opus-5-6", "Opus 5.6"),
+            own("sonnet", "claude-sonnet-5-6", "Sonnet 5.6"),
+            own("claude-opus-5", "claude-opus-5", "Opus 5"),
+        ];
+        let ask = |model, effort| asked_itself(CLAUDE, model, effort, &claude);
+        let is = |model: Option<&str>, effort: Option<&str>| AgentSpec {
+            kind: CLAUDE,
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+        };
+        // No model is its own default, which Agent Hub doesn't pick.
+        assert_eq!(ask(None, None).unwrap(), (is(None, None), None));
+        assert_eq!(ask(None, Some("high")).unwrap(), (is(None, Some("high")), None));
+        // However it's written, it's one of the agent's own list.
+        for named in ["opus", "claude-opus-5-6", "claude-code/claude-opus-5-6", "Opus 5.6"] {
+            assert_eq!(ask(Some(named), None).unwrap(), (is(Some("opus"), None), None), "{named}");
+        }
+        assert_eq!(ask(Some("claude-opus-5"), None).unwrap().0, is(Some("claude-opus-5"), None));
+        assert_eq!(ask(Some("claude-opus-4-1"), None).unwrap().0, is(Some("opus"), None));
+        let (spec, said) = ask(Some("claude-sonnet-4-1"), Some("max")).unwrap();
+        assert_eq!(spec, is(Some("sonnet"), Some("high")));
+        let said = said.unwrap();
+        assert!(said.contains("There's no model claude-sonnet-4-1 now: this takes Sonnet 5.6"), "{said}");
+        assert!(said.contains("Sonnet 5.6 has no effort max: this takes high"), "{said}");
+        // Another's model isn't there, nor an effort nobody has.
+        let refused = ask(Some("gpt-6.2-sol"), None).unwrap_err();
+        assert_eq!(refused, "There's no model gpt-6.2-sol: use one of opus, sonnet, claude-opus-5");
+        assert!(ask(None, Some("hihg")).unwrap_err().contains("no effort hihg"));
+        // Before it has listed any, it's told what was said.
+        let unlisted = asked_itself(CODEX, Some("gpt-6.2-sol"), Some("ultra"), &[]).unwrap();
+        assert_eq!((unlisted.0.kind, unlisted.0.model.as_deref()), (CODEX, Some("gpt-6.2-sol")));
+        assert_eq!((unlisted.0.effort.as_deref(), unlisted.1), (Some("ultra"), None));
     }
 
     #[test]

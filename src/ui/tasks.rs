@@ -474,11 +474,8 @@ impl WorkspaceView {
         let spec = ticket
             .and_then(|ticket| self.taking(ticket.agent.clone()?, ticket.strongest, cx).ok())
             .filter(|spec| self.agents.iter().any(|agent| agent.kind == spec.kind));
-        let ar_tasks::AgentSpec { kind, model, effort } = if let Some(spec) = spec {
-            spec
-        } else {
-            ar_tasks::AgentSpec { kind: crate::agents::for_new_work(), model: None, effort: None }
-        };
+        let default = || crate::agents::default_ticket_spec(false, &self.agents, self.hub_models(cx));
+        let ar_tasks::AgentSpec { kind, model, effort } = spec.unwrap_or_else(default);
         let thread = ThreadRef { repo: repo.clone(), id: new_thread_id(now_millis()) };
         let runner = self.add_runner(&repo, ThreadInit::new(thread.id.clone()), cx);
         // In the repo's folder, where the base branch is checked out.
@@ -530,14 +527,15 @@ impl WorkspaceView {
         Ok(ar_tasks::AgentSpec { model, ..spec })
     }
 
-    /// What `task` starts on: its own agent and model, else the default model.
+    /// What `task` starts on: its own agent and model, else the default.
     fn assignment(&self, task: &ar_tasks::Task, cx: &gpui::App) -> ar_tasks::AgentSpec {
-        let default = crate::agents::set_default(self.catalog.read(cx).models_of(AgentKind::Hub));
-        let spec = task.agent_for_start(default.as_deref());
-        match crate::agents::old_agent_hook().filter(|_| task.agent.is_none()) {
-            Some(kind) => ar_tasks::AgentSpec { kind, model: None, effort: None },
-            None => spec,
-        }
+        let default = || crate::agents::default_ticket_spec(task.strongest, &self.agents, self.hub_models(cx));
+        task.agent.clone().unwrap_or_else(default)
+    }
+
+    /// The models Agent Hub's own agent lists.
+    fn hub_models<'a>(&self, cx: &'a gpui::App) -> &'a [ar_agents::ModelOption] {
+        self.catalog.read(cx).models_of(AgentKind::Hub)
     }
 
     /// The agent a ticket that names `spec` starts on: that one, or who takes
@@ -550,7 +548,7 @@ impl WorkspaceView {
         strongest: bool,
         cx: &gpui::App,
     ) -> Result<ar_tasks::AgentSpec, String> {
-        taking(spec, strongest, &self.agents, self.catalog.read(cx).models_of(AgentKind::Hub))
+        taking(spec, strongest, &self.agents, self.hub_models(cx))
     }
 
     /// The agent `thread`, paused at its agent's usage limit, could go on
@@ -625,8 +623,9 @@ impl WorkspaceView {
         // Its images go along as images, for the agents that take them.
         let images: Vec<PathBuf> =
             task.files.iter().filter(|file| file.is_image()).map(|file| files.path(id, file)).collect();
-        // The rules start a ticket without an agent on Hub: a check of the old agents says so first.
-        if crate::agents::old_agent_hook().is_some() && task.agent.is_none() {
+        // The rules only know Hub's default model: a ticket that starts on another agent's has it first.
+        let own_default = crate::data::settings().read(|settings| settings.own_default().is_some());
+        if task.agent.is_none() && (kind != AgentKind::Hub || own_default) {
             let agent = AgentChange::Set(Some(spec.clone()));
             self.apply_task(&Role::App, Op::Assign { id, assignee: None, agent }, cx).map_err(|err| err.to_string())?;
         }
@@ -1019,8 +1018,6 @@ mod tests {
 
     #[test]
     fn a_ticket_of_an_agent_thats_gone_starts_on_the_apps_own_with_its_provider() {
-        // The settings are every test's, with every agent on in all of those that set them.
-        crate::data::settings().update(|settings| settings.agents = AgentKind::ALL.to_vec());
         let there = |kind| DetectedAgent { kind, path: PathBuf::from("agent"), version: None };
         let named = ar_tasks::AgentSpec {
             kind: AgentKind::Codex,

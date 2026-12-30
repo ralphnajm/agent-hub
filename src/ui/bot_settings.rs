@@ -449,7 +449,7 @@ impl WorkspaceView {
         let own = bot.agent == AgentKind::Hub;
         let current = catalog.or_default(bot.agent, bot.model.as_deref()).filter(|_| own).map(str::to_owned);
         let (view, id) = (cx.entity(), bot.id.clone());
-        let on_pick: models::OnPick = std::rc::Rc::new(move |model, _, cx| {
+        let on_pick: models::OnPick = std::rc::Rc::new(move |_, model, _, cx| {
             view.update(cx, |this, cx| this.set_bot_model(&id, model, cx));
         });
         models::ModelPicker {
@@ -457,7 +457,8 @@ impl WorkspaceView {
             name: "Choose model",
             face,
             catalog: self.catalog.clone(),
-            current,
+            from: models::From::Hub,
+            current: current.map(|model| (AgentKind::Hub, model)),
             on_pick,
             automatic: None,
         }
@@ -484,7 +485,7 @@ impl WorkspaceView {
                 say(Outcome::error(err), cx);
             }
         } else {
-            runner.update(cx, |runner, cx| runner.start_on(model, cx));
+            runner.update(cx, |runner, cx| runner.start_on(AgentKind::Hub, model, cx));
         }
         self.bots = self.bot_store.list();
         cx.notify();

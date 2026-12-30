@@ -10,6 +10,7 @@ use super::task_picker::{Field, Target};
 use super::tasks::check_repo;
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
+use crate::runner::ContinueWith;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, clear, say};
 use crate::ui::sizes::IconSize;
@@ -102,7 +103,7 @@ impl WorkspaceView {
     }
 
     /// Starts ticket `id` on `pick`, which it keeps, else on what it would run on as it is. The
-    /// thread that works on it goes on with that.
+    /// thread that works on it goes on with that, handed over when that's another agent.
     pub(super) fn run_ticket(&mut self, id: TaskId, pick: Option<AgentSpec>, cx: &mut Context<Self>) {
         let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
         match self.run_state(&task, cx) {
@@ -120,10 +121,22 @@ impl WorkspaceView {
         let spec = self.tasks.tasks().get(id).and_then(|task| self.ticket_runs_on(task, cx).ok());
         // A bot's own chat keeps the bot's model.
         let thread = task.threads.executing.filter(|thread| self.bot_of_thread(&thread.id).is_none());
-        if let Some((spec, thread)) = spec.filter(|spec| spec.model.is_some()).zip(thread)
+        if let Some((spec, thread)) = spec.zip(thread)
             && let Some(runner) = self.load_runner(&thread.repo, &thread.id, cx)
         {
-            runner.update(cx, |runner, cx| runner.run_on(&spec, cx));
+            let changes_hands = {
+                let runner = runner.read(cx);
+                runner.agent_kind() != Some(spec.kind) && runner.successor().is_none()
+            };
+            if changes_hands {
+                let to = ContinueWith { agent: spec.kind, model: spec.model, effort: spec.effort, reason: None };
+                // One that's done or never started has nothing to hand over: the ticket gets a new thread.
+                if let Err(why) = self.continue_thread(&thread, &to, &Role::Operator, cx) {
+                    tracing::info!("Ticket {id} starts in a thread of its own: {why}");
+                }
+            } else if spec.model.is_some() {
+                runner.update(cx, |runner, cx| runner.run_on(&spec, cx));
+            }
         }
         if let Err(why) = self.start_task(&Role::Operator, id, None, cx) {
             say(Outcome::error(why).about("run"), cx);

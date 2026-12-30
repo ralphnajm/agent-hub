@@ -1,4 +1,4 @@
-# A ticket without an agent uses the default Claude Code ticket profile.
+# A ticket on Claude Code runs the user's own default there, with nothing added to it.
 # A named model wins and the strongest option still runs Fable, also on Agent Hub's own agent, which goes by the models it lists
 # (its real helper, on the plan of the stand-in Claude Code).
 # setup: "$ROOT/scripts/ui-agents.py" claude
@@ -15,15 +15,15 @@ sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Fix th
 entity task "title=Fix the typo" agent=null
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity task "title=Fix the typo" status=in_development agent.kind=claude assignee.type=bot assignee.id=watcher
-within 20 item Model: sonnet; mode: auto; agents: Explore on haiku.
+within 20 item Model: default; mode: auto; prompt: its own.
 # What ran, as the agent reported it.
 within 20 entity task "title=Fix the typo" ran.agent=claude ran.models.0=claude-haiku-5-5
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tune the parser\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\", \"agent\": \"claude\", \"model\": \"sonnet\", \"strongest\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
-within 20 item Model: sonnet; mode: auto; agents: Explore on haiku.
+within 20 item Model: sonnet; mode: auto; prompt: its own.
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Rethink sync\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\", \"strongest\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
-within 20 item Model: fable; mode: auto; agents: Explore on haiku.
+within 20 item Model: fable; mode: auto; prompt: its own.
 click Tickets
 text Display options
 click All tickets           # the bot's tickets

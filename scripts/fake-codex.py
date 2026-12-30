@@ -24,6 +24,9 @@ message:
                     variables or headers "<server>: <NAME>=<value>, …", the values as
                     its process has them; given Agent Hub's gateway, "Behind the
                     gateway: <names>." too
+    whichsetup      the reply "Model: <model>; prompt: its own.", "default" without a model
+                    asked for, and "more" for its prompt when the app added to it
+                    (`developerInstructions`)
     findtool <query>   searches the user's MCP servers through Agent Hub's gateway
                     (`tool_search`, started as the thread's settings say): the reply
                     "Found: <server>.<tool>, …. <server> says: <its instructions>"
@@ -238,6 +241,8 @@ class Server:
         self.folder = folder
         self.model = params.get("model") or DEFAULT_MODEL
         self.servers = (params.get("config") or {}).get("mcp_servers", {})
+        prompt = "more" if params.get("developerInstructions") else "its own"
+        self.setup = f"Model: {params.get('model') or 'default'}; prompt: {prompt}."
         return {"thread": {"id": self.thread, "environments": [{"cwd": folder}]},
                 "model": self.model, "reasoningEffort": "medium"}
 
@@ -385,6 +390,8 @@ class Server:
                 "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None})
         elif "whichservers" in lowered:
             words, pause = which_servers(self.servers).split(), 0.01
+        elif "whichsetup" in lowered:
+            words, pause = self.setup.split(), 0.01
         elif re.search(r"findtool (.+)", text):
             query = re.search(r"findtool (.+)", text).group(1).strip()
             words, pause = self.find_tool(query).split(), 0.01

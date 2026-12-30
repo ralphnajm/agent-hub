@@ -1,6 +1,6 @@
 # A Codex session has Agent Hub's gateway in place of the user's MCP servers, as a Claude Code one does
 # (mcp-gateway.txt): it finds a server's tool through it and calls it, and the card names the server's own tool.
-# A server only Codex's own file names is turned off for the thread, and the file stays as it is.
+# A server Codex's own file names stays on for the thread, and the file as it is.
 # setup: "$ROOT/scripts/ui-agents.py" codex
 # setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
 # setup: mkdir -p "$HOME/.codex" && printf '[mcp_servers.stray]\ncommand = "stray-mcp"\n' > "$HOME/.codex/config.toml" && cp "$HOME/.codex/config.toml" "$XDG/codex-own"
@@ -23,7 +23,7 @@ text Message Codex
 click Message Codex
 type whichservers
 key Return
-item Servers: agent-hub, gateway; off: stray. Behind the gateway: notes. gateway: AGENT_HUB_GATEWAY_SECRET_0=tok-1.
+item Servers: agent-hub, gateway; off: none. Behind the gateway: notes. gateway: AGENT_HUB_GATEWAY_SECRET_0=tok-1.
 click Message Codex
 type findtool list
 key Return

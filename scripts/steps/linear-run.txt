@@ -32,7 +32,7 @@ click Run
 text Run with GPT-6.2 Sol
 settled
 shot menu
-click ChatGPT
+click Hub
 click GPT-6 Luna
 click Low
 entity task remote.key=WW-1 agent.model=openai-codex/gpt-6-luna agent.effort=low status=in_development

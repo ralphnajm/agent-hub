@@ -19,7 +19,7 @@ use ar_store::mcp::Own;
 
 /// What's said wherever servers are imported: the account's connectors don't come along.
 pub const CONNECTORS: &str =
-    "Claude account connectors (claude.ai) aren't used in Agent Hub: add an MCP server instead.";
+    "Claude account connectors (claude.ai) work in Claude Code only: for Hub, add an MCP server instead.";
 
 /// A found server, and whether it's chosen to come in.
 #[derive(Debug, Clone)]

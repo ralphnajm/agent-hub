@@ -46,10 +46,10 @@ impl Adapter for ClaudeAdapter {
         true
     }
 
-    /// Fable when asked for the strongest; else Sonnet: a ticket's worker builds its plan
-    /// (written by its planner) and doesn't plan.
+    /// Fable when asked for the strongest; else none, so Claude Code runs the
+    /// model the user has it on.
     fn ticket_model(&self, strongest: bool) -> Option<String> {
-        Some(if strongest { "fable" } else { "sonnet" }.to_owned())
+        strongest.then(|| "fable".to_owned())
     }
 
     fn protocol(&self) -> Box<dyn Protocol> {
@@ -249,23 +249,6 @@ pub struct Claude {
     state_file: Option<PathBuf>,
 }
 
-/// The subagents a ticket's session gets besides Claude Code's own, as
-/// `--agents` takes them: a read-only search on Haiku, as cheap helper work.
-fn ticket_agents() -> Value {
-    json!({
-        "Explore": {
-            "description": "Fast read-only search of the codebase: finds files and code by pattern or keyword and \
-                answers questions about how it works. Use it for searches across many files, so their output \
-                stays out of your context; say how thorough to be.",
-            "prompt": "You search a codebase and report what you find, without changing anything. Use Glob, \
-                Grep and Read to find what you were asked for, and answer with the files and lines that matter, \
-                quoting only what's needed. Say what you couldn't find.",
-            "tools": ["Glob", "Grep", "Read"],
-            "model": "haiku",
-        }
-    })
-}
-
 /// `claudeAiOauth.expiresAt` (milliseconds) of Claude Code's credentials file, in
 /// seconds. Nothing else of the file is read or kept.
 fn parse_sign_in_expiry(text: &str) -> Option<i64> {
@@ -341,9 +324,6 @@ impl Protocol for Claude {
         }
         if let Some(mode) = options.permission_mode {
             args.extend([OsString::from("--permission-mode"), OsString::from(permission_mode(mode))]);
-        }
-        if options.ticket {
-            args.extend([OsString::from("--agents"), OsString::from(ticket_agents().to_string())]);
         }
         // Not in `claude --help`: the Agent SDK's resumeSessionAt, which keeps the
         // conversation up to that message of the agent's and drops what followed.
@@ -1594,7 +1574,6 @@ mod tests {
             context: Vec::new(),
             used_up: None,
             permission_mode: Some(PermissionMode::FullAccess),
-            ticket: false,
             read_only: false,
         };
         let args = Claude::default().args(&options);
@@ -1820,36 +1799,22 @@ mod tests {
     }
 
     #[test]
-    fn a_ticket_session_runs_sonnet_in_the_apps_mode_with_a_haiku_explore_agent() {
+    fn a_ticket_runs_claude_codes_own_model_unless_it_asks_for_the_strongest() {
         let adapter = ClaudeAdapter;
-        assert_eq!(adapter.ticket_model(false).as_deref(), Some("sonnet"));
+        assert_eq!(adapter.ticket_model(false), None);
         assert_eq!(adapter.ticket_model(true).as_deref(), Some("fable"));
-        let ticket = StartOptions {
+        let options = StartOptions {
             model: adapter.ticket_model(false),
             permission_mode: Some(PermissionMode::Auto),
-            ticket: true,
             ..StartOptions::default()
         };
-        let args = |options: &StartOptions| -> Vec<String> {
-            Claude::default().args(options).iter().map(|arg| arg.to_str().unwrap().to_owned()).collect()
-        };
-        let has = |args: &[String], pair: [&str; 2]| args.windows(2).any(|found| found == pair);
-        // It never starts in plan mode: its plan was written by its planner.
-        let started = args(&ticket);
-        assert!(has(&started, ["--model", "sonnet"]));
-        assert!(has(&started, ["--permission-mode", "auto"]));
-        assert!(!started.iter().any(|arg| arg == "--effort" || arg == "--allow-dangerously-skip-permissions"));
-        let agents: Value =
-            serde_json::from_str(&started[started.iter().position(|a| a == "--agents").unwrap() + 1]).unwrap();
-        assert_eq!(agents["Explore"]["model"], "haiku");
-        assert_eq!(agents["Explore"]["tools"], json!(["Glob", "Grep", "Read"]));
-        let resumed = args(&StartOptions { resume: Some("abc".into()), ..ticket.clone() });
-        assert!(has(&resumed, ["--permission-mode", "auto"]));
-        assert!(resumed.iter().any(|arg| arg == "--agents"));
-        // Any other session is as it was.
-        let chat = args(&StartOptions { ticket: false, ..ticket });
-        assert!(has(&chat, ["--permission-mode", "auto"]));
-        assert!(!chat.iter().any(|arg| arg == "--agents"));
+        let args: Vec<String> =
+            Claude::default().args(&options).iter().map(|arg| arg.to_str().unwrap().to_owned()).collect();
+        assert!(args.windows(2).any(|found| found == ["--permission-mode", "auto"]));
+        // Nothing the user hasn't: no model or effort, no prompt and no helpers of the app's.
+        for flag in ["--model", "--effort", "--append-system-prompt", "--agents", "--strict-mcp-config"] {
+            assert!(!args.iter().any(|arg| arg == flag), "{flag}");
+        }
     }
 
     #[test]

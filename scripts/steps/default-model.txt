@@ -1,10 +1,10 @@
 # Settings > Models > Default model: new chats and bots, and tickets without a model, start on the one picked there.
+# It can be Hub's, or one of an installed agent's own.
 # What has started stays on the model it has when another becomes the default. A planner goes by its own rule, Opus.
 click Demo · Settings
 click Models settings
 settled
 click Choose default model
-click Claude models
 click Claude Sonnet 5.5
 within 10 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'default_model' => claude-code/claude-sonnet-5-5
 settled
@@ -45,7 +45,6 @@ click Demo · Settings
 click Models settings
 settled
 click Choose default model
-click ChatGPT models
 click GPT-6.2 Astra
 within 10 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'default_model' => openai-codex/gpt-6.2-astra
 click Conversations
@@ -75,6 +74,53 @@ key s
 text Change status…
 click Planning
 within 30 sql SELECT json_extract(body, '$.model') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.planner.id') FROM entities WHERE kind = 'task' AND id = 't2') => claude-code/claude-opus-5-5
+# Claude Code's own model as the default: a chat not started follows, and new chats and tickets start on Claude Code. A
+# new bot is on Hub all the same, on the nearest model there.
+click Conversations
+click Start a chat
+text Message Hub
+click Demo · Settings
+click Models settings
+settled
+click Choose default model
+click Claude Code models
+settled
+shot claude-code
+click Opus
+within 10 sql SELECT group_concat(json_extract(body, '$.value'), ' ') FROM (SELECT body FROM entities WHERE kind = 'settings' AND id IN ('default_agent', 'default_model') ORDER BY id) => claude opus
+settled
+shot claude-code-chosen
+click Conversations
+text Message Claude Code
+click Message Claude Code
+type a third chat
+key Return
+item OK: a third chat
+entity thread "title=a third chat" agent=claude model=opus state=idle
+entity thread "title=a second chat" agent=hub model=openai-codex/gpt-6.2-astra
+click Tickets
+click All tickets
+text Search tickets
+click New ticket
+text Ticket title
+type Check the release
+key ctrl+Return
+click AH-3 Check the release
+text Leave a comment…
+click Run
+text Run with Claude Code · Opus
+key Return
+within 30 entity task "title=Check the release" status=in_development agent.kind=claude agent.model=opus
+within 30 sql SELECT json_extract(body, '$.agent') || ' ' || json_extract(body, '$.model') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.executing.id') FROM entities WHERE kind = 'task' AND id = 't3') => claude opus
+click Conversations
+click Add a bot
+text Starting instructions (optional)
+type Ranger
+click Make bot
+within 20 entity bot name=Ranger agent=hub model=claude-code/claude-opus-5-5
+# It stays through a start.
+restart
+within 10 sql SELECT group_concat(json_extract(body, '$.value'), ' ') FROM (SELECT body FROM entities WHERE kind = 'settings' AND id IN ('default_agent', 'default_model') ORDER BY id) => claude opus
 # Automatic again.
 click Demo · Settings
 click Models settings
@@ -83,3 +129,6 @@ click Choose default model
 click Automatic
 within 10 sql SELECT json_extract(body, '$.value') IS NULL FROM entities WHERE kind = 'settings' AND id = 'default_model' => 1
 shot automatic
+click Conversations
+click Start a chat
+text Message Hub

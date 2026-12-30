@@ -105,9 +105,9 @@ Each user message plays a recorded turn picked by a word in it:
                        does, for `mcp__gateway__tool_call`: the reply "Called: <answer>"
     make a trial bot   calls bot_create with starting instructions, then thread_send with
                        the returned thread id, and says whether the message was sent
-    whichsetup         the reply "Model: <--model>; mode: <--permission-mode>; agents:
-                       <names, with their models, of --agents>.", "default" for
-                       what it wasn't given, "none" without agents
+    whichsetup         the reply "Model: <--model>; mode: <--permission-mode>; prompt: its own.",
+                       "default" for what it wasn't given, and "more" for its prompt when the app
+                       added to it (--append-system-prompt, --agents)
     Plan for <ticket>: <title> …   a ticket's planner (what Agent Hub starts for a ticket moved to
                        Planning), and each message to it after (a plan sent back, an owner's
                        comment, "is in Planning again"): it writes the next version of the ticket's
@@ -238,11 +238,9 @@ class Session:
         self.strict = "--strict-mcp-config" in args
         # The model, mode and subagents it was started with (a ticket's setup, ar_claude).
         given = lambda flag: args[args.index(flag) + 1] if flag in args else None
-        agents = json.loads(given("--agents") or "{}")
         self.setup = (
-            f"Model: {given('--model') or 'default'}; mode: {given('--permission-mode') or 'default'}; agents: "
-            + (", ".join(f"{name} on {agent.get('model', 'default')}" for name, agent in sorted(agents.items())) or "none")
-            + "."
+            f"Model: {given('--model') or 'default'}; mode: {given('--permission-mode') or 'default'}; "
+            f"prompt: {'more' if prompt or '--agents' in args else 'its own'}."
         )
         # The settings of the launch: the same, a file's or the JSON itself.
         settings = args[args.index("--settings") + 1] if "--settings" in args else "{}"

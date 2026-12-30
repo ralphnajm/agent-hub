@@ -381,31 +381,39 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    /// The default model, which opens the models by provider, as every picker shows them.
+    /// The default model, which opens the agents' models, as every picker shows them.
     fn render_default_model(&self, def: &'static Def, value: &Value, cx: &mut Context<Self>) -> AnyElement {
         let catalog = self.catalog.read(cx);
-        let (logo, name) = catalog.face(AgentKind::Hub, None);
+        // One of an agent that's gone since is Hub's nearest: what work starts on.
+        let own = store().read(|settings| settings.own_default().map(|(agent, model)| (agent, model.to_owned())));
+        let own = own.filter(|(agent, _)| catalog.installed.contains(agent));
+        let (logo, name) = match &own {
+            Some((agent, model)) => catalog.face(*agent, Some(model)),
+            None => catalog.face(AgentKind::Hub, None),
+        };
         let label = match (value.is_null(), catalog.default_model()) {
             (true, Some(_)) => format!("Automatic · {name}"),
             // Nothing is signed in to start on.
             (true, None) => "Automatic".to_owned(),
             (false, _) => name,
         };
-        let set = |pick: fn(&str) -> Value| -> models::OnPick {
-            let page = cx.entity();
-            std::rc::Rc::new(move |id, _, cx| page.update(cx, |this, cx| this.set(def, pick(id), cx)))
-        };
-        let (on_pick, automatic) = (set(|id| Value::from(id)), set(|_| Value::Null));
-        let current = value.as_str().map(str::to_owned);
-        let (face, catalog) = ((logo, label), self.catalog.clone());
+        let on_hub = || Some((AgentKind::Hub, catalog.default_model()?.id.clone()));
+        let current = if value.is_null() { None } else { own.or_else(on_hub) };
+        let (page, clearing) = (cx.entity(), cx.entity());
         models::ModelPicker {
             id: "default-model",
             name: "Choose default model",
-            face,
-            catalog,
+            face: (logo, label),
+            catalog: self.catalog.clone(),
+            from: models::From::Installed,
             current,
-            on_pick,
-            automatic: Some(automatic),
+            on_pick: std::rc::Rc::new(move |agent, id, _, cx| {
+                super::page::report(store().set_default_model(agent, id).err().map(|err| err.to_string()), cx);
+                page.update(cx, |_, cx| cx.notify());
+            }),
+            automatic: Some(std::rc::Rc::new(move |cx| {
+                clearing.update(cx, |this, cx| this.set(def, Value::Null, cx));
+            })),
         }
         .popover(cx)
         .anchor(gpui::Anchor::TopRight)

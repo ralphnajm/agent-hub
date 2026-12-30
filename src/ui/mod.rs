@@ -497,8 +497,8 @@ impl MainView {
         }
         // Once the window is there to show it.
         cx.defer_in(window, |_, _, cx| {
-            const WAITS: &str = "Your chats, bots and tickets run on Hub now, which acts without asking. Work the \
-                                 update cut off waits until you press Continue in its chat.";
+            const WAITS: &str = "Your bots run on Hub now, which acts without asking. What one was doing when the \
+                                 app updated waits until you press Continue in its chat.";
             say(Outcome::info(WAITS).title("Hub always has full access").stays(), cx);
             tracing::info!("Said that Hub always has full access");
             places::store().update(|state| state.full_access_notice = false);

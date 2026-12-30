@@ -13,7 +13,6 @@ use gpui_component::progress::{Progress, ProgressCircle};
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use crate::agents;
-use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::models::{self, OnPick, mark};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -21,8 +20,7 @@ use ar_agents::transcript::{percent_label, tokens_label};
 use ar_agents::{AgentKind, ContextKind, ContextUsage};
 
 impl ChatView {
-    /// The model and effort, which open a picker of the models by provider and their effort.
-    /// A thread from before Hub also has the agent it's on there, to stay with it.
+    /// The model and effort, which open a picker of the agents' models and their effort.
     pub(super) fn render_model_picker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let agent = self.shown_agent(cx)?;
         let model = self.current_model(cx);
@@ -50,41 +48,17 @@ impl ChatView {
                 let current = current_model.as_ref().map(|model| model.id.clone());
                 let efforts = current_model.map_or_default(|model| model.efforts);
                 let chosen_effort = this.current_effort(cx);
-                let models = this.catalog.read(cx).models_of(AgentKind::Hub);
                 let heading =
                     |text: &'static str| div().text(Text::Sm, cx).text_color(theme.muted_foreground).child(text);
                 let active = this.shown_agent(cx);
-                // The agent a thread from before runs on, to stay with it.
-                let own = this.old_agent(cx).map(|kind| {
-                    let view = view.clone();
-                    let stays = active == Some(kind);
-                    let label = format!("Stay on {}", kind.name());
-                    Button::new("own-agent")
-                        .accessibility_label(SharedString::from(label.clone()))
-                        .ghost()
-                        .w_full()
-                        .selected(stays)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .gap_1p5()
-                                .child(agent_icon(kind).size(IconSize::Sm.px()))
-                                .child(div().flex_1().child(SharedString::from(label)))
-                                .when(stays, |this| this.child(icon(IconName::Check, IconSize::Md))),
-                        )
-                        .on_click(move |_, window, cx| view.update(cx, |this, cx| this.stay(window, cx)))
-                });
                 let picking = view.clone();
-                let on_pick: OnPick = std::rc::Rc::new(move |id, window, cx| {
-                    picking.update(cx, |this, cx| this.set_model(id, window, cx));
+                let on_pick: OnPick = std::rc::Rc::new(move |agent, id, window, cx| {
+                    picking.update(cx, |this, cx| this.set_model(agent, id, window, cx));
                 });
-                let current = current.filter(|_| active == Some(AgentKind::Hub));
-                // An old thread's agent has one provider, whatever its model.
-                let opens_on = active.and_then(|agent| match agent {
-                    AgentKind::Hub => this.catalog.read(cx).tab_of(current.as_deref()),
-                    old => old.plan(None).map(ar_agents::Provider::name),
-                });
-                let models = models::list(models, current.as_deref(), opens_on, &on_pick);
+                let is_bots = this.thread(cx).is_bot_home();
+                let from = if is_bots { models::From::Hub } else { models::From::Installed };
+                let groups = models::groups(this.catalog.read(cx), from, cx);
+                let models = models::list(groups, active.zip(current), active, &on_pick);
                 let effort_pills = (!efforts.is_empty()).then(|| {
                     h_flex().gap_1().children(efforts.iter().enumerate().map(|(index, effort)| {
                         let (view, level) = (view.clone(), effort.clone());
@@ -98,11 +72,10 @@ impl ChatView {
                     }))
                 });
                 // A bot works unattended, so its pick says what Hub may do.
-                let full_access = active == Some(AgentKind::Hub) && this.thread(cx).is_bot_home();
+                let full_access = active == Some(AgentKind::Hub) && is_bots;
                 v_flex()
                     .w(px(300.))
                     .gap_3()
-                    .children(own)
                     .when(full_access, |this| {
                         const ACCESS: &str = "Hub always has full access";
                         let note = div().id("picker-access").role(gpui::Role::Label).aria_value(ACCESS);

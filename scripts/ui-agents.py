@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Sets which agents are on in a UI check's fixture (scripts/check-ui.sh), for a `# setup:` line:
+"""Sets which agents are there in a UI check's fixture (scripts/check-ui.sh), for a `# setup:` line:
 
     ui-agents.py AGENT... [--default AGENT] [--stand-in]
 
-AGENT is `claude`, `codex` or `hub`, which is always on. Claude Code's CLI is scripts/fake-claude.py and Codex's
-scripts/fake-codex.py. Agent Hub's own agent runs by its real helper, signed in to ChatGPT by nothing, unless --stand-in
+AGENT is `claude`, `codex` or `hub`. Hub is always there, and so is Claude Code, which Hub runs Claude with; Codex is
+installed only when it's named. Claude Code's CLI is scripts/fake-claude.py and Codex's scripts/fake-codex.py. Agent Hub's own agent runs by its real helper, signed in to ChatGPT by nothing, unless --stand-in
 has it run by scripts/fake-hub.py, signed in to it and to a Claude plan.
 
-New work runs on Hub. For what threads from before still do on Claude Code or Codex, --default (else the first AGENT)
-has it start on that one instead, by the app's test hook AR_TEST_AGENT, and tools take `agent` as that agent.
+Work that names no agent runs on Hub, and so do bots. For checks about Claude Code or Codex themselves, --default (else
+the first AGENT) has it all start on that one instead, by the app's test hook AR_TEST_AGENT.
 """
 
 import argparse

@@ -1,8 +1,8 @@
 # An MCP server added in Settings is for every repo: one entry, which a Claude
 # Code session gets in its launch configuration, naming the variable that holds
-# the header's value. A server only the agent's own files name is left out of
-# the session (Claude Code loads only the app's configuration, without its
-# account connectors), and the files stay as they are. mcp-gateway-codex.txt has
+# the header's value. The session keeps what Claude Code has itself beside it, its
+# own files' servers and its account's connectors, a server of the same name
+# only once, and the files stay as they are. mcp-gateway-codex.txt has
 # the same of Codex. The stand-in says which servers it was started with
 # (`whichservers`).
 # setup: "$ROOT/scripts/ui-agents.py" claude
@@ -26,13 +26,20 @@ within 30 sql SELECT json_extract(body, '$.health') FROM entities WHERE kind = '
 shot added
 # Servers only Claude Code's own files name, from now on: the user's and this repo's.
 sh printf '{"mcpServers":{"stray":{"command":"stray-mcp"}},"projects":{"%s":{"mcpServers":{"mine":{"command":"mine-mcp"}}}}}' "$REPO" > "$HOME/.claude.json" && cp "$HOME/.claude.json" "$XDG/claude-own"
-# A Claude Code session gets the app's, and neither its connectors nor its files' own.
+# A Claude Code session gets the app's beside its connectors and its files' own.
 click Conversations
 text Message Claude Code
 click Message Claude Code
 type whichservers
 key Return
-item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: issues. gateway: AGENT_HUB_GATEWAY_SECRET_0=Bearer tok-123.
+item Servers: agent-hub, gateway; connectors: on; own: mine, stray. Behind the gateway: issues. gateway: AGENT_HUB_GATEWAY_SECRET_0=Bearer tok-123.
 sh ! grep -r -q tok-123 "$XDG_RUNTIME_DIR/agent-hub"
 sh cmp "$HOME/.claude.json" "$XDG/claude-own"
 nolog tok-123
+# One it has itself under the same name isn't there twice.
+sh printf '{"mcpServers":{"issues":{"command":"own-issues"}}}' > "$HOME/.claude.json"
+click Start a chat
+click Message Claude Code
+type whichservers again
+key Return
+item Servers: agent-hub; connectors: on; own: issues.

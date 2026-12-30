@@ -1,44 +1,39 @@
-# Work from before Hub, on Claude Code and Codex, after the start that turns both off: the bot and the tickets not
-# started are Hub's, on the same provider's nearest model and effort. What was cut off or waited goes on by itself with
-# a handoff, a held message stays held, and a closed ticket and an idle chat stay as they were, until the chat is
-# written to. The bot keeps its chat, memory and last handoff.
+# Work from before Hub, on Claude Code and Codex. The bot goes to Hub, on the same provider's nearest model, keeping its
+# chat, memory and last handoff. Tickets, settings and threads stay as they are: Claude Code is installed, so what was cut
+# off goes on in its own session there, and an idle chat is still its own. Codex isn't, so a waiting message there goes on
+# by itself on Hub, on the same model, with a handoff. A held message stays held. Every start leaves it all so.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/keeper/memory" && printf '%s' '{"version":3,"id":"keeper","name":"Keeper","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/keeper/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/keeper/instructions.md" && printf 'The index is blue.' > "$XDG/data/agent-hub/bots/keeper/memory/MEMORY.md" && printf 'Waiting on the index.' > "$XDG/data/agent-hub/bots/keeper/checkpoint.md"
 # setup: sed -i 's/^{$/{\n  "permission_mode": "full_access",/' "$XDG/config/agent-hub/settings.json"
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
 sh python3 scripts/seed-old-work.py "$XDG" "$REPO"
 restart
-sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["hub"]
-sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'default_model' => claude-code/default
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude","codex","hub"]
+sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'default_model' AND json_extract(body, '$.value') IS NOT NULL => 0
 entity bot name=Keeper agent=hub model=claude-code/default
-sql SELECT json_extract(body, '$.agent.model') FROM entities WHERE kind = 'task' AND id = 't901' => claude-code/claude-sonnet-5-5
-sql SELECT json_extract(body, '$.agent.model') || ' ' || json_extract(body, '$.agent.effort') FROM entities WHERE kind = 'task' AND id = 't902' => openai-codex/gpt-6.2-sol max
+entity task id=t901 agent.kind=claude agent.model=null
+entity task id=t902 agent.kind=codex agent.model=gpt-6.2-sol agent.effort=ultra
 sql SELECT json_extract(body, '$.agent.kind') FROM entities WHERE kind = 'task' AND id = 't903' => claude
-# Cut off or waiting, they go on with their own provider.
-within 60 entity thread "title=bind the notes" agent=hub model=claude-code/claude-opus-5-5 state=idle
+# Cut off, it goes on in the session it had.
+within 60 entity thread "title=bind the notes" agent=claude model=opus session_id=session-cut-1-0 state=idle
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = 'cut-1-0' AND json_extract(body, '$.type') = 'fresh_session' => 0
 within 30 entity thread "title=count the notes" agent=hub model=openai-codex/gpt-6.2-sol state=idle
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = 'waits-1-0' AND json_extract(body, '$.text') = 'OK: and count again' => 1
-sql SELECT json_extract(body, '$.handoff') LIKE '%Whatever Claude Code had running in the background%User: bind the notes%' FROM sequences WHERE kind = 'transcript_item' AND owner = 'cut-1-0' AND json_extract(body, '$.type') = 'fresh_session' => 1
-sql SELECT json_extract(body, '$.continued.previous.session_id') FROM sequences WHERE kind = 'transcript_item' AND owner = 'cut-1-0' AND json_extract(body, '$.type') = 'fresh_session' => session-cut-1-0
+sql SELECT json_extract(body, '$.continued.previous.session_id') FROM sequences WHERE kind = 'transcript_item' AND owner = 'waits-1-0' AND json_extract(body, '$.type') = 'fresh_session' => session-waits-1-0
 entity thread "title=name the notes" agent=claude state=idle
 sql SELECT json_extract(body, '$.held') FROM entities WHERE kind = 'thread_queue' AND id = 'held-1-0' => 1
 nolog Said that Hub always has full access
-# A chat nobody wrote to is still Claude Code's, and says where it goes on.
+# A chat nobody wrote to is Claude Code's, and goes on there.
 click Conversations
 click sort the notes
 item Sorted by zirconium.
-text Ran on Claude Code · goes on with Claude Sonnet 5.5
-entity thread "title=sort the notes" agent=claude
+notext Ran on Claude Code
 settled
 shot old-chat
-click Message Hub
+click Message Claude Code
 type and the index
 key Return
 within 30 item OK: and the index
-entity thread "title=sort the notes" agent=hub model=claude-code/claude-sonnet-5-5 state=idle
-notext goes on with
-scroll 835 400 -20             # up to where it went on
-settled
-shot moved-chat
+entity thread "title=sort the notes" agent=claude model=sonnet session_id=session-old-1-0 state=idle
 # The bot goes on in its own chat, knowing who it is and what it waited for.
 click Keeper
 item I watch it.
@@ -50,7 +45,22 @@ within 30 entity thread "title=watch the index" agent=hub model=claude-code/defa
 entity bot name=Keeper agent=hub model=claude-code/default
 sh grep -q 'The index is blue.*Waiting on the index' "$XDG/state/hub-prompts.jsonl"
 shot bot
-# Nothing is left to move.
+# Nothing is left to move, and the tickets and settings are as they were.
 restart
 sql SELECT count(*) FROM actions WHERE name = 'agents.all_work_on_hub' => 1
 entity thread "title=name the notes" agent=claude
+entity task id=t901 agent.kind=claude agent.model=null
+entity task id=t902 agent.kind=codex agent.model=gpt-6.2-sol agent.effort=ultra
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'default_agent' => claude
+# A ticket on Claude Code starts there. The default agent of then is no default now: a new chat is Hub's.
+click Tickets
+click All tickets
+click AH-901 Write the docs
+text Leave a comment…
+click Run
+text Run with Claude Code
+key Return
+within 30 entity task id=t901 agent.kind=claude status=in_development
+click Conversations
+click Start a chat
+text Message Hub

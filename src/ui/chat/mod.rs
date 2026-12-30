@@ -599,13 +599,6 @@ impl ChatView {
         thread.passes_to()
     }
 
-    /// The agent of a thread from before Hub, while it can stay with it.
-    pub(super) fn old_agent(&self, cx: &App) -> Option<AgentKind> {
-        let thread = self.thread(cx);
-        let started = !thread.transcript.items.is_empty();
-        self.agent_kind(cx).filter(|kind| *kind != AgentKind::Hub && started && thread.why_not_offered().is_none())
-    }
-
     /// The agent the picker shows: the one to go on with, or the thread's.
     fn shown_agent(&self, cx: &App) -> Option<AgentKind> {
         self.switching(cx).map(|to| to.agent).or_else(|| self.agent_kind(cx))
@@ -646,18 +639,16 @@ impl ChatView {
             && !self.thread(cx).is_done()
             && !self.box_is_empty(cx)
             && !self.agents.is_empty()
-            && self.agent_enabled(cx)
+            && self.agent_there(cx)
             // One that can't go on with its own provider waits for a sign-in or a pick.
             && (self.takeover(cx).is_none() || self.switching(cx).is_some())
     }
 
-    /// Whether the thread's agent is on and its program is there; without either
-    /// the thread stays readable but takes no messages.
-    pub(super) fn agent_enabled(&self, cx: &App) -> bool {
-        self.shown_agent(cx).is_none_or(|kind| {
-            !self.agents.iter().any(|agent| agent.kind == kind && agent.is_missing())
-                && crate::ui::settings::store().read(|settings| settings.agent_enabled(kind))
-        })
+    /// Whether the thread's agent is there; without it the thread stays readable
+    /// but takes no messages.
+    pub(super) fn agent_there(&self, cx: &App) -> bool {
+        self.shown_agent(cx)
+            .is_none_or(|kind| !self.agents.iter().any(|agent| agent.kind == kind && agent.is_missing()))
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -732,16 +723,17 @@ impl ChatView {
         self.runner.update(cx, ThreadRunner::stop);
     }
 
-    /// Picks the model of the thread. A started one from before Hub goes on with
-    /// it there as the next message is sent.
-    fn set_model(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.agent_kind(cx) == Some(AgentKind::Hub) {
+    /// Picks the agent and model of the thread. A started one on another agent
+    /// goes on with it as the next message is sent.
+    fn set_model(&mut self, agent: AgentKind, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_kind(cx) == Some(agent) && self.takeover(cx).is_none() {
+            // It stays with its agent, whatever was picked before.
+            self.switch_to = None;
             self.runner.update(cx, |runner, cx| runner.set_model(id, cx));
         } else if self.transcript(cx).items.is_empty() {
-            self.runner.update(cx, |runner, cx| runner.start_on(id, cx));
+            self.runner.update(cx, |runner, cx| runner.start_on(agent, id, cx));
         } else {
-            let model = Some(id.to_owned());
-            self.switch_to = Some(ContinueWith { agent: AgentKind::Hub, model, effort: None, reason: None });
+            self.switch_to = Some(ContinueWith { agent, model: Some(id.to_owned()), effort: None, reason: None });
         }
         self.refresh_placeholder(window, cx);
         cx.notify();
@@ -755,13 +747,6 @@ impl ChatView {
             return;
         }
         self.runner.update(cx, |runner, cx| runner.set_effort(effort, cx));
-    }
-
-    /// Takes back the model picked for a thread from before Hub: it stays with its agent.
-    fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.switch_to = None;
-        self.refresh_placeholder(window, cx);
-        cx.notify();
     }
 
     /// The message box names who the next message goes to: the bot whose chat it is, or the agent picked to go on

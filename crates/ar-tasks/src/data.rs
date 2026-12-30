@@ -428,7 +428,9 @@ fn applied_as(
     let mut tasks = load(&tx.read()).map_err(invalid)?;
     let before = tasks.clone();
     let default_model = if matches!(op, Op::Start { .. }) {
-        ar_data::settings::read(&tx.read()).map_err(invalid)?.default_model
+        // One of Claude Code's or Codex's own is given to the ticket before it starts.
+        let settings = ar_data::settings::read(&tx.read()).map_err(invalid)?;
+        if settings.own_default().is_some() { None } else { settings.default_model }
     } else {
         None
     };

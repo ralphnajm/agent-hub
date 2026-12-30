@@ -114,10 +114,10 @@ impl WorkspaceView {
     pub(super) fn bot_can_take(&self, bot: &Bot) -> bool {
         let runs_on = self.runs_on(bot);
         let agents = self.enabled_agents();
-        let full_access =
-            crate::data::settings().read(|settings| settings.permission_mode) == PermissionMode::FullAccess;
+        if crate::agents::bots_successor(runs_on, agents).is_some() {
+            return crate::data::settings().read(|settings| settings.permission_mode) == PermissionMode::FullAccess;
+        }
         agents.iter().any(|agent| agent.kind == runs_on)
-            || (full_access && crate::agents::successor(runs_on, agents).is_some())
     }
 
     /// Why `bot` can't take what its threads ask, and which tickets wait on
@@ -273,10 +273,10 @@ pub(super) fn asks_line(name: &str, request: &PermissionRequest) -> String {
     }
 }
 
-/// That bot `name` can't take what `waiting` (tickets, by key) ask, since its
-/// `agent` is off or not `installed`; none when nothing waits.
+/// That bot `name` can't take what `waiting` (tickets, by key) ask, since it's
+/// still on `agent`, `installed` or not, until it's written to; none when nothing waits.
 fn unavailable_line(name: &str, agent: &str, installed: bool, waiting: &[String]) -> Option<String> {
-    let why = if installed { "is disabled" } else { "isn't installed" };
+    let why = if installed { "doesn't run bots now" } else { "isn't installed" };
     let waits = match waiting {
         [] => return None,
         [one] => format!("{one} waits"),
@@ -317,9 +317,12 @@ mod tests {
             unavailable_line("Hubie", "Codex", installed, &keys)
         };
         assert_eq!(line(true, &[]), None);
-        assert_eq!(line(true, &["AH-12"]).unwrap(), "Codex is disabled: AH-12 waits on Hubie");
+        assert_eq!(line(true, &["AH-12"]).unwrap(), "Codex doesn't run bots now: AH-12 waits on Hubie");
         assert_eq!(line(false, &["AH-12", "AH-13"]).unwrap(), "Codex isn't installed: AH-12 and AH-13 wait on Hubie");
-        assert_eq!(line(true, &["AH-1", "AH-2", "AH-3"]).unwrap(), "Codex is disabled: AH-1 and 2 more wait on Hubie");
+        assert_eq!(
+            line(true, &["AH-1", "AH-2", "AH-3"]).unwrap(),
+            "Codex doesn't run bots now: AH-1 and 2 more wait on Hubie"
+        );
     }
 
     #[test]

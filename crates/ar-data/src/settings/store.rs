@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ar_agents::AgentKind;
 use serde_json::Value;
 
 use super::Settings;
@@ -116,6 +117,17 @@ impl Store {
                 return Err(SetError::Conflict { id: id.into(), with: format!("shortcuts.{with}") });
             }
             place(json, &def.pointer(), value);
+            Ok(())
+        })
+    }
+
+    /// Makes `model` of `agent` the default one, in one commit.
+    pub fn set_default_model(&self, agent: AgentKind, model: &str) -> Result<bool, SetError> {
+        let id = "default_model";
+        let def = schema::def(id).ok_or_else(|| SetError::Unknown(id.to_owned()))?;
+        self.edit_setting(&Actor::Operator, def, "settings.set", |_, json| {
+            place(json, "/default_agent", Value::from(agent.id()));
+            place(json, &def.pointer(), Value::from(model));
             Ok(())
         })
     }
@@ -333,20 +345,24 @@ fn remove(json: &mut Value, pointer: &str) {
 mod tests {
     use std::path::PathBuf;
 
-    use ar_agents::AgentKind;
-
     use super::super::{OnStart, ThemeMode, WindowGeometry};
     use super::*;
 
     #[test]
-    fn the_default_model_is_set_and_cleared_and_hub_is_always_on() {
+    fn the_default_model_is_set_with_its_agent_and_cleared() {
         let store = Store::in_memory(Settings::default());
-        assert!(store.settings().agent_enabled(AgentKind::Hub));
-        assert!(!store.settings().agent_enabled(AgentKind::Claude));
+        assert_eq!(store.set_default_model(AgentKind::Claude, "opus"), Ok(true));
+        assert_eq!(store.settings().own_default(), Some((AgentKind::Claude, "opus")));
+        assert_eq!(store.set_default_model(AgentKind::Claude, "opus"), Ok(false));
+        // A model of Hub's, as tools set it, is Hub's whatever agent is beside it.
         assert_eq!(store.set("default_model", "claude-code/claude-opus-5-6".into()), Ok(true));
         assert_eq!(store.settings().default_model.as_deref(), Some("claude-code/claude-opus-5-6"));
+        assert_eq!(store.settings().own_default(), None);
         assert_eq!(store.reset("default_model"), Ok(true));
         assert_eq!(store.settings().default_model, None);
+        // The default agent of an earlier version, which had no model of its own.
+        store.update(|settings| settings.default_agent = Some(AgentKind::Codex));
+        assert_eq!(store.settings().own_default(), None);
     }
 
     #[test]

@@ -119,8 +119,9 @@ a setup line ([`ui-agents.py`](../scripts/ui-agents.py)):
 # setup: "$ROOT/scripts/ui-agents.py" claude codex
 ```
 
-New work runs on Hub in the app, so with `claude` or `codex` first, that line also has new chats, bots and tickets
-start on that agent (`AR_TEST_AGENT`), as threads from before Hub are.
+With `claude` or `codex` first, that line also has new chats, bots and tickets start on that agent (`AR_TEST_AGENT`);
+with `hub` first they start on Hub, as in the app. Claude Code is always installed in the fixture, Codex only when the
+line names it, and the ones of your machine are never found (`AR_TEST_AGENT_PATH`).
 
 ```sh
 make check-ui STEPS="scripts/steps/tasks-*.txt"

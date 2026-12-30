@@ -94,7 +94,11 @@ impl WorkspaceView {
                 let target = self.reachable_thread(caller, &thread)?;
                 let ticket = self.tasks.tasks().executed_by(&target).map(|task| task.strongest);
                 let work = ticket.map_or(Use::Chat, |strongest| Use::Ticket { strongest });
-                let (to, note) = self.asked_model(&AgentSpec { kind: agent, model, effort }, work, cx)?;
+                let asked = AgentSpec { kind: agent, model, effort };
+                // A bot stays on Hub.
+                let is_bots = self.bot_of_thread(&target.id).is_some();
+                let (to, note) =
+                    if is_bots { self.asked_on_hub(&asked, work, cx)? } else { self.asked_model(&asked, work, cx)? };
                 let to = crate::runner::ContinueWith { agent: to.kind, model: to.model, effort: to.effort, reason };
                 let done = self.continue_thread_for(caller, &thread, &to, cx)?;
                 Ok(note.map_or(done.clone(), |note| format!("{done} {note}.")))

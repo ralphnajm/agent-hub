@@ -1,25 +1,35 @@
-# Every picker has a tab for each provider, with its logo and its models, or a Sign in when it isn't signed in. A chat, a ticket and its card show the model they run on, and the board filters by provider, then model.
+# Hub's tab has the models by provider, or a Sign in where one isn't signed in, as Claude Code's has. Codex, which isn't
+# installed, has none. A chat, a ticket and its card show the model they run on, and the board filters by provider, then model.
 # setup: mkdir -p "$HOME/claude-account" && printf good-code >"$HOME/claude-account/code"
 # env: FAKE_CLAUDE_ACCOUNT=$HOME/claude-account
 # env: AR_TEST_BROWSER=/bin/true
 text Message Hub
 within 20 text Start a chat
 click Model and effort
-# It opens on the model's provider.
+# It opens on Hub, whose models work without one picked runs. Claude's are a Sign in away.
 within 20 text GPT-6.2 Sol
-notext Sign in to Claude
-# Claude isn't signed in: its models are a Sign in away.
-click Claude models
 within 20 text Sign in to Claude
-notext GPT-6.2 Sol
+notext Claude Opus 5.5
+text Claude Code models
+notext Codex models
 settled
 shot signed-out
+click Claude Code models
+within 20 text Sign in to Claude
+notext Opus
+notext GPT-6.2 Sol
+settled
+shot claude-code-signed-out
+click Hub models
 click Sign in to Claude
 within 30 text Claude Opus 5.5
 notext Sign in to Claude
-notext GPT-6.2 Sol
+text GPT-6.2 Sol
 settled
 shot signed-in
+click Claude Code models
+within 30 text Opus
+click Hub models
 click Claude Sonnet 5.5
 key Escape
 click Message Hub
@@ -28,7 +38,7 @@ key Return
 item OK: hello there
 entity thread "title=hello there" agent=hub model=claude-code/claude-sonnet-5-5 state=idle
 shot chat
-# A ticket's Run: the provider, the model, then its effort.
+# A ticket's Run: the agent, the model, then its effort.
 click Tickets
 text Display options
 click New ticket
@@ -40,7 +50,7 @@ text Leave a comment…
 key r
 text Run with GPT-6.2 Sol
 notext Claude Opus 5.5
-# Typing finds the models of both.
+# Typing finds the models of all.
 type opus
 text Claude Opus 5.5
 settled
@@ -48,7 +58,7 @@ shot ticket-search
 key ctrl+a
 key BackSpace
 text Run with GPT-6.2 Sol
-click Claude
+click Hub
 notext Run with GPT-6.2 Sol
 settled
 shot ticket-models

@@ -81,7 +81,7 @@ committed last, with its tags, worktrees and stashes a click away. Search all of
 ### Use the AI plans you already pay for
 
 Agent Hub works with your Claude and ChatGPT plans, with your own sign-ins. Pick a model for each chat, ticket and bot,
-and see what's left of each plan. When one hits its usage limit, its work waits for the reset, or you continue it on the
+or run chats and tickets on the Claude Code and Codex you have installed, set up the way you like them, and see what's left of each plan. When one hits its usage limit, its work waits for the reset, or you continue it on the
 other.
 
 ## Get started

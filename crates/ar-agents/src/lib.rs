@@ -195,9 +195,8 @@ pub trait Adapter: Send + Sync {
     }
 
     /// The model a ticket's work runs on when the ticket names none, as the
-    /// agent takes it: its strongest when the ticket asks for it, else its
-    /// own setup for such work, if it has one. None leaves the agent's own default ([`StartOptions::ticket`]
-    /// says what else a ticket gets).
+    /// agent takes it: its strongest when the ticket asks for it. None leaves
+    /// the agent's own default.
     fn ticket_model(&self, _strongest: bool) -> Option<String> {
         None
     }
@@ -293,6 +292,9 @@ pub fn detect() -> Vec<DetectedAgent> {
 
 /// Names the helper to run as Agent Hub's own agent, for tests (debug builds).
 const HELPER_HOOK: &str = "AR_TEST_HUB_HELPER";
+/// The folders the other agents are looked for in instead of `PATH`'s, for tests
+/// (debug builds): those of the machine they run on aren't theirs to start.
+const PATH_HOOK: &str = "AR_TEST_AGENT_PATH";
 
 /// The folders the app's own helper is looked for in, given the one the app
 /// runs from: beside the app, as it's installed; else where a build puts it
@@ -314,7 +316,8 @@ pub fn program_path(kind: AgentKind) -> Option<PathBuf> {
         return find_program(kind.program(), None, &helper_dirs(app.parent()?));
     }
     let extra = std::env::home_dir().as_deref().map_or_default(|home| kind.usual_locations(home));
-    find_program(kind.program(), std::env::var_os("PATH").as_ref(), &extra)
+    let hook = if cfg!(debug_assertions) { std::env::var_os(PATH_HOOK) } else { None };
+    find_program(kind.program(), hook.or_else(|| std::env::var_os("PATH")).as_ref(), &extra)
 }
 
 /// The first executable named `name` in `path_var`'s directories, then in `extra`.
@@ -1040,9 +1043,9 @@ pub struct StartOptions {
     /// The tools the app runs for the agent itself, for one that takes them
     /// over the session: they're in place of `mcp_servers`.
     pub app_tools: Vec<AppTool>,
-    /// Whether the servers in the agent's own configuration files are left
-    /// out, the app's list having taken them in. What else the agent has
-    /// stays: its account's connectors, its plugins' servers.
+    /// Whether the servers the agent has itself are left out, those of its
+    /// configuration files and its account's connectors: `mcp_servers` are its
+    /// only ones.
     pub without_own_mcp: bool,
     /// The program that starts an MCP server with what an agent's
     /// configuration can't say ([`mcp::launcher_args`]): the app itself.
@@ -1082,9 +1085,6 @@ pub struct StartOptions {
     pub used_up: Option<usage::UsedUp>,
     /// How much the agent may do without asking; its own default when unset.
     pub permission_mode: Option<PermissionMode>,
-    /// The session works on a ticket: it gets the agent's helpers for a
-    /// ticket's work, where it has some.
-    pub ticket: bool,
     /// The session reads and doesn't change what it works on, as a ticket's
     /// planner does: it gets no tools that edit files, where the agent's tools
     /// are the app's to choose (Agent Hub's own). Its shell stays.

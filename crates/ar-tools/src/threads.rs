@@ -353,8 +353,8 @@ pub fn definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "thread": thread,
-                    "model": text("The model that carries it on: a full id (claude-code/claude-opus-5-6) or a short name (opus, gpt-6.2-sol)."),
-                    "agent": { "type": "string", "enum": ["claude", "codex", "hub"], "description": "In place of model: claude or codex for that provider's usual one (Sonnet or the newest Sol for a ticket's thread), hub for the default model." },
+                    "model": text("The model that carries it on: a full id (claude-code/claude-opus-5-6) or a short name (opus, gpt-6.2-sol), on Hub unless agent says claude or codex."),
+                    "agent": { "type": "string", "enum": ["claude", "codex", "hub"], "description": "The agent that carries it on: claude (Claude Code) or codex (Codex) where it's installed, on its own default model without model, or hub for the default model. A bot's own thread stays on Hub." },
                     "effort": text("The effort to work with (low, medium, high…), where the model takes one; its default when left out."),
                     "reason": text("Why, in a few words, for the thread and its task's history; by default what stopped it, such as its usage limit."),
                 },
@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(refused(json!({"thread": "w"})), "model is missing: the model to go on with");
         assert_eq!(
             refused(json!({"thread": "w", "agent": "gemini"})),
-            "gemini isn't an agent: name a model, or claude or codex for a model of theirs"
+            "gemini isn't an agent: name claude (Claude Code) or codex, or only a model"
         );
     }
 

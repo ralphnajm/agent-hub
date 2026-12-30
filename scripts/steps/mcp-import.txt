@@ -1,6 +1,6 @@
 # The MCP servers of the agents' own files come into the app's list only when
-# the user imports them: a start imports nothing (and the sessions don't load
-# them), and Settings' Add MCP says how many are new. Its Import from local
+# the user imports them: a start imports nothing (a session on the agent they're
+# of has them from it), and Settings' Add MCP says how many are new. Its Import from local
 # settings lists every one found (Claude Code's user and the repo's .mcp.json;
 # Codex's config.toml) with where it is, to search and choose from. The chosen
 # ones come in after the files are copied to today's backup folder, with their
@@ -15,11 +15,11 @@ text Message Claude Code
 # A start brings nothing in, and copies nothing aside.
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
 sh test -z "$(find "$XDG/data/agent-hub" -path '*/backup-*/mcp/*')"
-# A session has the app's tools only: not the files' servers, nor the account's connectors.
+# A Claude Code session has the app's tools beside Claude Code's own: its files' servers and its account's connectors.
 click Message Claude Code
 type whichservers
 key Return
-item Servers: agent-hub; connectors: off; own: none.
+item Servers: agent-hub; connectors: on; own: docs, notes.
 # Settings › Integrations › Add MCP counts the new ones, and imports.
 click Demo · Settings
 text Search settings
@@ -78,7 +78,7 @@ settled
 shot listed
 click Cancel
 notext Import 1
-# A new session gets the app's list, with the values, and still not the agent's own files.
+# A new session gets the app's list, with the values, beside the agent's own: `notes` is there already.
 click Conversations
 text Message Claude Code
 click Start a chat
@@ -86,7 +86,7 @@ text Choose workspace: demo · main
 click Message Claude Code
 type whichservers again
 key Return
-item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: notes, tracker. gateway: AGENT_HUB_GATEWAY_SECRET_0=user-key-1, AGENT_HUB_GATEWAY_SECRET_1=Bearer codex-key-2.
+item Servers: agent-hub, gateway; connectors: on; own: docs, notes. Behind the gateway: tracker. gateway: AGENT_HUB_GATEWAY_SECRET_0=Bearer codex-key-2.
 # The next start brings in nothing either.
 restart
 text Message Claude Code

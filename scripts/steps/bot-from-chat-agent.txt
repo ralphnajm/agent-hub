@@ -2,7 +2,6 @@
 # own home and not the chat's repo, with the conversation handed over, and the bot's
 # instructions.md is in that home. The form starts on the chat's model.
 click Model and effort
-click Claude models
 click Claude Sonnet 5.5
 key Escape
 click 835 444
@@ -17,7 +16,6 @@ type Docs keeper
 text Choose model
 shot form
 click Choose model
-click ChatGPT models
 click GPT-6.2 Astra
 click Make bot
 entity bot name="Docs keeper" agent=hub model=openai-codex/gpt-6.2-astra

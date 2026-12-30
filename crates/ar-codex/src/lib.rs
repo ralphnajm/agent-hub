@@ -1218,7 +1218,7 @@ mod tests {
         assert_eq!(adapter.ticket_model(false), None);
         assert_eq!(adapter.ticket_model(true).as_deref(), Some("gpt-6.2-astra"));
         let opened = |model: Option<&str>| {
-            let options = StartOptions { model: model.map(str::to_owned), ticket: true, ..StartOptions::default() };
+            let options = StartOptions { model: model.map(str::to_owned), ..StartOptions::default() };
             let mut codex = Codex::new(options, PathBuf::from("/p"));
             let thread: Value = serde_json::from_str(&codex.open_thread()).unwrap();
             codex.thread = Some("t".into());

@@ -157,9 +157,9 @@ impl WorkspaceView {
             let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
             let init = ThreadInit { bot: Some(link), ..ThreadInit::new(bot.thread.clone()) };
             let runner = self.add_runner(&home, init, cx);
-            // A new thread of a bot whose agent is gone starts on who takes over, when it may by itself.
+            // A new thread of a bot that isn't on Hub yet starts there, when it may by itself.
             let named = AgentSpec { kind: bot.agent, model: bot.model.clone(), effort: bot.effort.clone() };
-            let successor = agents::successor(bot.agent, &self.agents).filter(|_| self.bot_can_take(bot));
+            let successor = agents::bots_successor(bot.agent, &self.agents).filter(|_| self.bot_can_take(bot));
             let models = self.catalog.read(cx).models_of(AgentKind::Hub);
             let moved = successor.and_then(|_| agents::moved(&named, models, Use::Chat).ok());
             let spec = moved.unwrap_or(named);
@@ -299,7 +299,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        match self.make_bot(&new, agents::for_new_work(), BotStart::Form(from_chat.as_ref()), cx) {
+        match self.make_bot(&new, agents::for_bots(), BotStart::Form(from_chat.as_ref()), cx) {
             Ok(bot) => self.open_bot(&bot.id, window, cx),
             Err(err) => say(Outcome::error(err), cx),
         }
@@ -449,7 +449,7 @@ impl WorkspaceView {
         let current = catalog.or_default(AgentKind::Hub, form.model.as_deref()).map(str::to_owned);
         let face = catalog.face(AgentKind::Hub, form.model.as_deref());
         let view = cx.entity();
-        let on_pick: models::OnPick = std::rc::Rc::new(move |id, _, cx| {
+        let on_pick: models::OnPick = std::rc::Rc::new(move |_, id, _, cx| {
             view.update(cx, |this, cx| {
                 if let Some(form) = &mut this.bot_form {
                     form.model = Some(id.to_owned());
@@ -462,7 +462,8 @@ impl WorkspaceView {
             name: "Choose model",
             face,
             catalog: self.catalog.clone(),
-            current,
+            from: models::From::Hub,
+            current: current.map(|model| (AgentKind::Hub, model)),
             on_pick,
             automatic: None,
         }

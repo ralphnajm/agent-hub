@@ -17,10 +17,11 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 use serde::{Deserialize, Serialize};
 
 use super::board::status_icon;
+use super::models::{From, Section, SignIn};
 use super::sidebar::{matches_query, path_name};
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
-use crate::ui::assets::provider_icon;
+use crate::ui::assets::{agent_icon, provider_icon};
 use crate::ui::avatar::face;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
@@ -184,7 +185,7 @@ impl Picker {
     /// The entry Enter picks until another is highlighted: the first that isn't the way back.
     fn first(&self, query: &str) -> usize {
         match self.steps.last() {
-            Some(Step::Model(_)) => 1,
+            Some(Step::Model(..)) => 1,
             Some(_) if query.is_empty() => 1,
             _ => 0,
         }
@@ -194,12 +195,12 @@ impl Picker {
 /// A list behind a row of Run's menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
-    /// The newest models of a provider, by its group's name.
-    Provider(&'static str),
-    /// The rest of them.
-    Older(&'static str),
-    /// The efforts of a model, by its id.
-    Model(String),
+    /// The newest models of an agent.
+    Agent(AgentKind),
+    /// The rest of those of one of its sections, by its name.
+    Older(AgentKind, &'static str),
+    /// The efforts of a model of an agent, by its id.
+    Model(AgentKind, String),
 }
 
 /// The properties a new task starts with; kept in its draft.
@@ -275,6 +276,7 @@ enum Pick {
 /// What an entry shows before its label.
 enum Mark {
     Icon(IconName, Hsla),
+    Agent(AgentKind),
     Provider(Provider),
     /// A person's or bot's face.
     Party(Party),
@@ -896,97 +898,116 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// Run's menu for ticket `id`: as it would run now, then each provider, its models with the
+    /// Run's menu for ticket `id`: as it would run now, then each agent, its models with the
     /// older ones behind a row, and the efforts of a model. A search finds every model.
     fn run_choices(&self, id: TaskId, picker: &Picker, query: &str, cx: &App) -> Vec<Choice> {
         let Some(task) = self.tasks.tasks().get(id) else { return Vec::new() };
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let back = |label: &str| Choice::new(label, Mark::Icon(IconName::ChevronLeft, muted), false, Pick::Back);
-        let stored = task.agent.as_ref().filter(|spec| spec.kind == AgentKind::Hub);
-        if let Some(Step::Model(model)) = picker.steps.last() {
-            let stored = stored.filter(|spec| spec.model.as_ref() == Some(model));
-            return self.effort_choices(back, model, stored, cx);
+        let stored = task.agent.as_ref();
+        if let Some(Step::Model(agent, model)) = picker.steps.last() {
+            let stored = stored.filter(|spec| spec.kind == *agent && spec.model.as_ref() == Some(model));
+            return self.effort_choices(back, *agent, model, stored, cx);
         }
         let as_it_is = self.ticket_runs_on(task, cx).ok().map(|spec| {
             let label = self.run_label(&spec, cx);
             Choice::new(label, Mark::Icon(IconName::Play, theme.foreground), false, Pick::Run(None))
         });
-        let mark = |provider: Option<Provider>| provider.map_or(Mark::Icon(IconName::Sparkles, muted), Mark::Provider);
-        let chosen = stored.and_then(|spec| spec.model.as_deref());
-        let row = |provider: Option<Provider>, option: &ar_agents::ModelOption| {
-            let spec = AgentSpec { kind: AgentKind::Hub, model: Some(option.id.clone()), effort: None };
+        let row = |agent: AgentKind, option: &ar_agents::ModelOption| {
+            let spec = AgentSpec { kind: agent, model: Some(option.id.clone()), effort: None };
+            let mark = match agent.plan(Some(&option.id)) {
+                Some(provider) => Mark::Provider(provider),
+                None => Mark::Icon(IconName::Sparkles, muted),
+            };
+            let checked = stored.is_some_and(|stored| stored.kind == agent && stored.model == spec.model);
             let more = !option.efforts.is_empty();
-            let pick = if more { Pick::Into(Step::Model(option.id.clone())) } else { Pick::Run(Some(spec)) };
-            let checked = chosen == Some(option.id.as_str());
-            Choice { more, ..Choice::new(option.name.clone(), mark(provider), checked, pick) }
+            let pick = if more { Pick::Into(Step::Model(agent, option.id.clone())) } else { Pick::Run(Some(spec)) };
+            Choice { more, ..Choice::new(option.name.clone(), mark, checked, pick) }
         };
-        let sign_in = |provider: Provider| {
-            Choice::new(format!("Sign in to {}", provider.name()), mark(Some(provider)), false, Pick::SignIn(provider))
+        // A provider that isn't signed in has that in place of its models; Codex signs in by itself.
+        let sign_in = |section: &Section| match section.needs {
+            Some(SignIn::Here(provider)) => Some(Choice::new(
+                format!("Sign in to {}", provider.name()),
+                Mark::Provider(provider),
+                false,
+                Pick::SignIn(provider),
+            )),
+            _ => None,
         };
-        let groups = super::models::groups(&self.catalog_models(AgentKind::Hub, cx), cx);
-        let group = |name: &str| groups.iter().find(|group| group.name() == name);
+        let groups = super::models::groups(self.catalog.read(cx), From::Installed, cx);
+        let sections = |agent: AgentKind| {
+            groups.iter().find(|group| group.agent == agent).map_or(&[][..], |group| group.sections.as_slice())
+        };
         match picker.steps.last().filter(|_| query.is_empty()) {
-            Some(Step::Provider(name)) => {
-                let models = group(name).map(|group| (group.provider, crate::agents::by_age(&group.models)));
-                let models = models.into_iter().flat_map(|(provider, (newest, older))| {
+            Some(Step::Agent(agent)) => {
+                let several = sections(*agent).len() > 1;
+                let models = sections(*agent).iter().flat_map(|section| {
+                    let (newest, older) = crate::agents::by_age(&section.models);
                     let more = (!older.is_empty()).then(|| {
-                        let mark = Mark::Icon(IconName::Clock, muted);
-                        Choice { more: true, ..Choice::new("Older models", mark, false, Pick::Into(Step::Older(name))) }
+                        let label =
+                            if several { format!("Older {} models", section.name()) } else { "Older models".into() };
+                        let into = Pick::Into(Step::Older(*agent, section.name()));
+                        Choice { more: true, ..Choice::new(label, Mark::Icon(IconName::Clock, muted), false, into) }
                     });
-                    newest.iter().map(|option| row(provider, option)).chain(more).collect::<Vec<_>>()
+                    let models = newest.iter().map(|option| row(*agent, option)).chain(more);
+                    let choices = sign_in(section).into_iter().chain(models);
+                    choices.map(|c| if several { c.group(section.name()) } else { c }).collect::<Vec<_>>()
                 });
-                std::iter::once(back(name)).chain(models).collect()
+                std::iter::once(back(agent.name())).chain(models).collect()
             }
-            Some(Step::Older(name)) => {
-                let models = group(name).map(|group| (group.provider, crate::agents::by_age(&group.models).1));
-                let models = models
-                    .into_iter()
-                    .flat_map(|(provider, older)| older.iter().map(|option| row(provider, option)).collect::<Vec<_>>());
-                std::iter::once(back("Older models")).chain(models).collect()
+            Some(Step::Older(agent, name)) => {
+                let section = sections(*agent).iter().find(|section| section.name() == *name);
+                let older = section.map_or_default(|section| crate::agents::by_age(&section.models).1);
+                let label =
+                    if sections(*agent).len() > 1 { format!("Older {name} models") } else { "Older models".into() };
+                std::iter::once(back(&label)).chain(older.iter().map(|option| row(*agent, option))).collect()
             }
             _ if query.is_empty() => {
-                let providers = groups.iter().map(|group| {
-                    if let Some(provider) = group.provider.filter(|_| group.signed_out) {
-                        return sign_in(provider);
-                    }
-                    let into = Pick::Into(Step::Provider(group.name()));
-                    Choice { more: true, ..Choice::new(group.name(), mark(group.provider), false, into) }
+                let agents = groups.iter().map(|group| {
+                    let into = Pick::Into(Step::Agent(group.agent));
+                    Choice { more: true, ..Choice::new(group.agent.name(), Mark::Agent(group.agent), false, into) }
                 });
-                as_it_is.into_iter().chain(providers.map(|choice| choice.group("Another model"))).collect()
+                as_it_is.into_iter().chain(agents.map(|choice| choice.group("Another model"))).collect()
             }
             _ => {
                 let found = groups.iter().flat_map(|group| {
-                    let (newest, older) = crate::agents::by_age(&group.models);
-                    let models = newest.iter().chain(&older).map(|option| row(group.provider, option));
-                    let sign_in = group.provider.filter(|_| group.signed_out).map(sign_in);
-                    sign_in.into_iter().chain(models).map(|choice| choice.group(group.name())).collect::<Vec<_>>()
+                    let of = |section: &Section| {
+                        let (newest, older) = crate::agents::by_age(&section.models);
+                        let models: Vec<_> =
+                            newest.iter().chain(&older).map(|option| row(group.agent, option)).collect();
+                        sign_in(section).into_iter().chain(models).collect::<Vec<_>>()
+                    };
+                    let choices: Vec<_> = group.sections.iter().flat_map(of).collect();
+                    choices.into_iter().map(|choice| choice.group(group.agent.name()))
                 });
                 as_it_is.into_iter().chain(found).collect()
             }
         }
     }
 
-    /// The effort levels of `model`, each of which runs with it, under its name, which goes back
-    /// to the models. `stored` is what the ticket runs on, if it's this model.
+    /// The effort levels of `model` of `agent`, each of which runs with it, under its name, which
+    /// goes back to the models. `stored` is what the ticket runs on, if it's this model.
     fn effort_choices(
         &self,
         back: impl Fn(&str) -> Choice,
+        agent: AgentKind,
         model: &str,
         stored: Option<&AgentSpec>,
         cx: &App,
     ) -> Vec<Choice> {
-        let efforts = self.catalog_models(AgentKind::Hub, cx);
-        let efforts = efforts.into_iter().find(|option| option.id == model).map_or_default(|option| option.efforts);
+        let catalog = self.catalog.read(cx);
+        let option = catalog.models_of(agent).iter().find(|option| option.id == model);
+        let efforts = option.map_or_default(|option| option.efforts.clone());
         let level = |effort: Option<String>| {
             let label = effort
                 .as_deref()
                 .map_or("Default effort".into(), |level| crate::ui::chat::effort_label(level).to_string());
             let checked = stored.is_some_and(|spec| spec.effort == effort);
-            let run = Pick::Run(Some(AgentSpec { kind: AgentKind::Hub, model: Some(model.to_owned()), effort }));
+            let run = Pick::Run(Some(AgentSpec { kind: agent, model: Some(model.to_owned()), effort }));
             Choice::new(label, Mark::Icon(IconName::Brain, cx.theme().muted_foreground), checked, run).group("Effort")
         };
-        let name = self.catalog.read(cx).model_name(AgentKind::Hub, model);
+        let name = catalog.model_name(agent, model);
         std::iter::once(back(&name))
             .chain(std::iter::once(None).chain(efforts.into_iter().map(Some)).map(level))
             .collect()
@@ -1351,6 +1372,7 @@ impl WorkspaceView {
                 });
                 let mark = match choice.mark {
                     Mark::Icon(glyph, color) => icon(glyph, IconSize::Md).text_color(color).into_any_element(),
+                    Mark::Agent(agent) => agent_icon(agent).size(IconSize::Md.px()).into_any_element(),
                     Mark::Provider(provider) => provider_icon(provider).size(IconSize::Md.px()).into_any_element(),
                     Mark::Party(party) => face(&party, IconSize::Md, cx),
                     Mark::Host(host) => crate::ui::assets::host_icon(host).size(IconSize::Md.px()).into_any_element(),
@@ -1453,11 +1475,6 @@ impl WorkspaceView {
                     .children(rows),
             )
             .into_any_element()
-    }
-
-    /// What Agent Hub's own agent runs on, as last asked; `kind`'s for one from before.
-    pub(super) fn catalog_models(&self, kind: AgentKind, cx: &App) -> Vec<ar_agents::ModelOption> {
-        self.catalog.read(cx).models.get(&kind).cloned().unwrap_or_default()
     }
 
     /// A chip's usual content: an icon or avatar and a label.

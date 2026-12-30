@@ -83,6 +83,8 @@ pub struct Catalog {
     /// The commands, skills and subagents each agent offers in a repo,
     /// before a thread's own session says.
     pub capabilities: HashMap<(AgentKind, PathBuf), Capabilities>,
+    /// The agents there are to run on: those installed.
+    pub installed: Vec<AgentKind>,
     /// The data it's filled from, kept running.
     live: Option<Following>,
 }
@@ -121,6 +123,10 @@ impl Catalog {
     /// The models `agent` offers, as it last said.
     pub fn models_of(&self, agent: AgentKind) -> &[ModelOption] {
         self.models.get(&agent).map_or(&[], Vec::as_slice)
+    }
+
+    fn set_installed(&mut self, agents: &[DetectedAgent]) {
+        self.installed = agents.iter().map(|agent| agent.kind).collect();
     }
 
     fn fill_agents(&mut self, offers: &[AgentOffer]) {
@@ -338,8 +344,7 @@ enum Added {
 }
 
 impl WorkspaceView {
-    /// `detected` are the agents installed, of which the settings say which
-    /// the user enabled; `repo` is the folder the app was opened on, if any.
+    /// `detected` are the agents installed; `repo` is the folder the app was opened on, if any.
     /// Writes what a document pane has typed in a ticket's plan through the ticket's rules.
     pub(super) fn watch_doc_pane(
         pane: &Entity<super::documents::DocPane>,
@@ -363,8 +368,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let agents = enabled(&detected, &settings);
-        let enabled_agents = agents.clone();
+        let agents = offered(&detected);
         let mut workspace = Workspace::new(settings.repos.clone(), settings.start_repo());
         let explicit = repo.is_some();
         let to_add = repo.filter(|repo| {
@@ -383,6 +387,7 @@ impl WorkspaceView {
             workspace.select(&repo);
         }
         let catalog = Catalog::follow(cx);
+        catalog.update(cx, |catalog, _| catalog.set_installed(&agents));
         let reviews = cx.new(PullRequests::new);
         let tasks = TaskBook::new(cx);
         // The threads of every repo, as the data layer has them; the sidebar reads them.
@@ -519,7 +524,7 @@ impl WorkspaceView {
         let history = super::conversation_history::History::new(&sidebar.history_query, window, cx);
         let review_history_query = sidebar.review_history_query.clone();
         // The plans' usage, from disk at once, then read again in the background.
-        UsageBook::init(agents::for_usage(&enabled_agents, &detected), cx);
+        UsageBook::init(agents.clone(), cx);
         // Signing in to ChatGPT, or the sign-in running out, changes what Hub offers and reads.
         let sign_in = crate::chatgpt::changes(cx);
         cx.observe(&sign_in, |this: &mut Self, _, cx| this.ask_again(Provider::ChatGpt, &[AgentKind::Hub], cx))
@@ -1334,7 +1339,7 @@ impl WorkspaceView {
         let own_folder = settings::is_no_repo(repo).then(|| settings::no_repo_folder(&init.id));
         let workspace = init.meta.as_ref().and_then(|meta| meta.workspace.clone()).filter(|folder| folder.is_dir());
         let folder = self.folder(workspace.as_deref().or(own_folder.as_deref()).unwrap_or(repo), cx);
-        let agents = thread_agents(&self.agents, &self.detected, init.meta.as_ref().map(|meta| meta.agent));
+        let agents = thread_agents(&self.agents, init.meta.as_ref().map(|meta| meta.agent));
         let app = SharedContext {
             agents,
             catalog: self.catalog.clone(),
@@ -1472,7 +1477,9 @@ impl WorkspaceView {
                 continue;
             }
             // Its own agent, or who takes over from it, whose limits then count.
-            let agent = agents::successor(meta.agent, &self.agents).unwrap_or(meta.agent);
+            let is_bots = self.bots.iter().any(|bot| bot.thread == thread.id);
+            let successor = if is_bots { agents::bots_successor } else { agents::successor };
+            let agent = successor(meta.agent, &self.agents).unwrap_or(meta.agent);
             if !self.agents.iter().any(|known| known.kind == agent)
                 || matches!(
                     self.catalog.read(cx).readiness.get(&agent),
@@ -1815,12 +1822,11 @@ impl WorkspaceView {
 
     /// Follows the settings that change how the workspace works.
     fn settings_changed(&mut self, change: &Change, cx: &mut Context<Self>) {
-        self.follow_enabled_agents(cx);
         let Change::Setting(id) = change else { return };
         if id == "default_model" {
             // Threads not started, and tickets without a model, show the new one.
             for runner in self.runners.values() {
-                runner.update(cx, |_, cx| cx.notify());
+                runner.update(cx, ThreadRunner::follow_default);
             }
             cx.notify();
         }
@@ -1852,7 +1858,7 @@ impl WorkspaceView {
                     return;
                 }
                 let before = std::mem::replace(&mut this.detected, detected);
-                this.agents = enabled(&this.detected, &app_settings::store().settings());
+                this.agents = offered(&this.detected);
                 if let Some(page) = &this.app_settings {
                     let detected = this.detected.clone();
                     page.update(cx, |page, cx| page.set_agents(detected, cx));
@@ -1874,10 +1880,14 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// Hands the enabled agents to what holds its own copy of them.
+    /// Hands the agents to what holds its own copy of them.
     fn share_agents(&self, cx: &mut Context<Self>) {
+        self.catalog.update(cx, |catalog, cx| {
+            catalog.set_installed(&self.agents);
+            cx.notify();
+        });
         if let Some(book) = UsageBook::global(cx) {
-            let agents = agents::for_usage(&self.agents, &self.detected);
+            let agents = self.agents.clone();
             book.update(cx, |book, cx| book.set_agents(agents, cx));
         }
         // Threads not started yet offer only these.
@@ -1891,32 +1901,9 @@ impl WorkspaceView {
         &self.agents
     }
 
-    /// Whether agent `kind` is on this machine, turned on or not.
+    /// Whether agent `kind` is on this machine.
     pub(super) fn agent_installed(&self, kind: AgentKind) -> bool {
         self.detected.iter().any(|agent| agent.kind == kind)
-    }
-
-    /// Follows the agents the user has on: those turned off leave the
-    /// pickers, new threads and the usage reads; those turned on are asked
-    /// what they offer.
-    fn follow_enabled_agents(&mut self, cx: &mut Context<Self>) {
-        let enabled_now = enabled(&self.detected, &app_settings::store().settings());
-        let kinds = |agents: &[DetectedAgent]| agents.iter().map(|agent| agent.kind).collect::<Vec<_>>();
-        if kinds(&enabled_now) == kinds(&self.agents) {
-            return;
-        }
-        let added: Vec<DetectedAgent> = enabled_now
-            .iter()
-            .filter(|agent| !self.agents.iter().any(|known| known.kind == agent.kind))
-            .cloned()
-            .collect();
-        self.agents = enabled_now;
-        self.share_agents(cx);
-        for agent in added {
-            self.ask_models_of(&agent, cx);
-        }
-        self.route_waiting(cx);
-        cx.notify();
     }
 
     /// Opens the settings of `repo` in place of its thread, or closes them.
@@ -2358,27 +2345,22 @@ fn waits_at_start(thread: &ThreadMeta, enabled: &[AgentKind], queued: impl FnOnc
         && (thread.paused.is_some() || thread.retry.is_some() || queued())
 }
 
-/// The agents a thread on `kind` knows: the `enabled` ones, and its own when
-/// it isn't among them, at the end. A thread on an agent the user turned off,
-/// or whose program is gone, stays on it, readable.
-fn thread_agents(enabled: &[DetectedAgent], detected: &[DetectedAgent], kind: Option<AgentKind>) -> Vec<DetectedAgent> {
-    let mut agents = enabled.to_vec();
+/// The agents a thread on `kind` knows: the `offered` ones, and its own when
+/// it isn't among them, at the end. A thread on an agent whose program is gone
+/// stays on it, readable.
+fn thread_agents(offered: &[DetectedAgent], kind: Option<AgentKind>) -> Vec<DetectedAgent> {
+    let mut agents = offered.to_vec();
     if let Some(kind) = kind
         && !agents.iter().any(|agent| agent.kind == kind)
     {
-        let found = detected.iter().find(|agent| agent.kind == kind);
-        agents.push(found.cloned().unwrap_or_else(|| DetectedAgent::missing(kind)));
+        agents.push(DetectedAgent::missing(kind));
     }
     agents
 }
 
-/// The agents of `detected` the user enabled, which the app can drive.
-fn enabled(detected: &[DetectedAgent], settings: &Settings) -> Vec<DetectedAgent> {
-    detected
-        .iter()
-        .filter(|agent| agents::supported(agent.kind) && settings.agent_enabled(agent.kind))
-        .cloned()
-        .collect()
+/// The agents of `detected` the app can drive.
+fn offered(detected: &[DetectedAgent]) -> Vec<DetectedAgent> {
+    detected.iter().filter(|agent| agents::offered(agent)).cloned().collect()
 }
 
 /// The live queries of who the operator is and who makes commits.
@@ -2522,14 +2504,12 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_knows_its_agent_when_its_off_or_gone() {
+    fn a_thread_knows_its_agent_when_its_gone() {
         let agent = |kind| DetectedAgent { kind, path: PathBuf::from(kind.name()), version: None };
-        let on = [agent(AgentKind::Claude)];
-        let detected = [agent(AgentKind::Claude), agent(AgentKind::Codex)];
-        assert_eq!(thread_agents(&on, &detected, Some(AgentKind::Claude)), on);
-        assert_eq!(thread_agents(&on, &detected, None), on);
-        assert_eq!(thread_agents(&on, &detected, Some(AgentKind::Codex)), detected);
-        let gone = thread_agents(&on, &on, Some(AgentKind::Codex));
+        let there = [agent(AgentKind::Claude)];
+        assert_eq!(thread_agents(&there, Some(AgentKind::Claude)), there);
+        assert_eq!(thread_agents(&there, None), there);
+        let gone = thread_agents(&there, Some(AgentKind::Codex));
         assert_eq!(gone, [agent(AgentKind::Claude), DetectedAgent::missing(AgentKind::Codex)]);
     }
 }

@@ -105,7 +105,8 @@ JSON
         LOOPBACK=127.77.$((FREE_PORT / 256)).$((FREE_PORT % 256))
         export LOOPBACK
         args=("$repo")
-        env=()
+        # Only the stand-ins are ever run: the machine's own agents aren't found.
+        env=("AR_TEST_AGENT_PATH=$dir/bin")
         while IFS= read -r line; do
             case "$line" in
                 "# setup: "*) ROOT="$root" REPO="$repo" XDG="$dir/xdg" bash -c "${line#\# setup: }" ;;

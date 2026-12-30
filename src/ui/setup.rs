@@ -342,7 +342,7 @@ impl SetupView {
         let count = self.mcp.iter().filter(|choice| choice.chosen).count();
         step(
             "MCP servers",
-            "Found in Claude Code and Codex. Agent Hub gives its sessions only the servers in its own list: import the ones to keep.",
+            "Found in Claude Code and Codex, which keep using them. Import the ones Hub and your bots should have too.",
             v_flex().gap_3().child(list).child(mcp_import::connectors_note(cx)),
             h_flex()
                 .gap_2()

@@ -139,9 +139,8 @@ pub struct Settings {
     pub version: u64,
     /// Whether the user went through setup, choosing their agents and repos.
     pub setup_done: bool,
-    /// The agents besides Agent Hub's own that threads and bots from before
-    /// still run on, and Agent Hub's own where it was turned on; it's always
-    /// on now ([`Settings::agent_enabled`]).
+    /// The agents the user had on in earlier versions, kept for them: every
+    /// one that's installed is on now.
     pub agents: Vec<AgentKind>,
     /// The folders of the repos the user works on.
     #[serde(alias = "projects")]
@@ -163,14 +162,15 @@ pub struct Settings {
     pub channel: Option<Channel>,
     pub general: General,
     pub appearance: Appearance,
-    /// The model that new chats and bots, and tickets without one, start on, by
-    /// its id; none leaves it to Agent Hub's own agent.
+    /// The model that new chats and tickets without one start on, by its id:
+    /// one of `default_agent`'s. None leaves it to Agent Hub's own agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
-    /// The default agent of earlier versions, kept for them.
+    /// Whose model `default_model` is. Earlier versions had it alone, without a
+    /// model of its own ([`Settings::own_default`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_agent: Option<AgentKind>,
-    /// What threads still on Claude Code or Codex may do without asking.
+    /// What threads on Claude Code or Codex may do without asking.
     pub permission_mode: PermissionMode,
     /// Executable overrides, by agent.
     pub agent_defaults: BTreeMap<AgentKind, AgentDefaults>,
@@ -204,10 +204,13 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Whether threads run on `kind`: always on Agent Hub's own agent, on the
-    /// others where the user had them on.
-    pub fn agent_enabled(&self, kind: AgentKind) -> bool {
-        kind == AgentKind::Hub || self.agents.contains(&kind)
+    /// The default model when it's Claude Code's or Codex's own, with its agent.
+    /// None when it's Agent Hub's, which a model of its own always says, whatever
+    /// agent an earlier version left beside it.
+    pub fn own_default(&self) -> Option<(AgentKind, &str)> {
+        let agent = self.default_agent.filter(|agent| *agent != AgentKind::Hub)?;
+        let model = self.default_model.as_deref()?;
+        AgentKind::Hub.plan(Some(model)).is_none().then_some((agent, model))
     }
 
     pub fn agent_defaults(&self, kind: AgentKind) -> AgentDefaults {

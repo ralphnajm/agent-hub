@@ -986,8 +986,20 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Ent
     if let Some(note) = outside::note(described, comments.is_some_and(|(_, quoted)| quoted)) {
         let _ = write!(text, "\n\n{note}");
     }
-    text.push_str("\n\nWhen it's finished, call task_complete with a short summary of the outcome.");
+    let _ = write!(text, "\n\n{}", finishing(&task.works_for()));
     Some(text)
+}
+
+/// How an agent working for `party` finishes a ticket: whoever runs it only knows from here.
+fn finishing(party: &Assignee) -> &'static str {
+    if matches!(party, Assignee::Bot { .. }) {
+        "Work in the worktree you're started in and commit on its branch. You work for a bot: when it's finished, \
+         call task_complete with a short summary of the outcome that names the branch. The bot opens the pull request."
+    } else {
+        "Work in the worktree you're started in and commit on its branch. When it's finished, call pull_request_open \
+         with the branch to merge into as target, and end your turn: the answer comes as your next message. With \
+         nothing to review, call task_complete with a short summary of the outcome."
+    }
 }
 
 /// The start of what an agent is told of `task`: its title, what to do and the files kept with it; and whether
@@ -1862,7 +1874,16 @@ mod tests {
             text.starts_with("Task AH-3: Search UI\n\nWire the query to the box.\n\nIt's part of AH-1: Ship search.")
         );
         assert!(text.contains("- AH-2 Schema: Added the index"));
-        assert!(text.ends_with("call task_complete with a short summary of the outcome."));
+        // Last, how to finish: with a pull request, or for a bot, which opens it.
+        let last = |text: &str| text.rsplit("\n\n").next().unwrap().to_owned();
+        assert!(last(&text).starts_with("Work in the worktree you're started in and commit on its branch."));
+        assert!(last(&text).contains("call pull_request_open with the branch to merge into as target"), "{text}");
+        assert!(last(&text).ends_with("call task_complete with a short summary of the outcome."));
+        let bots = NewTask { assignee: Assignee::Bot { id: "hubie".into() }, ..new("Index") };
+        let bots = tasks.apply(&Role::Operator, Op::Create(bots), 4).unwrap().created.unwrap();
+        let text = task_message(&tasks, bots, &files, &[]).unwrap();
+        assert!(last(&text).contains("commit on its branch. You work for a bot"), "{text}");
+        assert!(last(&text).contains("names the branch") && !text.contains("pull_request_open"), "{text}");
     }
 
     #[test]

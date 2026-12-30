@@ -1,5 +1,6 @@
-# A chat from before Hub stays on the agent it has, Claude Code here, until a model is picked in it: the next message
-# then carries it on there. The pick can be taken back before that.
+# A started chat stays on the agent it has, Claude Code here, until a model of another is picked in it: the next message
+# then carries it on there. The pick can be taken back before that, by picking one of its own again. It has a tab for
+# each agent installed: Codex isn't. A bot's picker has Hub's models only.
 # setup: "$ROOT/scripts/ui-agents.py" claude --stand-in
 click Message Claude Code
 type start the notes
@@ -7,23 +8,28 @@ key Return
 item OK: start the notes
 entity thread "title=start the notes" agent=claude state=idle
 click Model and effort
-text Stay on Claude Code
-text Claude Opus 5.5
+# It opens on the chat's own agent.
+text Opus
+text Claude Code models
+text Hub models
+notext Codex models
+notext Claude Opus 5.5
 settled
 shot picker
-click ChatGPT models
+click Hub models
 click GPT-6.2 Sol
 text Message Hub
-click Stay on Claude Code
+click Claude Code models
+click Opus
 text Message Claude Code
 key Escape
 click Message Claude Code
 type continue the notes
 key Return
 item OK: continue the notes
-entity thread "title=start the notes" agent=claude state=idle
+entity thread "title=start the notes" agent=claude model=opus state=idle
 click Model and effort
-click Claude models
+click Hub models
 click Claude Sonnet 5.5
 text Message Hub
 notext Message Claude Code
@@ -33,7 +39,18 @@ type and the index
 key Return
 within 20 item OK: and the index
 entity thread "title=start the notes" agent=hub model=claude-code/claude-sonnet-5-5 state=idle
-# It's Hub's now: there's no agent to stay with.
+# It's Hub's now, and could go back.
 click Model and effort
-notext Stay on Claude Code
+text Claude Code models
+settled
 shot carried
+key Escape
+# A bot runs on Hub.
+click Add a bot
+text Starting instructions (optional)
+click Choose model
+text GPT-6.2 Sol
+notext Claude Code models
+notext Hub models
+settled
+shot bot

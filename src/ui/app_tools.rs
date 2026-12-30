@@ -84,11 +84,11 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let call = bot_create::parse(arguments)?;
-        let asked =
-            AgentSpec { kind: call.agent.unwrap_or_else(agents::for_new_work), model: call.model, effort: None };
+        let asked = AgentSpec { kind: call.agent.unwrap_or_else(agents::for_bots), model: call.model, effort: None };
         let (spec, note) = match agents::old_agent_hook() {
             Some(_) => (asked, None),
-            None => self.asked_model(&asked, Use::Chat, cx)?,
+            // Whoever's model it is, a bot runs it on Agent Hub's own agent.
+            None => self.asked_on_hub(&asked, Use::Chat, cx)?,
         };
         let new = NewBot { name: call.name, instructions: call.instructions, model: spec.model };
         let bot = self.make_bot(&new, spec.kind, BotStart::Tool(caller), cx)?;
@@ -186,9 +186,24 @@ impl WorkspaceView {
         Options { repos, themes, models }
     }
 
-    /// What the agent and model a tool named come to ([`agents::asked`]), with
-    /// what to say when it's another model.
+    /// What the agent and model a tool named for a chat or ticket come to, with
+    /// what to say when it's another model: Claude Code and Codex are themselves
+    /// where they're installed, else the nearest there is on Agent Hub's own agent.
     pub(super) fn asked_model(
+        &self,
+        asked: &AgentSpec,
+        work: Use,
+        cx: &App,
+    ) -> Result<(AgentSpec, Option<String>), String> {
+        if asked.kind == AgentKind::Hub || !self.agents.iter().any(|agent| agent.kind == asked.kind) {
+            return self.asked_on_hub(asked, work, cx);
+        }
+        let models = self.catalog.read(cx).models_of(asked.kind);
+        agents::asked_itself(asked.kind, asked.model.as_deref(), asked.effort.as_deref(), models)
+    }
+
+    /// [`Self::asked_model`] on Agent Hub's own agent alone ([`agents::asked`]).
+    pub(super) fn asked_on_hub(
         &self,
         asked: &AgentSpec,
         work: Use,

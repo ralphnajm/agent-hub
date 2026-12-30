@@ -1,0 +1,135 @@
+# Claude Code and Codex are picked for a chat and for a ticket, each behind a tab of its own with its own models, and
+# run as the user has them: with nothing added to their prompt. A started chat goes on with another agent once a model
+# of its is picked and a message sent, and stays when its own is picked again. A ticket run again on another agent goes
+# on in the thread it has. Named by a tool they're the agents, on their own default model. The stand-ins are
+# scripts/fake-claude.py, scripts/fake-codex.py and scripts/fake-hub.py.
+# setup: "$ROOT/scripts/ui-agents.py" hub claude codex --stand-in
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND json_array_length(body, '$.models') > 0 => 3
+# New work is Hub's until something else is picked.
+text Message Hub
+click Model and effort
+text Claude Code models
+text Codex models
+text Hub models
+text GPT-6.2 Sol
+settled
+shot tabs
+click Claude Code models
+notext GPT-6.2 Sol
+click Sonnet
+text Message Claude Code
+settled
+shot claude
+key Escape
+click Message Claude Code
+type whichsetup of the chat
+key Return
+item Model: sonnet; mode: auto; prompt: its own.
+entity thread "title=whichsetup of the chat" agent=claude model=sonnet state=idle
+# Another agent's model is for the next message, and picking its own again takes that back.
+click Model and effort
+click Hub models
+click GPT-6.2 Astra
+text Message Hub
+click Claude Code models
+click Opus
+text Message Claude Code
+key Escape
+click Message Claude Code
+type and the notes
+key Return
+item OK: and the notes
+entity thread "title=whichsetup of the chat" agent=claude model=opus state=idle
+click Model and effort
+click Codex models
+click GPT-6.2-Astra
+text Message Codex
+key Escape
+click Message Codex
+type and the index
+key Return
+within 20 item OK: and the index
+entity thread "title=whichsetup of the chat" agent=codex model=gpt-6.2-astra state=idle
+settled
+shot carried
+# A new chat on Codex.
+click Start a chat
+text Message Hub
+click Model and effort
+click Codex models
+click GPT-6.1-Sol
+key Escape
+click Message Codex
+type whichsetup for codex
+key Return
+item Model: gpt-6.1-sol; prompt: its own.
+entity thread "title=whichsetup for codex" agent=codex model=gpt-6.1-sol state=idle
+# A ticket on Claude Code, by its Run menu: the agent, its model, then its effort.
+click Tickets
+text Search tickets
+click New ticket
+text Ticket title
+type Whichsetup of the notes
+key ctrl+Return
+click AH-1 Whichsetup of the notes
+text Leave a comment…
+click Run
+text Run with GPT-6.2 Sol
+text Claude Code
+text Codex
+text Hub
+settled
+shot run
+click Claude Code
+notext Run with GPT-6.2 Sol
+settled
+shot run-claude
+click Opus
+text Default effort
+click Default effort
+entity task id=t1 agent.kind=claude agent.model=opus status=in_development
+within 20 item Model: opus; mode: auto; prompt: its own.
+# It's told how to finish.
+item Work in the worktree you're started in and commit on its branch. When it's finished, call pull_request_open
+within 20 text Work: Idle
+settled
+shot ran-claude
+# Run again on Codex, it goes on in the same thread.
+click Run
+text Run with Claude Code · Opus
+click Codex
+click GPT-6.2-Sol
+click High
+entity task id=t1 agent.kind=codex agent.model=gpt-6.2-sol agent.effort=high status=in_development
+within 20 entity thread "title=Task AH-1: Whichsetup of the notes" agent=codex model=gpt-6.2-sol
+within 20 item Model: gpt-6.2-sol; prompt: its own.
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task AH-1%' => 1
+# On Hub, whose models are by provider.
+within 20 text Work: Idle
+click Run
+click Hub
+text Claude Opus 5.5
+text GPT-6.2 Astra
+settled
+shot run-hub
+key Escape
+# Tools name the agents: on their own default model, or one of their own.
+sh python3 scripts/mcp-call.py "whichsetup for codex" task_create "{\"title\": \"By claude\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\", \"agent\": \"claude\"}"
+entity task "title=By claude" agent.kind=claude agent.model=null
+sh python3 scripts/mcp-call.py "whichsetup for codex" task_update '{"id": "t2", "status": "in_development"}'
+within 20 item Model: default; mode: auto; prompt: its own.
+sh python3 scripts/mcp-call.py "whichsetup for codex" task_create "{\"title\": \"By codex\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\", \"agent\": \"codex\", \"model\": \"astra\"}"
+entity task "title=By codex" agent.kind=codex agent.model=gpt-6.2-astra
+sh python3 scripts/mcp-call.py "whichsetup for codex" task_update '{"id": "t3", "status": "in_development"}'
+within 20 item Model: gpt-6.2-astra; prompt: its own.
+# A model alone is Hub's, and so is a ticket that names nothing.
+sh python3 scripts/mcp-call.py "whichsetup for codex" task_create "{\"title\": \"By model\", \"purpose\": \"Count.\", \"repo\": \"$REPO\", \"model\": \"opus\"}"
+entity task "title=By model" agent.kind=hub agent.model=claude-code/claude-opus-5-5
+sh python3 scripts/mcp-call.py "whichsetup for codex" task_create "{\"title\": \"By nobody\", \"purpose\": \"Count.\", \"repo\": \"$REPO\"}"
+sh python3 scripts/mcp-call.py "whichsetup for codex" task_update '{"id": "t5", "status": "in_development"}'
+within 20 entity task "title=By nobody" agent.kind=hub agent.model=null status=in_development
+# A restart changes none of it.
+restart
+entity task id=t2 agent.kind=claude agent.model=null
+entity task id=t3 agent.kind=codex agent.model=gpt-6.2-astra
+entity thread "title=whichsetup for codex" agent=codex model=gpt-6.1-sol

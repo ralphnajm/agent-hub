@@ -31,7 +31,7 @@ text Message Claude Code
 click Message Claude Code
 type whichservers
 key Return
-item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: notes. gateway: AGENT_HUB_GATEWAY_SECRET_0=tok-1.
+item Servers: agent-hub, gateway; connectors: on; own: none. Behind the gateway: notes. gateway: AGENT_HUB_GATEWAY_SECRET_0=tok-1.
 click Message Claude Code
 type findtool add a note
 key Return

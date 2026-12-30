@@ -1959,7 +1959,7 @@ pub(crate) fn agent_kind(name: &str) -> Result<AgentKind> {
         .find(|kind| {
             serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some(name)
         })
-        .with_context(|| format!("{name} isn't an agent: name a model, or claude or codex for a model of theirs"))
+        .with_context(|| format!("{name} isn't an agent: name claude (Claude Code) or codex, or only a model"))
 }
 
 /// Puts what `agent` comes to in its place ([`TaskBase::pick`]), and says so
@@ -2005,7 +2005,7 @@ fn agent_spec(text: &str) -> Result<AgentSpec> {
 }
 
 /// Accepts the old agent-in-assignee spelling as an agent working for the caller,
-/// and a model by itself, whose provider goes by its name.
+/// and a model by itself, which is one of Hub's.
 fn assignment(args: &Args<'_>) -> Result<(Option<Assignee>, AgentChange)> {
     let mut agent = match args.0.get("agent") {
         None => AgentChange::Keep,
@@ -2622,15 +2622,15 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<id> (a bot's name works too) or unassigned.";
     let agent = json!({
         "type": ["string", "null"],
-        "description": "Whose model does the work, when model isn't enough: claude (Sonnet for a ticket) or codex (ChatGPT's newest Sol). Omit it with model given. Omit both on create, or set it to null, to use the default model at start."
+        "description": "The agent that does the work: claude (Claude Code) or codex (Codex), as the user has it installed, on its own default model unless model names one of its own. One that isn't installed is Hub on that provider's usual model. Omit it to run a model on Hub, Agent Hub's own agent. Omit both on create, or set it to null, to use the default model at start."
     });
     let model = id(
-        "The model that does the work: a full id (claude-code/claude-opus-5-6) or a short name (opus, gpt-6.2-sol). A model that's gone becomes the newest of its family, and the answer says so. A ticket's plan is written by its planner, on Opus where Claude is connected, not by this model.",
+        "The model that does the work: a full id (claude-code/claude-opus-5-6) or a short name (opus, gpt-6.2-sol), on Hub unless agent says claude or codex. A model that's gone becomes the newest of its family, and the answer says so. A ticket's plan is written by its planner, on Opus where Claude is connected, not by this model.",
     );
     let effort = id(
         "Optional effort for the model: low, medium, high, xhigh or max, or the next lower one it has; its own default when left out.",
     );
-    let strongest = |what: &str| json!({ "type": "boolean", "description": format!("{what}: Claude's newest Fable with agent claude, ChatGPT's newest Astra with codex, else the default model's provider's, at its default effort. They cost much more: use it only for work that's genuinely hard or ambiguous. A model given wins.") });
+    let strongest = |what: &str| json!({ "type": "boolean", "description": format!("{what}: Fable with agent claude, Astra with codex, else the default model's provider's, at its default effort. They cost much more: use it only for work that's genuinely hard or ambiguous. A model given wins.") });
     let statuses = Status::ALL.map(status_name);
     let embeds = |text: &str| {
         format!(
@@ -2987,7 +2987,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     tools.extend(crate::processes::definitions());
     tools.push(json!({
         "name": "task_assign",
-        "description": "Use it to change the assignee or the model working for them. On a Linear ticket the assignee is who has it in Linear (a teammate, or the operator); a bot given there is stored as the ticket's delegate, kept here, while Linear shows the operator as the assignee. Omit a field to keep its current value. Name a model, or set agent to null to use the default model at start.",
+        "description": "Use it to change the assignee or the agent and model working for them. On a Linear ticket the assignee is who has it in Linear (a teammate, or the operator); a bot given there is stored as the ticket's delegate, kept here, while Linear shows the operator as the assignee. Omit a field to keep its current value. Name an agent, a model or both, or set agent to null to use the default model at start.",
         "inputSchema": {
             "type": "object",
             "properties": { "id": id("The task's id."), "assignee": id(assignee), "agent": agent, "model": model, "effort": effort },

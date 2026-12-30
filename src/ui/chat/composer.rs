@@ -221,8 +221,7 @@ impl ChatView {
                     .into_any_element(),
             );
         }
-        if !self.agent_enabled(cx) {
-            let off = if agent.is_missing() { "isn't installed" } else { "is off" };
+        if !self.agent_there(cx) {
             let theme = cx.theme();
             return Some(
                 h_flex()
@@ -234,7 +233,7 @@ impl ChatView {
                     .border_color(theme.warning)
                     .text(Text::Sm, cx)
                     .child(icon(IconName::TriangleAlert, IconSize::Md).text_color(theme.warning))
-                    .child(div().flex_1().child(SharedString::from(format!("{name} {off}."))))
+                    .child(div().flex_1().child(SharedString::from(format!("{name} isn't installed."))))
                     .child(
                         Button::new("enable-agent")
                             .label("Open Settings")

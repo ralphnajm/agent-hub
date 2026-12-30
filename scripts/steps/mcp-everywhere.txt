@@ -48,7 +48,7 @@ text Choose workspace: demo · main
 click Message Claude Code
 type whichservers
 key Return
-item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: docs. gateway: AGENT_HUB_GATEWAY_SECRET_0=s3cret-value.
+item Servers: agent-hub, gateway; connectors: on; own: none. Behind the gateway: docs. gateway: AGENT_HUB_GATEWAY_SECRET_0=s3cret-value.
 # A bot's own session, in its home, is started with it too.
 click Conversations
 click Add a bot
@@ -92,4 +92,4 @@ text Choose workspace: demo · main
 click Message Claude Code
 type whichservers again
 key Return
-item Servers: agent-hub; connectors: off; own: none.
+item Servers: agent-hub; connectors: on; own: none.

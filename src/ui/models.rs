@@ -1,7 +1,8 @@
-//! The models as every picker shows them: a tab for each provider, with its
-//! logo, and its Sign in where the provider isn't signed in. And the mark
-//! of a thread, ticket or bot: its model's provider and the model's name, or
-//! the agent it ran on for those from before Hub.
+//! The models as every picker shows them: a tab for each agent installed, with
+//! its logo and its own models, those of Agent Hub's own agent by their
+//! provider, and a Sign in where one is needed first. And the mark of a thread,
+//! ticket or bot: its model's provider and the model's name on Hub, or the agent
+//! it runs on.
 
 use std::rc::Rc;
 
@@ -19,78 +20,123 @@ use super::sizes::{IconSize, SizeExt as _, Text};
 use super::subscriptions::{self, Spot};
 use super::workspace::{Catalog, WorkspaceView};
 use crate::agents;
-use ar_agents::{AgentKind, ModelOption, Provider};
+use ar_agents::{AgentKind, ModelOption, Provider, Readiness};
 
 /// The most of a list of models that shows without scrolling, in pixels.
 const LIST_HEIGHT: f32 = 320.;
 
-/// What picking a model does with its id.
-pub type OnPick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+/// What picking a model does with its agent and its id.
+pub type OnPick = Rc<dyn Fn(AgentKind, &str, &mut Window, &mut App)>;
 
-/// A provider's models, behind its tab.
+/// What picking none does.
+pub type OnAutomatic = Rc<dyn Fn(&mut App)>;
+
+/// Whose models a picker offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    /// Every agent's that's installed.
+    Installed,
+    /// Agent Hub's own alone: what bots run on.
+    Hub,
+}
+
+/// An agent's models, behind its tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
+    pub agent: AgentKind,
+    /// One for each provider with something to show; empty before the first check.
+    pub sections: Vec<Section>,
+}
+
+/// The models of one provider of an agent's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
     /// None for models of neither provider.
     pub provider: Option<Provider>,
     pub models: Vec<ModelOption>,
-    /// It isn't signed in, so it has no models but a Sign in.
-    pub signed_out: bool,
+    /// What it takes to have models, when a sign-in is missing.
+    pub needs: Option<SignIn>,
 }
 
-impl Group {
+/// How to sign in to what a section's models run on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignIn {
+    /// With the buttons the app has for it.
+    Here(Provider),
+    /// With this command, in a terminal.
+    Command(String),
+}
+
+impl Section {
+    /// Its heading, where an agent has several.
     pub fn name(&self) -> &'static str {
-        group_name(self.provider)
+        self.provider.map_or("Other", Provider::name)
     }
 }
 
-/// The name of the group of `provider`'s models, by which its tab is kept too.
-fn group_name(provider: Option<Provider>) -> &'static str {
-    provider.map_or("Other", Provider::name)
-}
-
-/// `models` by provider, those of the `signed_out` ones left out. A provider
-/// with nothing to show, such as before the first check, isn't there.
-fn group(models: &[ModelOption], signed_out: impl Fn(Provider) -> bool) -> Vec<Group> {
+/// The models of Agent Hub's own agent by provider, those of the `signed_out` ones left out.
+/// A provider with nothing to show, such as before the first check, isn't there.
+fn by_provider(models: &[ModelOption], signed_out: impl Fn(Provider) -> bool) -> Vec<Section> {
     let providers = Provider::ALL.into_iter().map(Some).chain([None]);
-    let groups = providers.map(|provider| {
-        let signed_out = provider.is_some_and(&signed_out);
-        let own = models.iter().filter(|model| !signed_out && AgentKind::Hub.plan(Some(&model.id)) == provider);
-        Group { provider, models: own.cloned().collect(), signed_out }
+    let sections = providers.map(|provider| {
+        let needs = provider.filter(|provider| signed_out(*provider)).map(SignIn::Here);
+        let own = models.iter().filter(|model| AgentKind::Hub.plan(Some(&model.id)) == provider);
+        let models = if needs.is_some() { Vec::new() } else { own.cloned().collect() };
+        Section { provider, models, needs }
     });
-    groups.filter(|group| group.signed_out || !group.models.is_empty()).collect()
+    sections.filter(|section| section.needs.is_some() || !section.models.is_empty()).collect()
 }
 
-/// `models` by provider, as the sign-ins stand now.
-pub fn groups(models: &[ModelOption], cx: &App) -> Vec<Group> {
-    group(models, |provider| subscriptions::signed_out(provider, cx))
+/// The models of Claude Code or Codex, `agent`, as they list them.
+fn own(agent: AgentKind, models: &[ModelOption], readiness: Option<&Readiness>) -> Vec<Section> {
+    let provider = agent.plan(None);
+    let needs = match readiness {
+        // Claude Code's sign-in is the app's to start.
+        Some(Readiness::SignedOut { .. }) if agent == AgentKind::Claude => provider.map(SignIn::Here),
+        Some(Readiness::SignedOut { command }) => Some(SignIn::Command(command.clone())),
+        _ => None,
+    };
+    let models = if needs.is_some() { Vec::new() } else { models.to_vec() };
+    if needs.is_none() && models.is_empty() {
+        return Vec::new();
+    }
+    vec![Section { provider, models, needs }]
 }
 
-/// The group to show: the one named `tab`, else the first.
-pub fn shown<'a>(groups: &'a [Group], tab: Option<&str>) -> Option<&'a Group> {
-    groups.iter().find(|group| Some(group.name()) == tab).or_else(|| groups.first())
+/// The agents `from` offers with their models, as `catalog` and the sign-ins stand now.
+pub fn groups(catalog: &Catalog, from: From, cx: &App) -> Vec<Group> {
+    let agents = match from {
+        From::Installed => catalog.installed.clone(),
+        From::Hub => vec![AgentKind::Hub],
+    };
+    let sections = |agent| match agent {
+        AgentKind::Hub => by_provider(catalog.models_of(agent), |provider| subscriptions::signed_out(provider, cx)),
+        agent => own(agent, catalog.models_of(agent), catalog.readiness.get(&agent)),
+    };
+    agents.into_iter().map(|agent| Group { agent, sections: sections(agent) }).collect()
 }
 
-/// What picking a provider's tab does with its group's name.
-pub type OnTab = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
+/// The group to show: the one of `agent`, else the first.
+fn shown(groups: &[Group], agent: Option<AgentKind>) -> Option<&Group> {
+    groups.iter().find(|group| Some(group.agent) == agent).or_else(|| groups.first())
+}
 
-/// A tab for each of `groups`, `shown` selected; none when there's only one.
-pub fn tabs(groups: &[Group], shown: Option<&str>, on_tab: &OnTab) -> Option<impl IntoElement + use<>> {
+/// What picking an agent's tab does.
+type OnTab = Rc<dyn Fn(AgentKind, &mut Window, &mut App)>;
+
+/// A tab for each of `groups`, that of `shown` selected; none when there's only one.
+fn tabs(groups: &[Group], shown: Option<AgentKind>, on_tab: &OnTab) -> Option<impl IntoElement + use<>> {
     (groups.len() > 1).then(|| {
         h_flex().gap_1().children(groups.iter().map(|group| {
-            let (on_tab, name) = (on_tab.clone(), group.name());
-            Button::new((gpui::ElementId::from("provider-tab"), name))
-                .accessibility_label(SharedString::from(format!("{name} models")))
+            let (on_tab, agent) = (on_tab.clone(), group.agent);
+            Button::new((gpui::ElementId::from("agent-tab"), agent.id()))
+                .accessibility_label(SharedString::from(format!("{} models", agent.name())))
                 .ghost()
                 .small()
                 .rounded_full()
-                .selected(shown == Some(name))
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .children(group.provider.map(|provider| provider_icon(provider).size(IconSize::Sm.px())))
-                        .child(name),
-                )
-                .on_click(move |_, window, cx| on_tab(name, window, cx))
+                .selected(shown == Some(agent))
+                .child(h_flex().gap_1p5().child(agent_icon(agent).size(IconSize::Sm.px())).child(agent.name()))
+                .on_click(move |_, window, cx| on_tab(agent, window, cx))
         }))
     })
 }
@@ -98,20 +144,20 @@ pub fn tabs(groups: &[Group], shown: Option<&str>, on_tab: &OnTab) -> Option<imp
 /// The tabs and the models of the one shown: `current` is checked and in view, and picking one calls `on_pick`.
 #[derive(IntoElement)]
 pub struct ModelList {
-    models: Vec<ModelOption>,
-    current: Option<String>,
-    opens_on: Option<&'static str>,
+    groups: Vec<Group>,
+    current: Option<(AgentKind, String)>,
+    opens_on: Option<AgentKind>,
     on_pick: OnPick,
 }
 
-/// `opens_on` names the tab that shows until another is picked.
+/// `opens_on` is whose tab shows until another is picked.
 pub fn list(
-    models: &[ModelOption],
-    current: Option<&str>,
-    opens_on: Option<&'static str>,
+    groups: Vec<Group>,
+    current: Option<(AgentKind, String)>,
+    opens_on: Option<AgentKind>,
     on_pick: &OnPick,
 ) -> ModelList {
-    ModelList { models: models.to_vec(), current: current.map(str::to_owned), opens_on, on_pick: on_pick.clone() }
+    ModelList { groups, current, opens_on, on_pick: on_pick.clone() }
 }
 
 impl RenderOnce for ModelList {
@@ -119,50 +165,82 @@ impl RenderOnce for ModelList {
         let muted = cx.theme().muted_foreground;
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut chosen = None;
-        let tab = window.use_keyed_state("models-tab", cx, |_, _| None::<&'static str>);
-        let groups = groups(&self.models, cx);
-        let shown = shown(&groups, tab.read(cx).or(self.opens_on)).cloned();
-        let name = shown.as_ref().map(Group::name);
-        let on_tab: OnTab = Rc::new(move |name, _, cx| {
+        let tab = window.use_keyed_state("models-tab", cx, |_, _| None::<AgentKind>);
+        let group = shown(&self.groups, tab.read(cx).or(self.opens_on)).cloned();
+        let agent = group.as_ref().map(|group| group.agent);
+        let on_tab: OnTab = Rc::new(move |agent, _, cx| {
             tab.update(cx, |tab, cx| {
-                *tab = Some(name);
+                *tab = Some(agent);
                 cx.notify();
             });
         });
-        let tabs = tabs(&groups, name, &on_tab);
+        let tabs = tabs(&self.groups, agent, &on_tab);
         // As high as the longest list, so the tabs stay where they are.
+        let lines = |group: &Group| -> usize {
+            let headings = if group.sections.len() > 1 { group.sections.len() } else { 0 };
+            headings + group.sections.iter().map(|section| section.models.len().max(1)).sum::<usize>()
+        };
         #[allow(clippy::cast_precision_loss)]
-        let height = groups.iter().map(|group| group.models.len()).max().unwrap_or(0) as f32 * 2.125;
+        let height = self.groups.iter().map(lines).max().unwrap_or(0) as f32 * 2.125;
         let height = (window.rem_size() * height).min(px(LIST_HEIGHT));
-        if let Some(group) = shown {
-            if let Some(provider) = group.provider.filter(|_| group.signed_out) {
-                let place = Spot::Thread { id: "models", named: false };
-                let buttons = subscriptions::buttons(provider, place, cx);
-                rows.push(h_flex().px_2().py_1().gap_1().children(buttons).into_any_element());
-            }
-            for option in group.models {
-                let selected = self.current.as_deref() == Some(option.id.as_str());
-                if selected {
-                    chosen = Some(rows.len());
-                }
-                let (on_pick, id) = (self.on_pick.clone(), option.id);
-                let row = Button::new(("model-option", rows.len()))
-                    .accessibility_label(SharedString::from(option.name.clone()))
-                    .ghost()
-                    .w_full()
-                    .selected(selected)
-                    .child(
+        if let Some(Group { agent, sections }) = group {
+            let several = sections.len() > 1;
+            for section in sections {
+                if several {
+                    let name = section.name();
+                    rows.push(
                         h_flex()
-                            .w_full()
-                            .justify_between()
-                            .child(SharedString::from(option.name))
-                            .when(selected, |this| this.child(icon(IconName::Check, IconSize::Md))),
-                    )
-                    .on_click(move |_, window, cx| on_pick(&id, window, cx));
-                rows.push(row.into_any_element());
+                            .id(("models-heading", rows.len()))
+                            .role(gpui::Role::Label)
+                            .aria_value(name)
+                            .flex_none()
+                            .h_8()
+                            .px_2()
+                            .gap_1p5()
+                            .text(Text::Sm, cx)
+                            .text_color(muted)
+                            .children(section.provider.map(|of| provider_icon(of).size(IconSize::Sm.px())))
+                            .child(name)
+                            .into_any_element(),
+                    );
+                }
+                match section.needs {
+                    Some(SignIn::Here(provider)) => {
+                        let buttons =
+                            subscriptions::buttons(provider, Spot::Thread { id: "models", named: several }, cx);
+                        rows.push(h_flex().px_2().py_1().gap_1().children(buttons).into_any_element());
+                    }
+                    Some(SignIn::Command(command)) => {
+                        let line = SharedString::from(format!("Run `{command}` in a terminal to sign in"));
+                        let line = div().px_2().py_1().text(Text::Sm, cx).text_color(muted).child(line);
+                        rows.push(line.into_any_element());
+                    }
+                    None => {}
+                }
+                for option in section.models {
+                    let selected = self.current.as_ref().is_some_and(|(of, model)| *of == agent && *model == option.id);
+                    if selected {
+                        chosen = Some(rows.len());
+                    }
+                    let (on_pick, id) = (self.on_pick.clone(), option.id);
+                    let row = Button::new(("model-option", rows.len()))
+                        .accessibility_label(SharedString::from(option.name.clone()))
+                        .ghost()
+                        .w_full()
+                        .selected(selected)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .child(SharedString::from(option.name))
+                                .when(selected, |this| this.child(icon(IconName::Check, IconSize::Md))),
+                        )
+                        .on_click(move |_, window, cx| on_pick(agent, &id, window, cx));
+                    rows.push(row.into_any_element());
+                }
             }
         }
-        let key = SharedString::from(format!("models-scroll-{}", name.unwrap_or_default()));
+        let key = SharedString::from(format!("models-scroll-{}", agent.map_or_default(AgentKind::id)));
         let scroll = window.use_keyed_state(key, cx, |_, _| {
             let scroll = ScrollHandle::new();
             if let Some(chosen) = chosen {
@@ -193,15 +271,16 @@ pub struct ModelPicker {
     pub name: &'static str,
     pub face: (Icon, String),
     pub catalog: Entity<Catalog>,
-    pub current: Option<String>,
+    pub from: From,
+    pub current: Option<(AgentKind, String)>,
     pub on_pick: OnPick,
     /// What picking none does, where that's a choice.
-    pub automatic: Option<OnPick>,
+    pub automatic: Option<OnAutomatic>,
 }
 
 impl ModelPicker {
     pub fn popover(self, cx: &App) -> Popover {
-        let Self { id, name, face, catalog, current, on_pick, automatic } = self;
+        let Self { id, name, face, catalog, from, current, on_pick, automatic } = self;
         let (logo, label) = face;
         let trigger = Button::new(id).accessibility_label(name).small().outline().child(
             h_flex()
@@ -212,28 +291,28 @@ impl ModelPicker {
         );
         Popover::new(SharedString::from(format!("{id}-list"))).trigger(trigger).content(move |_, _, cx| {
             let popover = cx.entity();
-            let closing = |pick: OnPick| -> OnPick {
-                let popover = popover.clone();
-                Rc::new(move |id, window, cx| {
-                    pick(id, window, cx);
-                    popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                })
-            };
             let automatic = automatic.clone().map(|pick| {
-                let pick = closing(pick);
+                let popover = popover.clone();
                 Button::new("automatic-model")
                     .accessibility_label("Automatic")
                     .ghost()
                     .w_full()
                     .selected(current.is_none())
                     .child(div().w_full().child("Automatic"))
-                    .on_click(move |_, window, cx| pick("", window, cx))
+                    .on_click(move |_, window, cx| {
+                        pick(cx);
+                        popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                    })
             });
-            let catalog = catalog.read(cx);
-            let opens_on = catalog.tab_of(current.as_deref());
-            let models = catalog.models_of(AgentKind::Hub);
-            let models = list(models, current.as_deref(), opens_on, &closing(on_pick.clone()));
-            v_flex().w(px(280.)).gap_3().children(automatic).child(models)
+            let on_pick = on_pick.clone();
+            let closing: OnPick = Rc::new(move |agent, id, window, cx| {
+                on_pick(agent, id, window, cx);
+                popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+            });
+            let groups = groups(catalog.read(cx), from, cx);
+            let opens_on = current.as_ref().map_or(AgentKind::Hub, |(agent, _)| *agent);
+            let models = list(groups, current.clone(), Some(opens_on), &closing);
+            v_flex().w(px(300.)).gap_3().children(automatic).child(models)
         })
     }
 }
@@ -248,14 +327,9 @@ pub fn mark(kind: AgentKind, model: Option<&str>) -> Icon {
 }
 
 impl Catalog {
-    /// The model work without one starts on ([`agents::default_model`]).
+    /// The model that work on Hub without one starts on ([`agents::default_model`]).
     pub fn default_model(&self) -> Option<&ModelOption> {
         agents::default_model(self.models_of(AgentKind::Hub))
-    }
-
-    /// The tab with `model` of Hub, or with the default model without one.
-    pub fn tab_of(&self, model: Option<&str>) -> Option<&'static str> {
-        self.or_default(AgentKind::Hub, model).map(|model| group_name(AgentKind::Hub.plan(Some(model))))
     }
 
     /// `model` of `kind` by its name: as its agent lists it, by its id or the
@@ -279,7 +353,7 @@ impl Catalog {
 
     /// The logo and name of what works on `model` of `kind`, for a thread,
     /// ticket or bot: on Hub the model, the default one when it has none.
-    /// Those from before keep the agent they ran on, with its model.
+    /// Others say their agent, with its model.
     pub fn face(&self, kind: AgentKind, model: Option<&str>) -> (Icon, String) {
         if kind != AgentKind::Hub {
             let name = model.map(|model| format!("{} · {}", kind.name(), self.model_name(kind, model)));
@@ -331,30 +405,45 @@ mod tests {
     }
 
     #[test]
-    fn models_are_grouped_by_provider_and_a_signed_out_one_has_its_sign_in() {
-        let shape = |groups: Vec<Group>| -> Vec<(&str, usize, bool)> {
-            groups.iter().map(|group| (group.name(), group.models.len(), group.signed_out)).collect()
+    fn hubs_models_are_by_provider_and_a_signed_out_one_has_its_sign_in() {
+        let shape = |sections: Vec<Section>| -> Vec<(&str, usize, bool)> {
+            sections.iter().map(|section| (section.name(), section.models.len(), section.needs.is_some())).collect()
         };
-        assert_eq!(shape(group(&all(), |_| false)), [("Claude", 2, false), ("ChatGPT", 1, false)]);
+        assert_eq!(shape(by_provider(&all(), |_| false)), [("Claude", 2, false), ("ChatGPT", 1, false)]);
         let claude_out = |provider| provider == Provider::Claude;
-        assert_eq!(shape(group(&all(), claude_out)), [("Claude", 0, true), ("ChatGPT", 1, false)]);
+        assert_eq!(shape(by_provider(&all(), claude_out)), [("Claude", 0, true), ("ChatGPT", 1, false)]);
         // Not known yet, and models of neither.
-        assert_eq!(shape(group(&[], |_| false)), []);
-        assert_eq!(shape(group(&models(&[("fake/echo", "Echo")]), |_| false)), [("Other", 1, false)]);
+        assert_eq!(shape(by_provider(&[], |_| false)), []);
+        assert_eq!(shape(by_provider(&models(&[("fake/echo", "Echo")]), |_| false)), [("Other", 1, false)]);
+    }
+
+    #[test]
+    fn an_installed_agent_lists_its_own_models_or_how_to_sign_in() {
+        let opus = models(&[("opus", "Opus 5.6")]);
+        let listed = own(AgentKind::Claude, &opus, Some(&Readiness::Ready));
+        assert_eq!((listed.len(), &listed[0].models, &listed[0].needs), (1, &opus, &None));
+        assert_eq!(own(AgentKind::Claude, &[], None), []);
+        // What it listed before it was signed out can't be picked.
+        let out = |command: &str| Readiness::SignedOut { command: command.to_owned() };
+        let claude = own(AgentKind::Claude, &opus, Some(&out("claude auth login")));
+        assert_eq!((claude[0].models.len(), &claude[0].needs), (0, &Some(SignIn::Here(Provider::Claude))));
+        let codex = own(AgentKind::Codex, &[], Some(&out("codex login")));
+        assert_eq!(codex[0].needs, Some(SignIn::Command("codex login".into())));
     }
 
     #[test]
     fn the_picked_tab_shows_or_the_first() {
-        let groups = group(&all(), |_| false);
-        let name = |tab| shown(&groups, tab).map(Group::name);
-        assert_eq!(name(Some("ChatGPT")), Some("ChatGPT"));
-        assert_eq!(name(None), Some("Claude"));
-        assert_eq!(shown(&groups[..1], Some("ChatGPT")).map(Group::name), Some("Claude"));
-        assert_eq!(shown(&[], Some("Claude")), None);
+        let groups = AgentKind::ALL.map(|agent| Group { agent, sections: Vec::new() });
+        let name = |agent| shown(&groups, agent).map(|group| group.agent);
+        assert_eq!(name(Some(AgentKind::Hub)), Some(AgentKind::Hub));
+        assert_eq!(name(None), Some(AgentKind::Claude));
+        // One that isn't installed has no tab.
+        assert_eq!(shown(&groups[..1], Some(AgentKind::Codex)).map(|group| group.agent), Some(AgentKind::Claude));
+        assert_eq!(shown(&[], Some(AgentKind::Claude)), None);
     }
 
     #[test]
-    fn work_shows_its_model_and_old_work_the_agent_it_ran_on() {
+    fn work_on_hub_shows_its_model_and_other_work_its_agent_too() {
         let mut catalog = Catalog::default();
         catalog.models.insert(AgentKind::Hub, all());
         catalog.models.insert(AgentKind::Claude, models(&[("opus", "Opus 5.6")]));

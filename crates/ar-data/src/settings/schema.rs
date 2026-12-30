@@ -447,7 +447,7 @@ fn build() -> Vec<Def> {
             .describe("The Claude plan its models run on, as Claude Code is signed in")
             .group(claude),
         Def::new("agent_defaults.claude.path", Models, "Command", Kind::Path { placeholder: "Found on PATH" })
-            .hint("The Claude Code program that runs Claude's models")
+            .hint("The Claude Code program, which also runs Claude's models on Hub")
             .group(claude),
         Def::new("agents.claude.version", Models, "Version", Kind::Info)
             .describe("Of the Claude Code program")

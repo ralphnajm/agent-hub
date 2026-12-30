@@ -7,7 +7,7 @@ use ar_store::settings::Settings;
 
 mod nearest;
 
-pub use nearest::{Use, asked, by_age, moved, nearest};
+pub use nearest::{Use, asked, asked_itself, by_age, moved, nearest};
 
 static CLAUDE: ar_claude::ClaudeAdapter = ar_claude::ClaudeAdapter;
 static CODEX: ar_codex::CodexAdapter = ar_codex::CodexAdapter;
@@ -30,22 +30,31 @@ pub fn adapter(kind: AgentKind) -> Option<&'static dyn Adapter> {
     }
 }
 
-/// Whether the app runs `agent`: its program is there, threads run on it
-/// ([`Settings::agent_enabled`]) and the app can drive it.
+/// Whether the app runs `agent`: its program is there and the app can drive it.
 pub fn offered(agent: &DetectedAgent) -> bool {
-    !agent.is_missing()
-        && supported(agent.kind)
-        && crate::data::settings().read(|settings| settings.agent_enabled(agent.kind))
+    !agent.is_missing() && supported(agent.kind)
 }
 
-/// What new chats, bots and tickets without a model run on: Agent Hub's own agent.
-/// The checks of what threads from before still do have them start on one of the
-/// others (debug builds, `AR_TEST_AGENT=claude`), for as long as those can run.
-pub fn for_new_work() -> AgentKind {
+/// What chats and tickets that name no agent start on: Agent Hub's own, or the
+/// one of `agents` whose model the user made the default.
+pub fn for_new_work(agents: &[DetectedAgent]) -> AgentKind {
+    let own = || own_default().map(|(agent, _)| agent);
+    let there = |kind: &AgentKind| agents.iter().any(|agent| agent.kind == *kind && offered(agent));
+    old_agent_hook().or_else(|| own().filter(there)).unwrap_or(AgentKind::Hub)
+}
+
+/// What bots run on: Agent Hub's own agent, whatever the default is.
+pub fn for_bots() -> AgentKind {
     old_agent_hook().unwrap_or(AgentKind::Hub)
 }
 
-/// The agent the checks have new work start on instead of Agent Hub's own.
+/// The default model when it's Claude Code's or Codex's own, with its agent.
+fn own_default() -> Option<(AgentKind, String)> {
+    crate::data::settings().read(|settings| settings.own_default().map(|(agent, model)| (agent, model.to_owned())))
+}
+
+/// The agent the checks have new work start on instead of Agent Hub's own
+/// (debug builds, `AR_TEST_AGENT=claude`), bots included.
 pub fn old_agent_hook() -> Option<AgentKind> {
     let named = if cfg!(debug_assertions) { std::env::var("AR_TEST_AGENT").ok() } else { None };
     AgentKind::ALL.into_iter().find(|kind| Some(kind.id()) == named.as_deref())
@@ -56,6 +65,14 @@ pub fn old_agent_hook() -> Option<AgentKind> {
 pub fn successor(kind: AgentKind, agents: &[DetectedAgent]) -> Option<AgentKind> {
     let is_offered = |kind| agents.iter().any(|agent| agent.kind == kind && offered(agent));
     (!is_offered(kind) && is_offered(AgentKind::Hub)).then_some(AgentKind::Hub)
+}
+
+/// [`successor`] for a bot's own thread, which goes on on what bots run on
+/// ([`for_bots`]) also while `kind` is offered.
+pub fn bots_successor(kind: AgentKind, agents: &[DetectedAgent]) -> Option<AgentKind> {
+    let own = for_bots();
+    let there = kind != own && agents.iter().any(|agent| agent.kind == own && offered(agent));
+    if there { Some(own) } else { successor(kind, agents) }
 }
 
 /// The changes the call `name` makes to files, in whichever agent's format it
@@ -69,21 +86,6 @@ pub fn edits(name: &str, input: &str) -> Vec<FileEdit> {
 /// Claude Code for Claude's plan, else `kind` itself.
 pub fn runs_on(kind: AgentKind, plan: Option<Provider>) -> AgentKind {
     if plan == Some(Provider::Claude) { AgentKind::Claude } else { kind }
-}
-
-/// The agents the plans' usage is read through: the `enabled` ones, and Claude
-/// Code's while Agent Hub's own agent is on, which runs Claude on the same plan.
-pub fn for_usage(enabled: &[DetectedAgent], detected: &[DetectedAgent]) -> Vec<DetectedAgent> {
-    let mut agents = enabled.to_vec();
-    let has = |kind| agents.iter().any(|agent| agent.kind == kind);
-    if has(AgentKind::Hub)
-        && !has(AgentKind::Claude)
-        && let Some(claude) = detected.iter().find(|agent| agent.kind == AgentKind::Claude)
-    {
-        agents.push(claude.clone());
-        agents.sort_by_key(|agent| agent.kind);
-    }
-    agents
 }
 
 /// An agent with one of its models, in a few words: "Claude Opus", "Codex
@@ -120,8 +122,12 @@ pub fn default_model(models: &[ModelOption]) -> Option<&ModelOption> {
     set.or(models.first())
 }
 
-/// [`default_model`] by its id, only when the user set one.
+/// [`default_model`] by its id, only when the user set one. When that's a model
+/// of Claude Code's or Codex's own, it's the nearest there is to it here.
 pub fn set_default(models: &[ModelOption]) -> Option<String> {
+    if let Some((agent, model)) = own_default() {
+        return nearest(agent, Some(&model), None, models, Use::Chat)?.0.model;
+    }
     let set = crate::data::settings().read(|settings| settings.default_model.clone())?;
     if models.is_empty() {
         return Some(set);
@@ -129,11 +135,30 @@ pub fn set_default(models: &[ModelOption]) -> Option<String> {
     nearest(AgentKind::Hub, Some(&set), None, models, Use::Chat)?.0.model
 }
 
+/// The model that work on `kind` with none named starts on when the user set
+/// one: the default model where it's `kind`'s, as `models`, those `kind` lists,
+/// has it. None leaves the agent its own default.
+pub fn default_of(kind: AgentKind, models: &[ModelOption]) -> Option<String> {
+    if kind == AgentKind::Hub {
+        return set_default(models);
+    }
+    own_default().filter(|(agent, _)| *agent == kind).map(|(_, model)| model)
+}
+
+/// What a ticket that names no agent runs on, among `agents`; `models` are those
+/// Agent Hub's own agent lists. The `strongest` is left to its agent ([`ticket_model`]).
+pub fn default_ticket_spec(strongest: bool, agents: &[DetectedAgent], models: &[ModelOption]) -> ar_tasks::AgentSpec {
+    let kind = for_new_work(agents);
+    // The checks' agent runs as if it were named.
+    let model = if strongest || old_agent_hook().is_some() { None } else { default_of(kind, models) };
+    ar_tasks::AgentSpec { kind, model, effort: None }
+}
+
 /// The model a ticket's work starts on with `spec`: the one it names, as
 /// it is; else the strongest when the ticket asks for it (`strongest`), of the
-/// default model's provider on Agent Hub's own agent; else the default model,
-/// or an old agent's own setup for a ticket's work ([`Adapter::ticket_model`]).
-/// `models` are those its agent offers. None for the agent's own default.
+/// default model's provider on Agent Hub's own agent; else the default model on
+/// that one, and on the others ([`Adapter::ticket_model`]) their own default (none).
+/// `models` are those its agent offers.
 pub fn ticket_model(spec: &ar_tasks::AgentSpec, strongest: bool, models: &[ModelOption]) -> Option<String> {
     let own = || {
         if !strongest {
@@ -221,6 +246,24 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_agent_is_offered_and_bots_go_on_with_hub() {
+        let there = |kind| DetectedAgent { kind, path: std::path::PathBuf::from("agent"), version: None };
+        let (claude, codex, hub) = (AgentKind::Claude, AgentKind::Codex, AgentKind::Hub);
+        // Whatever the settings say was on.
+        assert!(offered(&there(claude)) && offered(&there(codex)) && offered(&there(hub)));
+        assert!(!offered(&DetectedAgent::missing(codex)));
+        let agents = [there(claude), DetectedAgent::missing(codex), there(hub)];
+        // Work goes on on its own agent while that's there.
+        assert_eq!(successor(claude, &agents), None);
+        assert_eq!(successor(codex, &agents), Some(hub));
+        // A bot's never does, unless Hub isn't there.
+        assert_eq!(bots_successor(claude, &agents), Some(hub));
+        assert_eq!(bots_successor(codex, &agents), Some(hub));
+        assert_eq!(bots_successor(hub, &agents), None);
+        assert_eq!(bots_successor(claude, &agents[..1]), None);
+    }
+
+    #[test]
     fn each_agents_edits_show_whoever_has_the_thread_now() {
         let claude = r#"{"file_path":"a.txt","old_string":"a","new_string":"b"}"#;
         let codex = r#"{"changes":[{"path":"a.txt","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-a\n+b\n"}]}"#;
@@ -235,11 +278,11 @@ mod tests {
     }
 
     #[test]
-    fn a_ticket_runs_each_agents_own_profile_unless_it_names_a_model_or_asks_for_the_strongest() {
+    fn a_ticket_runs_each_agents_own_default_unless_it_names_a_model_or_asks_for_the_strongest() {
         let spec =
             |kind, model: Option<&str>| ar_tasks::AgentSpec { kind, model: model.map(str::to_owned), effort: None };
-        // Claude Code works on Sonnet; Codex runs its recommended model.
-        assert_eq!(ticket_model(&spec(AgentKind::Claude, None), false, &[]).as_deref(), Some("sonnet"));
+        // Claude Code and Codex run what the user has them on.
+        assert_eq!(ticket_model(&spec(AgentKind::Claude, None), false, &[]), None);
         assert_eq!(ticket_model(&spec(AgentKind::Codex, None), false, &[]), None);
         // The strongest: Fable 5.2, Astra.
         assert_eq!(ticket_model(&spec(AgentKind::Claude, None), true, &[]).as_deref(), Some("fable"));

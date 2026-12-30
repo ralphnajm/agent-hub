@@ -1,7 +1,7 @@
 # Agent Hub architecture
 
 Agent Hub is a Cargo workspace with a native GPUI app and nine GPUI-free libraries.
-The app runs the user's installed agent CLIs: Claude Code and Codex.
+The app runs the user's installed agent CLIs, Claude Code and Codex, and [an agent of its own](#agent-hubs-own-agent).
 
 ## Local first
 
@@ -580,10 +580,17 @@ operator confirms `git init` and it succeeds. Older saved folders keep their pat
 settings and get the same offer when opened. Chats with **No repo** still use their own folder
 under the app's data directory.
 
-The thread runner passes one repo workflow section from `ar_tools::mcp::session_prompt` to both
-Claude Code and Codex through `system_prompt`. Task workers, chats and bot sessions in Git get it.
-Repo instructions come first. The section covers branches and worktrees, committed work,
-rebasing before review and merge, squash-merging after approval and pushing only when asked.
+The thread runner passes one repo workflow section from `ar_tools::mcp::session_prompt` to Hub through
+`system_prompt`, in chats, tickets and bot sessions in Git. Repo instructions come first. The section covers
+branches and worktrees, committed work, rebasing before review and merge, squash-merging after approval and
+pushing only when asked.
+
+**Claude Code and Codex run as the user has them.** A chat or ticket on one of them gets no `system_prompt`: its
+own prompt, instructions, skills, hooks and MCP servers are what they are in a terminal. What it's given is the
+app's tools and the [gateway](#the-gateway), its scratch pad as an extra folder and the permission mode. How to
+finish a ticket is at the end of the ticket's own message (`ar_tasks::sync::finishing`): commit on the worktree's
+branch, then `pull_request_open`, or `task_complete` when it works for a bot. So a chat on them doesn't know of
+[cards](message-cards.md) yet.
 
 ## Processes
 
@@ -1129,9 +1136,9 @@ through the app's own operations, are in [Cards in messages](message-cards.md).
 ### Agent Hub's own agent
 
 `AgentKind::Hub` (stored as `hub`; its shown name comes only from `AgentKind::name`) is an agent the app brings along,
-built on [pi](https://github.com/earendil-works/pi). It's always on, and all new work runs on it: what the user picks is a
-[model](#picking-a-model). Threads and bots from before stay on Claude Code or Codex while `Settings::agents` has those
-(there's no switch any more), and the [move to Hub](#the-move-to-hub) turns both off. It runs GPT on the user's
+built on [pi](https://github.com/earendil-works/pi). It's always there. Bots run on it, and so do chats and tickets that
+name nothing else ([picking a model](#picking-a-model)); Claude Code and Codex are the others to pick, where they're
+installed. It runs GPT on the user's
 [ChatGPT plan](#gpt-on-the-chatgpt-plan) once they sign in, and Claude on the plan Claude Code is signed in to
 ([through pi-claude-code](#claude-through-pi-claude-code)). The checks also give it a fake model.
 
@@ -1299,33 +1306,42 @@ is dropped, though a change already asked for is still made. Calls in one reply 
 - Plans are approved on the ticket, through `task_plan`, as for every agent; there's no plan mode in a chat.
 
 **Access.** It always has full access: no rules, no sandbox, no permission cards. The permission mode, which has no
-setting any more, is what threads still on Claude Code or Codex go by.
+setting any more, is what threads on Claude Code or Codex go by: Auto, unless Full access was chosen when it had one.
 
 #### Picking a model
 
-Every picker shows the models Hub offers (`AgentOffer`) the same way ([`src/ui/models.rs`](../src/ui/models.rs)): a tab
-each for Claude and ChatGPT with their logos, open on the current model's, and a Sign in in place of the models of a
-provider that isn't signed in. Typing in a ticket's picker finds the models of both. The chat's has the effort under it, a ticket's picker asks for it next. A thread from before Hub also has "Stay on Claude
-Code": a model picked in it carries it on in Hub with the next message
-(see [below](#continuing-a-thread-with-another-agent)).
+Every picker shows the agents' models (`AgentOffer`) the same way ([`src/ui/models.rs`](../src/ui/models.rs)): a tab for
+each agent installed (`Catalog::installed`), Claude Code, Codex and Hub, with its logo, open on the current one's. An agent
+that isn't installed has no tab. Hub's tab has its models under Claude and ChatGPT, with a Sign in in place of those of a
+provider that isn't signed in; Claude Code's has the same Sign in, and Codex's says the command. A pick carries the agent
+with the model (`OnPick`). A bot's picker has Hub's models alone (`From::Hub`), so no tabs. The chat's picker has the
+effort under it; a ticket's leads from the agent to its models to their efforts, and typing finds the models of all.
 
-- **The default model** (`Settings::default_model`, Settings › Models) starts new chats and bots, and tickets without a
-  model. `agents::default_model` is the nearest there is to it; unset, it's the first Hub lists: the newest Sol, or
-  Claude's own default with only Claude signed in. A thread, bot or ticket keeps the one it started on when it changes.
+A model of another agent picked in a started chat carries it on there with the next message
+(see [below](#continuing-a-thread-with-another-agent)); picking one of its own again before that takes it back.
+
+- **The default model** (Settings › Models) starts new chats, and tickets without a model. It's a model of
+  `Settings::default_agent`, kept in `default_model` (`Settings::own_default` when that's Claude Code's or Codex's own); a
+  model of Hub's is Hub's whatever stands beside it, as tools set it alone. `agents::default_model` is the nearest there is to it on
+  Hub, which is what bots start on, and everything else too while the default's agent isn't installed; unset, it's the
+  first Hub lists: the newest Sol, or Claude's own default with only Claude signed in. A thread, bot or ticket keeps the
+  one it started on when it changes.
+- **An installed agent is offered** (`agents::offered`), whatever `Settings::agents` holds, which is kept for earlier versions.
 - **`agents::nearest`** ([`src/agents/nearest.rs`](../src/agents/nearest.rs)) is the one place that turns an agent, model
-  and effort into a model there is: the same one, else the newest of its family (the words in the listed ids: `opus`,
+  and effort into a model there is on Hub: the same one, else the newest of its family (the words in the listed ids: `opus`,
   `sol`), else its provider's usual one for the work (`Use`): Sonnet for a ticket, Fable for the strongest, Opus to plan
   and Claude's default for a chat or bot; the newest Sol, or Astra for the strongest, on ChatGPT. An effort the model
   lacks becomes the next lower one.
-- **Tools** take `model` alone, as a full id or a short name. `agent` still says whose: `claude` and `codex` are their
-  provider's models on Hub, `hub` says neither. `agents::asked` answers with the model it took when that's another, and
-  refuses an unknown name with those there are. In `task_list`, `claude` and `codex` find tickets by provider, old ones
-  included (`AgentSpec::is_of`).
-- **What work runs on** shows as its provider's logo and the model's name (`Catalog::face`), before its first turn too.
-  Threads and tickets from before show the agent they ran on.
+- **Tools** take `model` alone, as a full id or a short name, for a model on Hub. `agent` is `claude` or `codex` for the
+  agent itself where it's installed, on its own default or a `model` of its own list (`agents::asked_itself`). Where it
+  isn't, and for bots, the name stands for its provider's models on Hub (`agents::asked`). Either answers with the model it
+  took when that's another, and refuses an unknown name with those there are. In `task_list`, `claude` and `codex` find
+  tickets by provider, on whichever agent (`AgentSpec::is_of`).
+- **What work runs on** shows as its provider's logo and the model's name on Hub, and as the agent with its model on the
+  others (`Catalog::face`), before its first turn too.
 
-For the checks of what old threads still do, `AR_TEST_AGENT=claude` (debug builds, `agents::old_agent_hook`) has new
-work start on one of the old agents.
+For checks about Claude Code or Codex themselves, `AR_TEST_AGENT=claude` (debug builds, `agents::old_agent_hook`) has all
+new work start on one of them, bots included.
 
 **The web tools** are the helper's own ([`web.ts`](../helper/src/web.ts)), the same names and schemas on every model,
 and shown as `WebFetch` (and `WebSearch`) as the other agents' are.
@@ -1484,14 +1500,13 @@ package of that name is someone else's) runs `claude -p` with the user's login b
 per model request. pi keeps the conversation and runs the tools, so a thread goes from GPT to Claude and back as it
 does between two models of one provider. [`claude.ts`](../helper/src/claude.ts) is what the helper adds around it.
 
-- **Which `claude`:** the settings' command for Claude Code, else the one found, whether or not that agent is on. Only
+- **Which `claude`:** the settings' command for Claude Code, else the one found. Only
   a sign-in to a Claude plan is run: with an API key's, no Claude model is listed.
 - **Models** are what Claude Code lists, which takes about a second, so only the app's probe asks. The catalog keeps
   the found list (`ModelOption::detail` holds each model's row) and gives it to every turn (`StartOptions::models`). A
   turn asks only when nothing is kept.
 - **Usage** is the Claude [plan's](#usage-limits), one record with Claude Code's threads. Each `rate_limit_event` updates
-  it, and it's read through Claude Code, also while Hub is on and that agent off (`agents::for_usage`). The status bar shows it then once it
-  has something to show. A plan limit pauses Claude threads and leaves GPT ones alone.
+  it, and it's read through Claude Code. A plan limit pauses Claude threads and leaves GPT ones alone.
 - **Usage credits.** The extension's guard fails a turn whose response was charged to usage credits, and no further
   request of that turn is made. It acts after the response, so **that one response can still be charged**; turning
   usage credits off at claude.ai/settings/usage is the only full protection. The app also pauses the thread and holds
@@ -1657,12 +1672,12 @@ compact a conversation in place, also in the middle of a turn. The handoff is wh
 ### Continuing a thread with another agent
 
 A thread can go on with another agent, or with another model of the same one, in place
-(`ThreadRunner::continue_with`): by picking a model in the message box of a thread from
-before Hub ([`src/ui/continue_with.rs`](../src/ui/continue_with.rs)) or with the
-`thread_continue_with` tool. It's refused during a
+(`ThreadRunner::continue_with`): by picking a model of another agent in the thread's message box
+([`src/ui/continue_with.rs`](../src/ui/continue_with.rs)) or in the Run menu of the ticket it works
+on, or with the `thread_continue_with` tool. A bot's own thread stays on Hub. It's refused during a
 turn, before the thread's first message, on a thread marked done, on a thread someone paused
 (`task_pause`: it waits to be resumed, and another agent doesn't go on in its place), and for
-an agent that isn't on or a model it doesn't have.
+an agent that isn't installed or a model it doesn't have.
 
 Agent Hub's own agent needs none of what follows to go on with another of its models: its
 conversation is stored here, so the next turn is given it as it is
@@ -1707,13 +1722,15 @@ the ticket doesn't follow; at a usage limit, a comment on the ticket says why it
 
 #### When a thread's agent is no longer offered
 
-An agent is offered when its program is there, it's on in Settings and the app can drive it
+An agent is offered when its program is there and the app can drive it
 (`agents::offered`). Agent Hub's own agent takes over from one that isn't, while it's offered
 itself (`agents::successor`); with nobody to take over, the thread stays readable and takes no
 messages. Reading such a thread needs nothing from its agent: the conversation is in `hub.db`,
 files and changes come from git, and every adapter's `edits` is tried on a call
 (`agents::edits`), so a thread's diffs show whoever has it now. A program that's missing is
 stood for by `DetectedAgent::missing`, which keeps the thread's agent its own.
+
+A bot's own thread passes to Hub also while its agent is offered (`agents::bots_successor`): bots run on Hub.
 
 For this to keep working once an agent is removed, its `AgentKind`, name, logo and `edits`
 parser must stay: without them its old threads don't load or show their diffs.
@@ -1744,24 +1761,24 @@ yet just starts on Hub.
 
 #### The move to Hub
 
-The data migration `2026_12_29_all_work_on_hub` turns Claude Code and Codex off, which makes all of
-the above happen to every thread, and gives what hasn't started its model on Hub:
+From Dec 29, 2026 all work ran on Hub for a day. The data migration `2026_12_29_all_work_on_hub` then moved open tickets,
+the default agent and the agents turned on, too. It now moves only what stays on Hub, and leaves tickets, settings and
+threads alone at every start, on data it already ran on as well:
 
 | What | Becomes |
 |---|---|
 | Bots, deleted ones too | Hub, on the nearest model and effort; without a model, Claude's default |
-| Open tickets with no thread working on them | The same; without a model, Claude's newest Sonnet, or the provider's strongest |
-| The default agent of earlier versions | That provider's default model, unless a default model is set |
 | Saved ticket views filtering by agent | `codex` is ChatGPT, `hub` both providers and the default model |
 
-Threads, transcripts, queues, automations, closed tickets and those with a thread aren't touched. It
-reads the models Hub listed last from the store, and leaves what it has none for to a later start.
-Someone in Auto mode hears once that Hub always has full access (`UiState::full_access_notice`), and
-what the update cut off waits for their Continue. The rows are in shapes the build before reads, so
-that build opens the data as it is; `scripts/back-from-hub.py` turns the old agents on for it and
-puts each bot back on the session it had. The backup made before it is removed like any other once the
-start went well. The checks that need the old agents (`AR_TEST_AGENT`) skip it. To try it on real
-data, run its ignored test on a copy (`all_work_of_a_real_database_moves`).
+What it moved then stays on Hub. A thread it didn't reach goes on in its own session while its agent is installed. The
+default agent of earlier versions, which had no model of its own, is no default: that's Hub until a model is picked.
+
+It reads the models Hub listed last from the store, and leaves what it has none for to a later start.
+Someone in Auto mode with a bot that moves hears once that Hub always has full access (`UiState::full_access_notice`), and
+what the update cut off in its chat waits for their Continue. The rows are in shapes the build before reads, so
+that build opens the data as it is; `scripts/back-from-hub.py` puts each bot back on the session it had. The backup made
+before it is removed like any other once the start went well. The checks that need bots on the other agents
+(`AR_TEST_AGENT`) skip it. To try it on real data, run its ignored test on a copy (`all_work_of_a_real_database_moves`).
 
 #### Folders
 
@@ -2344,7 +2361,7 @@ proposed, approved (by whom and when), sent back (with the note) or superseded.
   Hub on the newest Opus it lists, else on the [default model](#picking-a-model), at effort `high` (its own default is
   medium). With neither provider signed in, the move is refused.
 
-  A ticket keeps its planner thread, whatever its agent, while that agent is on; only when it's off does the
+  A ticket keeps its planner thread, whatever its agent, while that agent is installed; only when it isn't does the
   ticket get a new one, which is given the plan so far and the comments.
   The move lists the ticket in `Applied::plan`, which becomes `Effect::Plan`;
   `check_plan` (`src/ui/planner.rs`) checks a planner can start and the repo is open before the move changes anything. Planning needs a repo.
@@ -2386,11 +2403,11 @@ Existing tickets have no plan; nothing was converted.
 
 ### Routing
 
-- A ticket starts on the model picked in [Run's menu](#running-a-ticket), or set by
-  `task_create` or `task_assign`, on Hub. With none named, `Op::Start` records the [default model](#picking-a-model) as it is
-  then, unless the ticket asks for the strongest. With no default set either, the ticket
-  names Hub alone and its helper picks: the newest Sol, else Claude's default. A ticket
-  from before that names Claude Code or Codex
+- A ticket starts on the agent and model picked in [Run's menu](#running-a-ticket), or set by
+  `task_create` or `task_assign`. With none named (`agents::default_ticket_spec`) it's the
+  [default model](#picking-a-model) as it is then, which the ticket records, unless it asks for the strongest. With no
+  default set either, the ticket names Hub alone and its helper picks: the newest Sol, else Claude's default. A ticket
+  that names Claude Code or Codex where it isn't installed
   [passes to Hub](#when-a-threads-agent-is-no-longer-offered), on the same provider.
 - At a usage limit the thread pauses and goes on when the limit resets.
   [`routing::offer`](../crates/ar-tasks/src/routing.rs) looks for the other provider's
@@ -2404,17 +2421,10 @@ Existing tickets have no plan; nothing was converted.
   Git state. `Op::Continue` gives the ticket the new model. Paid extra usage stays off.
 - A model the ticket names is used as it is. Without one (`agents::ticket_model` in
   `src/agents.rs`), Hub runs the strongest of the default model's provider when the
-  ticket asks for it, else the default model; an old agent goes by its adapter's ticket
-  profile (`Adapter::ticket_model`). Effort is the ticket's when it names one, else the
-  agent's default.
-  - Claude Code: `--model sonnet`. Each session of a ticket's thread
-    (`StartOptions::ticket`, a thread executing a task) gets `--agents` with an `Explore`
-    subagent on Haiku with read-only tools, per session like its MCP servers: the user's
-    agent files are never written. It starts in the app's permission mode (with
-    `--allow-dangerously-skip-permissions` at launch when that's Full access); it never
-    plans, a ticket's [planner](#plans) does, on its own rule.
-  - Codex: no model and no effort, so Codex runs its recommended model at its default
-    effort.
+  ticket asks for it, else the default model; Claude Code and Codex get no model, so they run what the user has
+  them on (`Adapter::ticket_model` names only their strongest). Effort is the ticket's when it names one, else the
+  agent's default. A session on Claude Code or Codex starts in the app's permission mode; it never plans, a ticket's
+  [planner](#plans) does, on its own rule.
   - The strongest model (`strongest` on the task and in `task_create` and
     `task_update`; nothing in the ticket's UI sets it): Fable 5.2 (`fable`) on Claude Code, Astra (`gpt-6.2-astra`) on
     Codex, and on Hub the newest of either that it lists, of the provider it runs on by
@@ -2438,10 +2448,10 @@ agent is at work on it (`WorkState::at_work`), disabled with the reason when it 
 work, is a teammate's, or its host doesn't take the move. A ticket of a bot (its assignee or
 delegate) starts at once on what `ticket_runs_on` says: the ticket's own model, else the
 default. Another opens a menu (`Field::Run` in `src/ui/task_picker.rs`), whose first row names
-that model and whose others lead to a provider, its models (the newest of each family, then the
+that model and whose others lead to an agent, its models (the newest of each family, then the
 older ones: `agents::by_age`) and their efforts. A pick is stored on the ticket (`Op::Assign`)
 before it starts. The thread that already works on the ticket goes on, on that model
-(`ThreadRunner::run_on`).
+(`ThreadRunner::run_on`), or [with that agent](#continuing-a-thread-with-another-agent) when it's another.
 
 Each task start or handoff adds a pick to a `routing_work` entity in `hub.db`
 ([`ar_tasks::routing_history`](../crates/ar-tasks/src/routing_history.rs)): the
@@ -2535,7 +2545,7 @@ and so do the threads of [Agent Hub's own agent](#agent-hubs-own-agent), which g
 
 ### The gateway
 
-A thread's session isn't given those servers themselves. It gets two servers, whatever their
+A thread's session isn't given those servers themselves. The app gives it two servers, whatever their
 number: the app's own tools (`agent-hub`, see [App MCP tools and IPC](#app-mcp-tools-and-ipc)),
 which stay first-class, and the **gateway** (`gateway`), the app run again as
 `agent-hub --mcp-gateway <servers>` ([`ar_tools::gateway`](../crates/ar-tools/src/gateway/mod.rs)),
@@ -2636,9 +2646,13 @@ never go into an action, an effect, a log line or a configuration file: a sessio
 variable. A value may refer to the app's environment as `${NAME}` or `${NAME:-default}`, as
 `.mcp.json` does.
 
-| Agent | How a session gets the servers | The agent's own configuration |
+A chat or ticket on Claude Code or Codex has the servers the agent has itself beside the app's, and one of the app's list
+that it loads itself under the same name isn't behind the gateway a second time (`crate::mcp::own_names`). Only a
+session that must have the app's alone (`StartOptions::without_own_mcp`: a probe, a check's bot) leaves the agent's out:
+
+| Agent | How a session gets the servers | With `without_own_mcp`, the agent's own configuration |
 | --- | --- | --- |
-| Claude Code | `--mcp-config <file>`: a JSON file per session under the runtime folder (`$XDG_RUNTIME_DIR/agent-hub/mcp/`, mode 0600, removed with the session), with `"${AGENT_HUB_MCP_SECRET_n}"` for each value, which Claude Code expands | None of it: `--strict-mcp-config` loads only what's given, so the servers of Claude Code's own files (`~/.claude.json`, `.mcp.json`), its plugins' servers and the claude.ai account's connectors are all left out. Claude in Chrome is Claude Code's built-in integration, not a server, and `--strict-mcp-config` drops it too: when `claudeInChromeDefaultEnabled` is true in Claude Code's state file (`.claude.json` in `CLAUDE_CONFIG_DIR`, else the home folder; read only) the session also gets `--chrome`. It stays outside the app's MCP list and the gateway, and the short probe sessions don't get it. Connectors aren't imported (they aren't in the files, and sign in with the account); the settings and setup say to add an equivalent server instead |
+| Claude Code | `--mcp-config <file>`: a JSON file per session under the runtime folder (`$XDG_RUNTIME_DIR/agent-hub/mcp/`, mode 0600, removed with the session), with `"${AGENT_HUB_MCP_SECRET_n}"` for each value, which Claude Code expands | None of it: `--strict-mcp-config` loads only what's given, so the servers of Claude Code's own files (`~/.claude.json`, `.mcp.json`), its plugins' servers and the claude.ai account's connectors are all left out. Claude in Chrome is Claude Code's built-in integration, not a server, and `--strict-mcp-config` drops it too: when `claudeInChromeDefaultEnabled` is true in Claude Code's state file (`.claude.json` in `CLAUDE_CONFIG_DIR`, else the home folder; read only) the session also gets `--chrome`. It stays outside the app's MCP list and the gateway, and the short probe sessions don't get it. Connectors aren't imported (they aren't in the files, and sign in with the account); the settings and setup say to add an equivalent server for Hub instead |
 | Codex | `config.mcp_servers` of `thread/start` and `thread/resume`: headers as `env_http_headers` (the variable's name) | Every server named in the user's or the repo's `config.toml` and not given is sent with `enabled = false` for the thread |
 
 Where an agent's configuration can't say something, the server is started through the app's

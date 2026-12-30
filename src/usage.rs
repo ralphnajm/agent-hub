@@ -98,17 +98,12 @@ impl UsageBook {
     }
 
     /// The providers whose plans' usage shows, in order: `ChatGPT` with Codex
-    /// on, or Hub signed in to it; Claude with Claude Code on, or with only Hub
-    /// to run on it, once there's something of it.
+    /// there, or Hub signed in to it; Claude with Claude Code there.
     pub fn plans(&self) -> impl Iterator<Item = Provider> + '_ {
         let has = |kind| self.agents.iter().any(|agent| agent.kind == kind);
         let shown = move |provider: &Provider| match provider {
             Provider::ChatGpt => has(AgentKind::Codex) || (has(AgentKind::Hub) && crate::chatgpt::ACCOUNT.signed_in()),
-            Provider::Claude => {
-                has(AgentKind::Claude)
-                    && (data::settings().read(|settings| settings.agent_enabled(AgentKind::Claude))
-                        || self.status(Provider::Claude).is_some_and(|status| !status.windows.is_empty()))
-            }
+            Provider::Claude => has(AgentKind::Claude),
         };
         Provider::ALL.into_iter().filter(shown)
     }

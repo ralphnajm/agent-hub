@@ -468,9 +468,9 @@ pub fn default_views() -> Vec<QuickFilter> {
         filters.toggle(field, value);
         filters
     };
-    // The open tickets the operator is assigned or watching.
+    // The open tickets assigned to the operator. Watching one doesn't make it theirs: they watch
+    // each one they make, also after giving it to someone else.
     let mut mine = toggle("involves", "assignee");
-    mine.toggle("involves", "watching");
     mine.toggle("status", status_key(Status::Done));
     mine.negate("status");
     let mut backlog = toggle("status", status_key(Status::Backlog));
@@ -740,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn my_tickets_are_what_i_am_assigned_or_watching_and_still_open() {
+    fn my_tickets_are_those_assigned_to_me_and_still_open() {
         let mut tasks = tasks();
         let mut create = |title: &str, assignee: Assignee, status: Status, watchers: Vec<Party>| {
             let new = NewTask { title: title.into(), assignee, watchers, ready: true, ..NewTask::default() };
@@ -762,7 +762,7 @@ mod tests {
         }
         let facts = Facts::new(&tasks, HashSet::new(), HashMap::new());
         // Not done; cancelled ones the board leaves out unless asked for.
-        assert_eq!(found(&tasks, &facts, &view(KANBAN)), [1, 5, 6, 7]);
+        assert_eq!(found(&tasks, &facts, &view(KANBAN)), [1, 5, 6]);
         assert!(!shows_cancelled(&view(KANBAN)));
         assert_eq!(found(&tasks, &facts, &view("backlog")), [2, 3, 9]);
         assert_eq!(found(&tasks, &facts, &view("all")).len(), 9);

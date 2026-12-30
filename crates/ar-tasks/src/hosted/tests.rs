@@ -1015,6 +1015,7 @@ mod labels;
 mod milestones;
 mod private_comments;
 mod projects;
+mod publish;
 mod relations;
 mod triage;
 

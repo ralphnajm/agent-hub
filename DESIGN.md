@@ -158,7 +158,8 @@ icon stands only where no particular bot is meant.
   color when the brand is monochrome. The only colors outside the theme.
 - A hosted item shows its host's logo (`assets/icons/hosts/`, `ui::assets::host_icon`), monochrome in the muted
   text color at 14px (`ui::host_mark::host_mark`), before its key on rows. On the item's page it's a row of its
-  properties with the logo and the key (`host_row`), which opens it on the host, never in the title bar. A local item has none.
+  properties with the logo and the key (`host_row`), which opens it on the host, never in the title bar. A local item has none, but a local pull request that can be
+  published has **Publish to GitHub** in that row's place and height (`publish_row`), muted as an empty property is.
 - A private comment, one that stays in Agent Hub on an item of a host, has the lock and "Private" after its time, muted
   12px (`ui::privacy::private_mark`), whoever wrote it; where a narrow row quotes one, the lock alone. The box of a
   comment on such an item has a ghost button beside the + with where it goes, the host's logo and name or the lock and
@@ -352,7 +353,8 @@ icon stands only where no particular bot is meant.
   keeps its width as its label changes. **Link to ticket** is the value of an empty Ticket property, and in the menu while the
   properties are hidden. A comment's writer, time and text share one surface. Side by side, a file that's only added or
   only removed is one column over the whole width. Merge asks first ("Merge PR-12 into main?"), with the keyboard on
-  Cancel. A reviewer is a name, with their answer once they gave one.
+  Cancel, and so does **Publish to GitHub**, which is in the menu while the properties are hidden. Its row says
+  "Publishing…" and then the key on GitHub, and nothing under it moves. A reviewer is a name, with their answer once they gave one.
 - **Pull request rows**: the title, then its key, time, repo and ticket. The state shows only where the list's heading
   doesn't say it.
 - **Commit graph** (Repos, a repo's History tab): rows of 28px with the lanes (14px each, at most 10, or 5

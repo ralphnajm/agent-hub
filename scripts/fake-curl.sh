@@ -163,7 +163,7 @@ linear() {
     esac
 }
 
-# What is sent to pull request 17 (queries and mutations by name): scripts/fake-github-push.py keeps
+# What is sent to pull request 17, or the one made here (queries and mutations by name): scripts/fake-github-push.py keeps
 # what was sent, so that a later read of the pull request shows it.
 github_push() {
     local state="${XDG_STATE_HOME:-}"
@@ -208,7 +208,7 @@ github_pull() {
     [ -z "$state" ] || stage=$(cat "$state/github-stage" 2>/dev/null || true)
     local fixture="pulls" etag=initial
     case "$stage" in
-        "") fixture=""; etag=empty ;;
+        "") fixture=""; etag=empty; if grep -qs '"made"' "$state/github-push.json"; then etag=made; fi ;;
         updated) fixture=pulls_updated; etag=updated ;;
         # Pull request 19 alone: the viewer asked to review it, after they requested changes, and
         # asked again.
@@ -256,11 +256,20 @@ github_pull() {
                 reviewed) fixture=pull_19_reviewed ;;
                 *) fixture=pull_19 ;;
             esac ;;
+            # One made here (scripts/fake-github-push.py), whose commits are real ones.
+            21)
+                printf '21\n' >> "$state/fake-github.ops"
+                python3 "$root/scripts/fake-github-push.py" "$state" "$root" made
+                printf '\n200'
+                return
+                ;;
             *) echo "fake-curl: unexpected pull request" >&2; exit 2 ;;
         esac
         [ -z "$state" ] || printf '%s\n' "$number" >> "$state/fake-github.ops"
     fi
-    if [ -z "$fixture" ]; then
+    if [ -z "$fixture" ] && [ "$etag" = made ]; then
+        python3 "$root/scripts/fake-github-push.py" "$state" "$root" list
+    elif [ -z "$fixture" ]; then
         printf '[]'
     elif [ "$stage" = parity ] && [[ "$url" == */pulls\?* ]]; then
         python3 -c 'import json, sys; print(json.dumps([row for row in json.load(open(sys.argv[1])) if row["number"] == 17]))' "$root/crates/ar-github/tests/fixtures/$fixture.json"

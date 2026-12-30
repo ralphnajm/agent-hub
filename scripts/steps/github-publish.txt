@@ -1,0 +1,82 @@
+# A local pull request is published to GitHub: its branch is pushed, alone, the pull request is made, and the
+# operator's open comments on code go with it. The rest stays here, and PR-1 still finds it. The remote is a bare
+# repository of the fixture's, and GitHub is scripts/fake-github-push.py.
+# setup: git clone -q --bare "$REPO" "$XDG/../origin.git" && mkdir -p "$XDG/state" && printf '%s\n' "$XDG/../origin.git" > "$XDG/state/github-remote"
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../origin.git.insteadOf" https://github.com/fixture/demo.git
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# setup: git -C "$REPO" branch mine-alone && git -C "$REPO" tag mine-too && git -C "$REPO" config push.followTags true
+click 835 444
+type publish the demo
+key Return
+item OK: publish the demo
+within 30 entity connection id=github repos.0.reachable=true
+sh python3 scripts/mcp-call.py "publish the demo" pull_request_open '{"target":"main","title":"Tell more of the demo","summary":"Two lines more."}' "Pull request PR-1 is open for the operator"
+sh python3 scripts/mcp-call.py "publish the demo" pull_request_comment '{"pull_request":"PR-1","path":"src/main.rs","text":"Plumage, says the agent."}'
+click Pull requests
+click PR-1 Tell more of the demo
+text PR-1, current page
+text Publish to GitHub
+settled
+shot before
+click Files
+text 0 / 2 viewed
+text More about the demo.
+settled
+click 1006 221
+text Comment
+type Say what the demo is for.
+key ctrl+Return
+click Request changes · 1
+text Approve
+click Overview
+click Leave a comment…
+type Plumage on the whole.
+click Comment
+text You commented: Plumage on the whole.
+# It asks first, with the keyboard on Cancel.
+click Publish to GitHub
+text Publish PR-1 to GitHub?
+settled
+shot asked
+key Return
+notext Publish PR-1 to GitHub?
+sql SELECT count(*) FROM outbox WHERE connector IN ('git_push', 'github') => 0
+click Publish to GitHub
+click last Publish
+within 30 text Published PR-1 as demo#21
+within 30 entity review id=r1 remote.key=demo#21 remote.id=PR_demo_21 status=open
+text demo#21, current page
+text Open demo#21 in GitHub
+notext Publish to GitHub
+settled
+shot after
+# Only that branch went, as the commit that was shown.
+sh test "$(git -C "$XDG/../origin.git" for-each-ref --format='%(refname)' | tr '\n' ' ')" = "refs/heads/main refs/heads/work "
+sh test "$(git -C "$XDG/../origin.git" rev-parse work)" = "$(git -C "$REPO" rev-parse work)"
+# The comment on code went as a review, once, and what stayed says so.
+within 30 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.review' AND state = 'done' => 1
+sh grep -q 'Say what the demo is for' "$XDG/state/github-mutations.jsonl"
+sh ! grep -qi plumage "$XDG/state/github-mutations.jsonl"
+sql SELECT count(*) FROM outbox WHERE lower(payload) LIKE '%plumage%' AND connector IN ('git_push', 'github') => 0
+text Private: only in Agent Hub
+# The pull that follows shows each thing once, without the marker.
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'host_review_refresh' => 0
+sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
+sql SELECT count(*) FROM entities, json_each(body, '$.request.threads') WHERE kind = 'review' AND value LIKE '%Say what the demo is for.%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%agent-hub:%' => 0
+settled
+shot pulled
+# The key it had still finds it.
+key ctrl+p
+type PR-1
+click Search Pull requests
+text demo#21 Tell more of the demo · demo
+settled
+shot found
+key Return
+text demo#21, current page

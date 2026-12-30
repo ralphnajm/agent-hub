@@ -91,7 +91,7 @@ fn quiet_ssh(ssh: &str, variant: &str) -> String {
     }
 }
 
-fn ssh_command(repo: &Repo) -> String {
+pub(crate) fn ssh_command(repo: &Repo) -> String {
     let set = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
     let config = |key: &str| {
         let output = repo.command().args(["config", "--get", key]).output().ok()?;
@@ -106,7 +106,7 @@ fn ssh_command(repo: &Repo) -> String {
 
 /// A git command that reaches a remote: with the user's own configuration, so their credentials,
 /// but nothing that asks for any, and no hook.
-fn online(repo: &Repo, ssh: &str) -> Command {
+pub(crate) fn online(repo: &Repo, ssh: &str) -> Command {
     let mut command = repo.command();
     command
         .args(["-c", "core.hooksPath=/dev/null"])
@@ -145,7 +145,7 @@ pub fn fetch(repo: &Repo, remote: &str, run: &Run<'_>) -> Result<Option<BTreeMap
         .args(specs);
     let output = run(&mut command).map_err(|_| format!("Fetching {remote} took too long"))?;
     if !output.status.success() {
-        return Err(reason(remote, &String::from_utf8_lossy(&output.stderr)));
+        return Err(reason(remote, "fetch", &String::from_utf8_lossy(&output.stderr)).text);
     }
     Ok(gone(repo, remote, &ssh, run))
 }
@@ -171,16 +171,25 @@ fn gone(repo: &Repo, remote: &str, ssh: &str, run: &Run<'_>) -> Option<BTreeMap<
     Some(gone.collect())
 }
 
-/// Why git couldn't fetch `remote`, from what it wrote: the usual reasons in our words, or its
-/// own last line where that can't hold an address.
-fn reason(remote: &str, stderr: &str) -> String {
+/// Why git couldn't do something with a remote, in words to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reason {
+    pub(crate) text: String,
+    /// It may work later as it is: the remote couldn't be reached.
+    pub(crate) unreachable: bool,
+}
+
+/// Why git couldn't `verb` (`fetch`, say) `remote`, from what it wrote: the usual reasons in our
+/// words, or its own last line where that can't hold an address.
+pub(crate) fn reason(remote: &str, verb: &str, stderr: &str) -> Reason {
     let said = stderr.to_lowercase();
     let any = |words: &[&str]| words.iter().any(|word| said.contains(word));
+    let because = |text: String| Reason { text, unreachable: false };
     if any(&["git remote prune"]) {
-        return format!("Branches no longer on {remote} are in the way: run git remote prune {remote}");
+        return because(format!("Branches no longer on {remote} are in the way: run git remote prune {remote}"));
     }
     if any(&["host key verification failed"]) {
-        return format!("SSH doesn't trust the host key of {remote}");
+        return because(format!("SSH doesn't trust the host key of {remote}"));
     }
     if any(&[
         "authentication failed",
@@ -190,10 +199,10 @@ fn reason(remote: &str, stderr: &str) -> String {
         "returned error: 401",
         "returned error: 403",
     ]) {
-        return format!("Not signed in to {remote}");
+        return because(format!("Not signed in to {remote}"));
     }
     if any(&["repository not found", "' not found"]) {
-        return format!("{remote} wasn't found, or you have no access to it");
+        return because(format!("{remote} wasn't found, or you have no access to it"));
     }
     if any(&[
         "could not read from remote repository",
@@ -204,13 +213,19 @@ fn reason(remote: &str, stderr: &str) -> String {
         "unexpected disconnect",
         "the remote end hung up",
     ]) {
-        return format!("Couldn't reach {remote}");
+        return Reason { text: format!("Couldn't reach {remote}"), unreachable: true };
     }
     let last = stderr.lines().rev().find_map(|line| line.strip_prefix("fatal: ").or(line.strip_prefix("error: ")));
-    match last.map(str::trim).filter(|line| !line.is_empty() && !line.contains("://") && !line.contains('@')) {
-        Some(line) => format!("Couldn't fetch {remote}: {}", line.chars().take(200).collect::<String>()),
-        None => format!("Couldn't fetch {remote}"),
-    }
+    because(match last.and_then(showable) {
+        Some(line) => format!("Couldn't {verb} {remote}: {line}"),
+        None => format!("Couldn't {verb} {remote}"),
+    })
+}
+
+/// `line` of git's, cut to a length to show; none when it could hold an address.
+pub(crate) fn showable(line: &str) -> Option<String> {
+    let line = line.trim();
+    (!line.is_empty() && !line.contains("://") && !line.contains('@')).then(|| line.chars().take(200).collect())
 }
 
 #[cfg(test)]
@@ -374,7 +389,7 @@ mod tests {
                 "Branches no longer on origin are in the way: run git remote prune origin",
             ),
         ] {
-            assert_eq!(reason("origin", said), shown);
+            assert_eq!(reason("origin", "fetch", said).text, shown);
         }
     }
 

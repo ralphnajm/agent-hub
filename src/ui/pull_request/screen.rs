@@ -16,6 +16,7 @@
 mod checks;
 mod find;
 mod one_column;
+mod publish;
 mod toolbar;
 
 use ar_tasks::PullRequestHost;
@@ -1804,7 +1805,7 @@ impl PullRequestScreen {
     fn answer(&self, verdict: Verdict, cx: &mut Context<Self>) {
         if !self.open(cx)
             || (verdict == Verdict::Merge && self.conflicts().is_some())
-            || (verdict.merges() && self.pinning(cx).is_some())
+            || (verdict.merges() && self.held(cx).is_some())
         {
             return;
         }
@@ -1814,7 +1815,7 @@ impl PullRequestScreen {
 
     /// Merges though the merge gate stops it: the operator's call, recorded on the timeline.
     fn answer_anyway(&self, cx: &mut Context<Self>) {
-        if !self.open(cx) || self.conflicts().is_some() {
+        if !self.open(cx) || self.conflicts().is_some() || self.is_publishing(cx) {
             return;
         }
         let id = self.id;
@@ -1830,37 +1831,20 @@ impl PullRequestScreen {
             .map(|lands| lands.base.clone())
             .or_else(|| review.request.merges().map(|(_, base)| base.to_owned()));
         let anyway = by == MergeBy::Anyway;
-        let question = SharedString::from(merge_question(&review.key(), into.as_deref(), anyway));
-        let title = SharedString::from(review.title.clone());
+        let question = Question {
+            id: "merge",
+            glyph: IconName::GitMerge,
+            title: merge_question(&review.key(), into.as_deref(), anyway).into(),
+            text: review.title.clone().into(),
+            yes: if anyway { "Merge anyway" } else { "Merge" },
+        };
         let id = self.id;
         let view = cx.weak_entity();
-        let merge = Rc::new(move |cx: &mut App| match &by {
+        question.ask(window, cx, move |cx| match &by {
             MergeBy::Agent => drop(view.update(cx, |this, cx| this.answer(Verdict::Merge, cx))),
             MergeBy::Anyway => drop(view.update(cx, |this, cx| this.answer_anyway(cx))),
             MergeBy::Host => crate::ui::github_sync::land(id, true, cx),
             MergeBy::HostAgain(effect) => crate::ui::github_sync::retry(effect.clone(), cx),
-        });
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (by_click, by_key) = (merge.clone(), merge.clone());
-            // Enter is the dialog's OK wherever the keyboard is in it. It starts on Cancel, where it
-            // has to cancel: a second Enter on Merge would merge otherwise.
-            let cancel = div()
-                .on_action(|_: &Confirm, window, cx| window.close_dialog(cx))
-                .child(Button::new("cancel-merge").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)));
-            let label = if anyway { "Merge anyway" } else { "Merge" };
-            let ok = Button::new("confirm-merge").label(label).primary().on_click(move |_, window, cx| {
-                window.close_dialog(cx);
-                by_click(cx);
-            });
-            dialog
-                .title(question.clone())
-                .icon(icon(IconName::GitMerge, IconSize::Md))
-                .description(title.clone())
-                .footer(DialogFooter::new().child(cancel).child(ok))
-                .on_ok(move |_, _, cx| {
-                    by_key(cx);
-                    true
-                })
         });
     }
 
@@ -2979,7 +2963,10 @@ impl PullRequestScreen {
                 move |window, cx| Tooltip::new(state.clone()).build(window, cx)
             })
             .child(div().min_w_0().truncate().child(state));
-        let host = review.remote.as_ref().map(|remote| host_row("review-host", remote, Some(&review.key()), cx));
+        let host = match &review.remote {
+            Some(remote) => Some(host_row("review-host", remote, Some(&review.key()), cx).into_any_element()),
+            None => self.render_publish(cx),
+        };
         facts(cx)
             .child(
                 property_section("Properties", cx)
@@ -3595,6 +3582,46 @@ enum MergeBy {
     Host,
     /// GitHub, which refused it before: the unsent change to send again.
     HostAgain(String),
+}
+
+/// What's asked before something that can't be taken back.
+struct Question {
+    /// Tells its buttons from another's.
+    id: &'static str,
+    glyph: IconName,
+    title: SharedString,
+    text: SharedString,
+    /// What the button that does it says.
+    yes: &'static str,
+}
+
+impl Question {
+    fn ask(self, window: &mut Window, cx: &mut App, run: impl Fn(&mut App) + 'static) {
+        let run = Rc::new(run);
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (by_click, by_key) = (run.clone(), run.clone());
+            // Enter is the dialog's OK wherever the keyboard is in it. It starts on Cancel, where it
+            // has to cancel: a second Enter on Merge would merge otherwise.
+            let cancel = Button::new(SharedString::from(format!("cancel-{}", self.id))).label("Cancel");
+            let cancel = div()
+                .on_action(|_: &Confirm, window, cx| window.close_dialog(cx))
+                .child(cancel.on_click(|_, window, cx| window.close_dialog(cx)));
+            let ok = Button::new(SharedString::from(format!("confirm-{}", self.id))).label(self.yes).primary();
+            let ok = ok.on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                by_click(cx);
+            });
+            dialog
+                .title(self.title.clone())
+                .icon(icon(self.glyph, IconSize::Md))
+                .description(self.text.clone())
+                .footer(DialogFooter::new().child(cancel).child(ok))
+                .on_ok(move |_, _, cx| {
+                    by_key(cx);
+                    true
+                })
+        });
+    }
 }
 
 /// What's asked before pull request `key` is merged into branch `into`.

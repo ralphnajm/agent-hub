@@ -1,0 +1,14 @@
+{
+  "data": {
+    "createPullRequest": null
+  },
+  "errors": [
+    {
+      "type": "UNPROCESSABLE",
+      "path": [
+        "createPullRequest"
+      ],
+      "message": "No commits between main and work"
+    }
+  ]
+}

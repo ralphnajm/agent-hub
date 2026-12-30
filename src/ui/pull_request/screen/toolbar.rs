@@ -227,7 +227,7 @@ impl PullRequestScreen {
         if agent_merging.is_none() && (pending > 0 || !merges) {
             return None;
         }
-        let stopped = self.pinning(cx).or_else(|| self.conflicts().map(|(reason, _)| reason)).map(SharedString::from);
+        let stopped = self.held(cx).or_else(|| self.conflicts().map(|(reason, _)| reason)).map(SharedString::from);
         // What the repo's checks, the fetch and the rebase still ask for before it merges: the
         // operator can merge anyway, which the timeline records. It keeps that name while the agent
         // merges, so that nothing shifts.
@@ -265,7 +265,7 @@ impl PullRequestScreen {
         // Approving leaves the base's freshness to the merge; with comments pending, nothing is approved.
         let refused = (pending == 0)
             .then(|| {
-                self.pinning(cx)
+                self.held(cx)
                     .map(SharedString::from)
                     .or_else(|| {
                         let reasons = self.gate_reasons(Gate::Approve, cx);
@@ -331,6 +331,16 @@ impl PullRequestScreen {
         if !properties && review.is_some_and(|review| review.ticket().is_none()) {
             let link = plain("Link to ticket", IconName::Link);
             menu.push((link, Rc::new(|this, window, cx| this.link_ticket(window, cx))));
+        }
+        // The same of the row that publishes it, in the place of its host's.
+        if let Some(publish) = self.publish(cx).filter(|_| !properties) {
+            let act = Act {
+                label: publish.label().into(),
+                glyph: IconName::GitPullRequest,
+                tip: "".into(),
+                disabled: publish.offer().is_none(),
+            };
+            menu.push((act, Rc::new(|this, window, cx| this.confirm_publish(window, cx))));
         }
         // How it ended, where the properties don't say it.
         let ended = review

@@ -22,6 +22,11 @@ pub fn head_ref(id: &str) -> String {
     format!("refs/agent-hub/reviews/{id}/head")
 }
 
+/// The ref that keeps the tip of the branch hosted review `id` merges into.
+pub fn base_ref(id: &str) -> String {
+    format!("refs/agent-hub/reviews/{id}/base")
+}
+
 /// Keep the two exact objects of a hosted review under our refs. Explicit
 /// destinations and an empty refmap ignore origin's configured tracking refs.
 pub fn fetch_review(repo: &Repo, id: &str, head: &str, base: &str) -> Result<()> {
@@ -33,7 +38,7 @@ pub fn fetch_review(repo: &Repo, id: &str, head: &str, base: &str) -> Result<()>
         bail!("Invalid pull request comparison");
     }
     let head_ref = head_ref(id);
-    let base_ref = format!("refs/agent-hub/reviews/{id}/base");
+    let base_ref = base_ref(id);
     let ready = |reference: &str, oid: &str| repo.resolve(reference).is_ok_and(|there| there == oid);
     if ready(&head_ref, head) && ready(&base_ref, base) {
         return Ok(());

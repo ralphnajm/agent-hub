@@ -1,5 +1,6 @@
 //! Translate a host's pull request to a review and its local relationships in one write.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -7,6 +8,7 @@ use ar_data::{Action, Actor as DataActor, Entity, Error, Reader, Refused, Tx};
 use ar_store::thread_data::{StoredThread, repo_key};
 use serde::{Deserialize, Serialize};
 
+use super::publish::{self, Made};
 use super::{People, PulledPerson, github_edits, person_actor, store_people};
 use crate::PullRequestHost;
 use crate::connection::{Connection, PullRequests, connection, repo_sync_off};
@@ -61,6 +63,22 @@ pub struct PulledPullRequest {
     pub rounds: Vec<PulledRound>,
     pub threads: Vec<PulledThread>,
     pub comments: Vec<PulledPullRequestComment>,
+}
+
+impl Made {
+    fn of(fresh: &PulledPullRequest, body: String) -> Self {
+        Self {
+            id: fresh.id.clone(),
+            number: fresh.number,
+            url: fresh.url.clone(),
+            title: fresh.title.clone(),
+            body,
+            head: fresh.head.clone(),
+            base: fresh.base.clone(),
+            created: fresh.created,
+            updated: fresh.updated,
+        }
+    }
 }
 
 /// One of a pull request's status checks.
@@ -221,6 +239,22 @@ fn store_review(
     if found.is_none() && !(fresh.open && admitted) {
         return Ok(());
     }
+    let (body, nonce) = github_edits::split_marker(&fresh.body);
+    // One made from here, whose answer was lost: it becomes that one as if it had come, and is read again.
+    if found.is_none()
+        && let Some(nonce) = &nonce
+        && let Some((waiting, push)) = publish::being_made(&tx.read(), nonce).map_err(invalid)?
+        && review(&tx.read(), push.target.review).map_err(invalid)?.is_some_and(|r| r.host() == PullRequestHost::Local)
+    {
+        if waiting.failed {
+            tx.cancel_unsent(&waiting.effect.connector, &waiting.effect.id);
+        }
+        return publish::become_hosted(tx, &push, &Made::of(fresh, body));
+    }
+    let fresh = &*match nonce {
+        Some(_) => Cow::Owned(PulledPullRequest { body, ..fresh.clone() }),
+        None => Cow::Borrowed(fresh),
+    };
     if found.as_ref().and_then(|r| r.remote.as_ref()?.remote_updated).is_some_and(|at| at > fresh.updated) {
         return Ok(());
     }
@@ -314,7 +348,7 @@ fn store_review(
 }
 
 /// Marks what was said on a local pull request, which GitHub never had, as it becomes one there.
-fn keep_private(request: &mut ReviewRequest) {
+pub(super) fn keep_private(request: &mut ReviewRequest) {
     for comment in request.threads.iter_mut().flat_map(|thread| &mut thread.comments) {
         comment.private |= comment.remote.is_none();
     }
@@ -885,7 +919,7 @@ fn conversation(
     request.timeline = timeline;
 }
 
-fn move_ticket(tx: &mut Tx<'_>, review: &PullRequest, by: Actor) -> Result<(), Refused> {
+pub(super) fn move_ticket(tx: &mut Tx<'_>, review: &PullRequest, by: Actor) -> Result<(), Refused> {
     let Some(id) = review.ticket() else { return Ok(()) };
     let Some(mut task) = tx.read().get::<crate::Task>(&id.key()).map_err(invalid)?.filter(crate::Task::is_open) else {
         return Ok(());

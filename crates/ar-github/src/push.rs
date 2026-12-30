@@ -13,6 +13,7 @@ use ar_tasks::hosted::github_edits::{
     CommentEditPush, CommentKind, CommentPush, EditPush, GithubEditAction, Land, ReplyPush, ReviewPush, ReviewerPush,
     StatePush, Target, linked, merge_method, split_marker, thread_remote, with_marker,
 };
+use ar_tasks::hosted::publish::{self, CreatePush, Draft, Made, PublishAction};
 use ar_tasks::{PullRequest, RemoteId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -29,6 +30,12 @@ const FIND_REPLY: &str = "query FindReply($id: ID!) { node(id: $id) { ... on Pul
 const FIND_REVIEW: &str = "query FindReview($id: ID!) { node(id: $id) { ... on PullRequest {
   reviews(last: 50) { nodes { id url body state viewerDidAuthor } }
   reviewThreads(last: 100) { nodes { id path comments(first: 50) { nodes { id url body pullRequestReview { id } } } } } } } }";
+const FIND_PULL: &str = "query FindPull($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) { id pullRequests(headRefName: $branch, last: 50) { nodes {
+    id number url title body createdAt updatedAt headRefOid baseRefOid state isCrossRepository } } } }";
+const CREATE_PULL: &str = "mutation CreatePull($input: CreatePullRequestInput!) {
+  createPullRequest(input: $input) { pullRequest {
+    id number url title body createdAt updatedAt headRefOid baseRefOid } } }";
 const REVIEWER_ACCOUNT: &str = "query ReviewerAccount($login: String!) { user(login: $login) { id } }";
 const REQUEST_REVIEWER: &str = "mutation RequestReviewer($input: RequestReviewsInput!) {
   requestReviews(input: $input) { pullRequest { id } } }";
@@ -160,14 +167,23 @@ impl Sender<'_> {
 
     /// Uploads the files the effect's texts embed; the effect as it is then, when it changed.
     fn upload(&self) -> Result<Option<Effect>, Stop> {
-        let Ok(target) = serde_json::from_value::<Target>(self.effect.payload["target"].clone()) else {
-            return Ok(None);
+        let target = &self.effect.payload["target"];
+        // One still to be made there has no id yet.
+        let (scope, target) = match serde_json::from_value::<Target>(target.clone()) {
+            Ok(target) => (target.scope.clone(), Ok(target)),
+            Err(_) => match serde_json::from_value::<Draft>(target.clone()) {
+                Ok(draft) => (draft.scope.clone(), Err(draft)),
+                Err(_) => return Ok(None),
+            },
         };
         let mut repo = None;
         files::upload(self.ctx, self.effect, &self.connector.files, |file| {
             if repo.is_none() {
-                self.review(&target)?;
-                repo = Some(self.upload_repo(&target.scope)?);
+                match &target {
+                    Ok(target) => drop(self.review(target)?),
+                    Err(draft) => self.still_local(draft)?,
+                }
+                repo = Some(self.upload_repo(&scope)?);
             }
             let repo = repo.as_ref().expect("just set");
             self.upload_file(repo, file)
@@ -189,6 +205,55 @@ impl Sender<'_> {
             Ok(if same && linked(read, &review)?.is_some() { Some(review) } else { None })
         })?;
         found.ok_or_else(|| rejected("This pull request no longer syncs through this GitHub connection"))
+    }
+
+    /// Stops unless the pull request of `draft` can still be made on GitHub.
+    fn still_local(&self, draft: &Draft) -> Result<(), Stop> {
+        match self.ctx.read(|read| publish::refusal(read, draft))? {
+            Some(why) => Err(rejected(why)),
+            None => Ok(()),
+        }
+    }
+
+    /// Makes the pull request of a branch that's there, unless it's found to be there already: made
+    /// by a send whose answer was lost. One somebody else opened of the branch is theirs.
+    fn create(&self, push: &CreatePush) -> Result<Outcome, Stop> {
+        // A pull that came first made it the hosted one.
+        let hosted = self.ctx.read(|read| {
+            Ok(ar_tasks::data::review(read, push.target.review)?.is_some_and(|review| review.remote.is_some()))
+        })?;
+        if hosted {
+            return Ok(Outcome::AlreadyApplied);
+        }
+        self.still_local(&push.target)?;
+        let (owner, name) = push.target.scope.split_once('/').unwrap_or_default();
+        let asked = json!({"owner": owner, "name": name, "branch": push.branch});
+        let data = self.graphql("FindPull", FIND_PULL, &asked)?;
+        let repository = &data["repository"];
+        // A fork's branch can have the same name.
+        let there = || {
+            let nodes = repository["pullRequests"]["nodes"].as_array().into_iter().flatten();
+            nodes.filter(|node| node["isCrossRepository"] != json!(true))
+        };
+        let marker = with_marker("", &push.nonce);
+        let ours = there().find(|node| node["body"].as_str().unwrap_or_default().contains(&marker));
+        let (node, outcome) = if let Some(node) = ours {
+            (node.clone(), Outcome::AlreadyApplied)
+        } else if let Some(open) = there().find(|node| node["state"] == "OPEN") {
+            return Err(rejected(format!("#{} is already open for {}", open["number"], push.branch)));
+        } else {
+            let input = json!({
+                "repositoryId": repository["id"], "baseRefName": push.base, "headRefName": push.branch,
+                "title": push.title, "body": with_marker(&push.body, &push.nonce),
+            });
+            let data = self.graphql("CreatePull", CREATE_PULL, &json!({"input": input}))?;
+            (data["createPullRequest"]["pullRequest"].clone(), Outcome::Done)
+        };
+        let made = made(&node).ok_or_else(|| {
+            Stop::Error(SyncError::Failed("GitHub's answer to the pull request wasn't understood".into()))
+        })?;
+        self.ctx.apply_effect(self.effect, &PublishAction::Created { push: push.clone(), made })?;
+        Ok(outcome)
     }
 
     fn comments(nodes: &Value) -> Vec<Seen> {
@@ -522,6 +587,23 @@ impl Sender<'_> {
     }
 }
 
+/// A pull request as GitHub gives it.
+fn made(node: &Value) -> Option<Made> {
+    let text = |key: &str| node[key].as_str().map(str::to_owned);
+    let time = |key: &str| Some(node[key].as_str()?.parse::<jiff::Timestamp>().ok()?.as_second());
+    Some(Made {
+        id: text("id")?,
+        number: node["number"].as_u64()?,
+        url: text("url")?,
+        title: text("title")?,
+        body: split_marker(node["body"].as_str().unwrap_or_default()).0,
+        head: text("headRefOid")?,
+        base: text("baseRefOid")?,
+        created: time("createdAt")?,
+        updated: time("updatedAt")?,
+    })
+}
+
 struct Found {
     round: RemoteId,
     pending: bool,
@@ -568,6 +650,7 @@ impl Sender<'_> {
         let sender = self;
         match effect.kind.as_str() {
             "pr.comment" => payload(effect).and_then(|push| sender.comment(&push)),
+            publish::CREATE => payload(effect).and_then(|push| sender.create(&push)),
             "pr.review" => payload(effect).and_then(|push| sender.review_push(&push)),
             "pr.request_reviewer" => payload(effect).and_then(|push| sender.request_reviewer(&push)),
             "pr.thread.reply" => payload(effect).and_then(|push| sender.reply(&push)),

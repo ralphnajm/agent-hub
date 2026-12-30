@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The GitHub that scripts/fake-curl.sh answers for what is sent to pull request 17: GraphQL
+"""The GitHub that scripts/fake-curl.sh answers for what is sent to a pull request: GraphQL
 queries and mutations by their operation names, kept in $state/github-push.json so that what
 was sent is what a later read of the pull request shows (and so a send found by its marker is
 not sent twice). Every mutation is logged to $state/github-mutations.jsonl and its name to
@@ -7,6 +7,11 @@ $state/fake-github.ops.
 
   fake-github-push.py STATE ROOT < curl-config        answers the operation in the request
   fake-github-push.py STATE ROOT pull FIXTURE         the pull request's fixture, with what was sent
+  fake-github-push.py STATE ROOT made                 the pull request made here, with what was sent
+  fake-github-push.py STATE ROOT list                 the list of open ones: that one alone
+
+A pull request can be made too (number 21), of a branch that's in the bare repository named in the
+state file github-remote, which stands for the one on GitHub. What's sent is then sent to that one.
 
 Switches, files under STATE: github-merge-refuse (a merge is refused), github-merge-hold
 (a merge isn't answered while it's there, for up to 20 s), github-own-refuse
@@ -15,14 +20,14 @@ Switches, files under STATE: github-merge-refuse (a merge is refused), github-me
 """
 import json
 import os
-import re
+import subprocess
 import sys
 import time
 
 state_dir, root = sys.argv[1], sys.argv[2]
 path = os.path.join(state_dir, "github-push.json")
 fixtures = os.path.join(root, "crates/ar-github/tests/fixtures")
-URL = "https://github.com/fixture/demo/pull/17"
+MADE = 21
 FIRST = "PRRT_first"
 
 
@@ -32,6 +37,19 @@ def load():
             return json.load(f)
     except OSError:
         return {"seq": 0, "comments": [], "reviews": [], "threads": [], "resolved": {}, "merged": False, "closed": False}
+
+
+# There's one pull request to send to: the one made here, if one was.
+NUMBER = MADE if load().get("made") else 17
+URL = f"https://github.com/fixture/demo/pull/{NUMBER}"
+
+
+def remote(branch):
+    """The commit `branch` is at on the stand-in for GitHub's repository, if it's there."""
+    with open(os.path.join(state_dir, "github-remote")) as f:
+        repo = f.read().strip()
+    found = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", f"refs/heads/{branch}"], capture_output=True, text=True)
+    return found.stdout.strip()
 
 
 def save(data):
@@ -83,6 +101,19 @@ def node(c):
 
 def answer(op, variables, data, config):
     inp = variables.get("input", {})
+    if op == "FindPull":
+        made = data.get("made")
+        nodes = [{**made, "state": "OPEN", "isCrossRepository": False}] if made else []
+        return {"data": {"repository": {"id": "R_demo", "pullRequests": {"nodes": nodes}}}}
+    if op == "CreatePull":
+        head, base = remote(inp["headRefName"]), remote(inp["baseRefName"])
+        if not head or not base:
+            return {"data": {"createPullRequest": None}, "errors": [{"type": "UNPROCESSABLE", "message": "Head ref must be a branch"}]}
+        at = now()
+        data["made"] = {"id": f"PR_demo_{MADE}", "number": MADE, "url": f"https://github.com/fixture/demo/pull/{MADE}",
+                        "title": inp["title"], "body": inp["body"], "createdAt": at, "updatedAt": at, "headRefOid": head, "baseRefOid": base}
+        data["refs"] = {"headRefName": inp["headRefName"], "baseRefName": inp["baseRefName"]}
+        return {"data": {"createPullRequest": {"pullRequest": data["made"]}}}
     if op == "ReviewerAccount":
         login = variables["login"]
         return {"data": {"user": {"id": f"U_{login}"}}}
@@ -92,7 +123,7 @@ def answer(op, variables, data, config):
         for user in inp["userIds"]:
             if user not in requested:
                 requested.append(user)
-        return {"data": {"requestReviews": {"pullRequest": {"id": "PR_demo_17"}}}}
+        return {"data": {"requestReviews": {"pullRequest": {"id": f"PR_demo_{NUMBER}"}}}}
     if op == "FindComment":
         nodes = [{"id": "IC_first", "url": URL + "#c", "body": "Ready for a second look."}] + [node(c) for c in data["comments"]]
         return {"data": {"node": {"comments": {"nodes": nodes}}}}
@@ -172,7 +203,7 @@ def answer(op, variables, data, config):
                          "repository": {"squashMergeAllowed": squash, "mergeCommitAllowed": True, "rebaseMergeAllowed": True}}}
     if op == "Close":
         data["closed"] = True
-        return {"data": {"closePullRequest": {"pullRequest": {"id": "PR_demo_17", "state": "CLOSED"}}}}
+        return {"data": {"closePullRequest": {"pullRequest": {"id": f"PR_demo_{NUMBER}", "state": "CLOSED"}}}}
     if op == "Merge":
         held = time.monotonic() + 20
         while os.path.exists(os.path.join(state_dir, "github-merge-hold")) and time.monotonic() < held:
@@ -181,14 +212,18 @@ def answer(op, variables, data, config):
             return {"data": {"mergePullRequest": None}, "errors": [{"type": "UNPROCESSABLE", "message": "Base branch policy prohibits the merge."}]}
         data["merged"] = True
         data["merge_method"] = inp.get("mergeMethod")
-        return {"data": {"mergePullRequest": {"pullRequest": {"id": "PR_demo_17", "state": "MERGED", "merged": True}}}}
+        return {"data": {"mergePullRequest": {"pullRequest": {"id": f"PR_demo_{NUMBER}", "state": "MERGED", "merged": True}}}}
     raise SystemExit(f"fake-github-push: no recorded answer for {op}")
 
 
-def overlay(name):
+def overlay(name, made=False):
     data = load()
     pr_doc = fixture(name)
     pr = pr_doc["data"]["repository"]["pullRequest"]
+    if made:
+        pr.update({**data["made"], **data["refs"], "author": me(), "statusCheckRollup": None})
+        for kind in ("reviews", "reviewThreads", "reviewRequests", "comments"):
+            pr[kind] = {"nodes": []}
     if os.path.exists(os.path.join(state_dir, "github-reviewer-fixture")):
         # Pat is a known collaborator, but hasn't yet reviewed in this scenario.
         pat = pr["reviews"]["nodes"][0]["author"]
@@ -260,6 +295,17 @@ def overlay(name):
 
 if len(sys.argv) > 3 and sys.argv[3] == "pull":
     print(json.dumps(overlay(sys.argv[4])))
+    raise SystemExit(0)
+
+if len(sys.argv) > 3 and sys.argv[3] == "made":
+    print(json.dumps(overlay("pull_17.json", made=True)))
+    raise SystemExit(0)
+
+if len(sys.argv) > 3 and sys.argv[3] == "list":
+    made, refs = load()["made"], load()["refs"]
+    print(json.dumps([{"number": MADE, "updated_at": made["updatedAt"], "state": "open",
+                       "head": {"ref": refs["headRefName"], "sha": made["headRefOid"]},
+                       "base": {"ref": refs["baseRefName"], "sha": made["baseRefOid"]}}]))
     raise SystemExit(0)
 
 config = sys.stdin.read()

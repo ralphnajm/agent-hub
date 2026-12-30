@@ -1,0 +1,37 @@
+{
+  "data": {
+    "repository": {
+      "id": "R_demo",
+      "pullRequests": {
+        "nodes": [
+          {
+            "id": "PR_old",
+            "number": 8,
+            "url": "https://github.com/fixture/demo/pull/8",
+            "title": "An earlier try",
+            "body": "",
+            "createdAt": "2026-12-12T09:00:00Z",
+            "updatedAt": "2026-12-12T09:00:01Z",
+            "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "state": "CLOSED",
+            "isCrossRepository": false
+          },
+          {
+            "id": "PR_fork",
+            "number": 9,
+            "url": "https://github.com/fixture/demo/pull/9",
+            "title": "From a fork",
+            "body": "Same branch name",
+            "createdAt": "2026-12-12T09:00:00Z",
+            "updatedAt": "2026-12-12T09:00:01Z",
+            "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "state": "OPEN",
+            "isCrossRepository": true
+          }
+        ]
+      }
+    }
+  }
+}

@@ -37,6 +37,7 @@ use ar_store::thread_data;
 use ar_store::ui_state::HistoryOf;
 use ar_store::worktree_sweep::{self, SweepRequest};
 use ar_tasks::PullRequest;
+use ar_tasks::hosted::publish;
 use ar_tasks::pull_request_git::{self, MergeClaim, PullRequestGitAction, PullRequestGitRequest};
 use ar_tasks::{PullRequestId, TaskId};
 
@@ -394,6 +395,7 @@ pub fn app_connectors(profiles: ar_profiles::Profiles) -> Vec<Box<dyn Connector>
         Box::new(GraphConnector::new(git_content::cache_dir())),
         Box::new(WorkingConnector::new(git_content::cache_dir())),
         Box::new(FetchConnector),
+        Box::new(PushConnector),
         Box::new(crate::update::UpdatesConnector::new(crate::data::database().clone())),
         Box::new(ar_tasks::review_delivery::DeliveryConnector),
         Box::new(WorktreeConnector::default()),
@@ -1115,6 +1117,78 @@ fn fetch(root: PathBuf, remote: String, ctx: &Context<'_>) -> Result<(), SyncErr
     }
     ctx.apply(&FetchAction::Fetched { root, remote, result })?;
     Ok(())
+}
+
+/// The longest a push may take: it sends all the work's objects.
+const PUSH_LIMIT: Duration = Duration::from_mins(5);
+
+/// Pushes the branch of a pull request the operator publishes to GitHub (`ar_tasks::hosted::publish`),
+/// and does nothing else: this is the only place the app pushes. Apart from the other git
+/// connectors, so a slow push holds up nothing.
+pub struct PushConnector;
+
+impl Connector for PushConnector {
+    fn name(&self) -> &str {
+        publish::GIT_PUSH
+    }
+
+    fn schedule(&self) -> Schedule {
+        Schedule::default()
+    }
+
+    /// Git is there to ask; whether the remote answers is each push's to say.
+    fn status(&self) -> ConnectorStatus {
+        ConnectorStatus::Synced { at: 0 }
+    }
+
+    fn pull(&self, _: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        Ok(Vec::new())
+    }
+
+    fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        let rejected = |message: String| Ok(Outcome::Rejected { message });
+        if effect.kind != publish::BRANCH_PUSH {
+            return rejected(format!("Pushing doesn't do {}", effect.kind));
+        }
+        let Ok(push) = serde_json::from_value::<publish::BranchPush>(effect.payload.clone()) else {
+            return rejected("Unreadable request".into());
+        };
+        if let Some(why) = ctx.read(|read| publish::refusal(read, &push.target))? {
+            return rejected(why);
+        }
+        let Ok(repo) = ar_repo::git::Repo::discover(&push.repo) else {
+            return rejected(format!("{} isn't a Git repository", push.repo.display()));
+        };
+        let keep_base = ar_repo::pinned::base_ref(&push.target.review.key());
+        let ask = ar_repo::push::Ask {
+            branch: &push.branch,
+            commit: &push.head,
+            base: &push.base,
+            merge_base: &push.merge_base,
+            keep_base: &keep_base,
+        };
+        let ours = |url: &str| ar_profiles::repository_at(url).as_ref() == Some(&push.target.scope);
+        let run = |command: &mut std::process::Command| {
+            ar_agents::supervisor::run_command(command, PUSH_LIMIT, || ctx.is_stopping())
+        };
+        match ar_repo::push::push(&repo, &ask, &ours, &run) {
+            Ok(hunks) => {
+                tracing::info!(branch = push.branch, "Pushed the branch of pull request {}", push.target.review);
+                match ctx.apply_effect(effect, &publish::PublishAction::Pushed { push, hunks }) {
+                    // It was closed, say, as it was pushed.
+                    Err(ar_data::Error::Refused(why)) => rejected(why.to_string()),
+                    applied => applied.map(|()| Outcome::Done).map_err(Into::into),
+                }
+            }
+            Err(why) => {
+                tracing::info!(branch = push.branch, "Didn't push the branch of {}: {why:?}", push.target.review);
+                match why {
+                    ar_repo::push::Failed::Unreachable(why) => Err(SyncError::Failed(why)),
+                    ar_repo::push::Failed::Refused(why) => rejected(why),
+                }
+            }
+        }
+    }
 }
 
 /// Whether thread `thread`'s ticket is done or cancelled: its work is settled.

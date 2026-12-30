@@ -18,6 +18,7 @@ pub mod linear_edits;
 pub mod linear_projects;
 pub mod linear_relations;
 mod projects;
+pub mod publish;
 pub use projects::{open_milestone_ids, open_project_ids, project_by_remote};
 pub mod pull_requests;
 

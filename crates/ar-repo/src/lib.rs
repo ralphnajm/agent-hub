@@ -15,6 +15,7 @@ pub mod grep;
 pub mod hash;
 pub mod links;
 pub mod pinned;
+pub mod push;
 pub mod refs;
 pub mod review;
 pub mod search;

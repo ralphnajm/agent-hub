@@ -1528,7 +1528,7 @@ impl LineComment {
 /// numbered in the file as it was) or new (any other, numbered as it is).
 /// A range on one side reads from its first line to its last; one across
 /// both, from where it starts to where it ends as a unified diff shows them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineRange {
     pub start_old_side: bool,
     pub start_line: u32,

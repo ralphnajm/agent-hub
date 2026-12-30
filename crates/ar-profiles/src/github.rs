@@ -20,6 +20,13 @@ pub(crate) struct Repository {
     pub name: String,
 }
 
+impl Repository {
+    /// `owner/name`.
+    pub fn full_name(&self) -> String {
+        format!("{}/{}", self.owner, self.name)
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Account {
     pub login: String,
@@ -107,7 +114,7 @@ pub(crate) fn repository(repo: &Path) -> Option<Repository> {
     Some(github.find(|(remote, _)| *remote == "origin").map_or(first, |(_, repo)| repo))
 }
 
-fn parse_remote(remote: &str) -> Option<Repository> {
+pub(crate) fn parse_remote(remote: &str) -> Option<Repository> {
     let url = if remote.contains("://") {
         Url::parse(remote).ok()?
     } else {

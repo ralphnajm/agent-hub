@@ -375,6 +375,7 @@ dependencies = [
  "ar-data",
  "ar-http",
  "ar-profiles",
+ "ar-repo",
  "ar-tasks",
  "jiff 1.0.3",
  "serde",

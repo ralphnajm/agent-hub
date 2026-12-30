@@ -403,9 +403,12 @@ impl PullRequest {
     }
 
     /// Whether `actor`'s approval stands: their last verdict here, and nobody asked them again since.
+    /// On GitHub, one that stayed here from when it was local doesn't count.
     pub fn approved_by(&self, actor: &Actor) -> bool {
         let last = self.request.timeline.iter().rev().find_map(|event| match &event.what {
-            PullRequestChange::Submitted { verdict, .. } if event.by == *actor && *verdict != Verdict::Commented => {
+            PullRequestChange::Submitted { verdict, private: false, .. }
+                if event.by == *actor && *verdict != Verdict::Commented =>
+            {
                 Some(verdict)
             }
             _ => None,

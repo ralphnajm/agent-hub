@@ -50,6 +50,7 @@ use crate::model::{
 use crate::permissions::Role;
 use crate::pull_request::{PullRequest, PullRequestId};
 use crate::pull_request_threads::{self, Texts};
+use crate::review_delivery::Kind;
 use crate::tasks::{Op, Tasks};
 
 /// The most commits a review lists.
@@ -569,7 +570,7 @@ impl Action for PullRequestGitAction {
                         "Agent Hub couldn't pin what pull request {review} shows: {error}\n\nFix that, then call \
                          pull_request_open again."
                     );
-                    crate::review_delivery::deliver(tx, *review, thread, text)?;
+                    crate::review_delivery::deliver(tx, *review, thread, text, Kind::Immediate)?;
                 }
             }
             Self::Checked { claim, outcome } => {
@@ -710,7 +711,7 @@ fn keep_and_tell(tx: &mut Tx<'_>, git: &PullRequestGit) -> Result<(), Refused> {
                          {target} and the pull request will update by itself. Agent Hub doesn't rebase for you.",
                         review.id
                     );
-                    crate::review_delivery::deliver(tx, git.review, thread, text)?;
+                    crate::review_delivery::deliver(tx, git.review, thread, text, Kind::Immediate)?;
                 }
             }
         }

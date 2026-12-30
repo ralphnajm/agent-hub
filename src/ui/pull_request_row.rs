@@ -31,6 +31,8 @@ pub struct PullRequestRow {
     pub id: PullRequestId,
     /// What shows as its key: `CR-9`, or its key on its host (`agent-review#123`).
     pub key: String,
+    /// The key it had before it was published to its host, which still finds it.
+    pub former_key: Option<String>,
     pub title: String,
     /// Where the pull request lives, for one that isn't local; none for a local review.
     pub host: Option<Host>,
@@ -53,6 +55,7 @@ impl PullRequestRow {
         Self {
             id: review.id,
             key: review.key(),
+            former_key: (review.remote.is_some() && !review.id.is_hosted()).then(|| review.id.to_string()),
             title: review.title.clone(),
             host: review.host().remote(),
             repo: review.repo.as_deref().map(folder_name),
@@ -66,9 +69,10 @@ impl PullRequestRow {
     }
 
     /// What a search of pull requests looks at.
-    pub fn search_fields(&self) -> [&str; 6] {
+    pub fn search_fields(&self) -> [&str; 7] {
         [
             self.key.as_str(),
+            self.former_key.as_deref().unwrap_or_default(),
             self.title.as_str(),
             self.repo.as_deref().unwrap_or_default(),
             self.host.map_or("", Host::label),
@@ -146,6 +150,7 @@ mod tests {
         PullRequestRow {
             id: PullRequestId(21),
             key: "PR-21".into(),
+            former_key: None,
             title: "Review list rows".into(),
             host: None,
             repo: repo.map(Into::into),
@@ -166,5 +171,17 @@ mod tests {
         (full.waits, full.state_label) = (false, PullRequestState::Merged.label());
         assert_eq!(full.meta(), "PR-21 · wg · AH-291 · Do you have linear access? · Merged");
         assert_eq!(row(None, None, None).meta(), "PR-21");
+    }
+
+    #[test]
+    fn one_published_is_found_by_the_key_it_had_too_and_shows_its_new_one() {
+        let row = PullRequestRow {
+            key: "demo#18".into(),
+            former_key: Some("PR-21".into()),
+            host: Some(Host::Github),
+            ..row(Some("demo"), None, None)
+        };
+        assert!(row.matches("pr-21") && row.matches("demo#18"));
+        assert_eq!(row.meta(), "demo#18 · demo");
     }
 }

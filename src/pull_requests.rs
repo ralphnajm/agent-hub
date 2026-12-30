@@ -13,8 +13,9 @@
 //! work (`ar_tasks::pull_request_git`) is here too, for the views.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
-use gpui::{Context, Entity, EventEmitter};
+use gpui::{App, Context, Entity, EventEmitter};
 
 use crate::clock::now;
 use crate::data::{self, Live};
@@ -22,6 +23,7 @@ use ar_data::{Actor, Entity as _};
 use ar_store::reviewed::{Mark, Marks, repo_key};
 use ar_tasks::files;
 use ar_tasks::hosted::github_edits::{self, Outgoing};
+use ar_tasks::hosted::publish;
 use ar_tasks::model::{LineComment, PullRequestFile, ReviewAnswer, ReviewReply, ReviewRequest, Verdict};
 use ar_tasks::pull_request_git::{self, PullRequestGit};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
@@ -125,6 +127,8 @@ pub struct PullRequests {
     /// What waits to go out to GitHub, by review.
     outgoing: BTreeMap<PullRequestId, Outgoing>,
     _outgoing: Entity<Live<BTreeMap<PullRequestId, Outgoing>>>,
+    /// The repos whose pull requests can be made on GitHub, with their names there.
+    on_github: Entity<Live<BTreeMap<PathBuf, String>>>,
 }
 
 impl PullRequests {
@@ -151,7 +155,10 @@ impl PullRequests {
             cx.notify();
         })
         .detach();
+        let on_github = Live::new(publish::REPO_KINDS, publish::repos, cx);
+        cx.observe(&on_github, |_, _, cx| cx.notify()).detach();
         Self {
+            on_github,
             outgoing: outgoing.read(cx).get().clone(),
             _outgoing: outgoing,
             reviews: BTreeMap::new(),
@@ -169,6 +176,13 @@ impl PullRequests {
     /// What of review `id` waits to go out to GitHub.
     pub fn outgoing(&self, id: PullRequestId) -> Outgoing {
         self.outgoing.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// The repository on GitHub (`owner/name`) review `id` can be published to: none for one that's there or
+    /// over, has no branch of its own, or is of a repo that doesn't sync with GitHub.
+    pub fn publishes_to(&self, id: PullRequestId, cx: &App) -> Option<String> {
+        let review = self.get(id).filter(|review| publish::publishable(review))?;
+        self.on_github.read(cx).get().get(review.repo.as_ref()?).cloned()
     }
 
     /// What the git connector last read of review `id`'s work.

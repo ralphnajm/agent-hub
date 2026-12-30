@@ -16,6 +16,7 @@ use ar_data::{Action, Actor as DataActor, Error, Reader, Refused, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::publish::{BRANCH_PUSH, CREATE, GIT_PUSH};
 use crate::PullRequestHost;
 use crate::connection::{Connection, connection, repo_sync_off};
 use crate::data::invalid;
@@ -243,7 +244,7 @@ fn target(review: &PullRequest) -> Result<Target, Refused> {
     })
 }
 
-fn nonce() -> String {
+pub(super) fn nonce() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
@@ -305,7 +306,7 @@ fn added<'a>(before: &PullRequest, after: &'a PullRequest) -> Added<'a> {
     added
 }
 
-fn new_thread(thread: &CommentThread) -> NewThread {
+pub(super) fn new_thread(thread: &CommentThread) -> NewThread {
     let side = |old: bool| if old { "LEFT" } else { "RIGHT" }.to_owned();
     let lines = thread.lines();
     NewThread {
@@ -597,6 +598,24 @@ pub struct Waiting {
     pub payload: Value,
 }
 
+/// The connectors with something to send of a pull request: GitHub's, and the one that pushes its branch.
+const CONNECTORS: [&str; 2] = [GITHUB, GIT_PUSH];
+
+/// Effect `id`, if it still waits to go out of a pull request, by whichever of them.
+pub fn unsent_effect(read: &Reader<'_>, id: &str) -> Result<Option<Unsent>, Error> {
+    for connector in CONNECTORS {
+        if let Some(found) = read.unsent_effect(connector, id)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// What waits to go out of pull requests.
+pub fn unsent(read: &Reader<'_>) -> Result<Vec<Unsent>, Error> {
+    Ok(CONNECTORS.map(|connector| read.unsent(connector)).into_iter().collect::<Result<Vec<_>, _>>()?.concat())
+}
+
 /// What hasn't gone out from a review yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Outgoing {
@@ -614,8 +633,7 @@ pub enum Mark {
 impl Outgoing {
     pub fn of(read: &Reader<'_>, review: PullRequestId) -> Result<Self, Error> {
         let key = review.key();
-        let rows = read
-            .unsent(GITHUB)?
+        let rows = unsent(read)?
             .into_iter()
             .filter(|row| row.effect.payload["target"]["review"].as_str() == Some(key.as_str()))
             .map(|Unsent { effect, error, failed, running }| Waiting {
@@ -645,6 +663,11 @@ impl Outgoing {
 
     pub fn closing(&self) -> Option<Mark> {
         self.about(CLOSE).map(Self::mark)
+    }
+
+    /// Whether it's being published to GitHub, or that failed.
+    pub fn publishing(&self) -> Option<&Waiting> {
+        self.about(BRANCH_PUSH).or_else(|| self.about(CREATE))
     }
 
     /// The conversation comment written at `at`.
@@ -687,7 +710,7 @@ impl Outgoing {
 /// What waits to go out of every review, by review.
 pub fn all_outgoing(read: &Reader<'_>) -> Result<std::collections::BTreeMap<PullRequestId, Outgoing>, Error> {
     let mut all = std::collections::BTreeMap::<PullRequestId, Outgoing>::new();
-    for Unsent { effect, error, failed, running } in read.unsent(GITHUB)? {
+    for Unsent { effect, error, failed, running } in unsent(read)? {
         let Some(review) = effect.payload["target"]["review"].as_str().and_then(|key| key.parse().ok()) else {
             continue;
         };
@@ -808,7 +831,10 @@ impl Action for GithubEditAction {
             tx.put(&super::pull_requests::RefreshPullRequest { review, at: tx.now() });
         }
         match self {
-            Self::Retry { id } => tx.retry_unsent(GITHUB, id),
+            Self::Retry { id } => {
+                let row = unsent_effect(&tx.read(), id).map_err(invalid)?;
+                tx.retry_unsent(row.as_ref().map_or(GITHUB, |row| &row.effect.connector), id)
+            }
             Self::Discard { id } => discard(tx, id),
             Self::Merge { review } => land(tx, *review, MERGE),
             Self::Close { review } => land(tx, *review, CLOSE),
@@ -911,14 +937,13 @@ fn land(tx: &mut Tx<'_>, id: PullRequestId, kind: &str) -> Result<(), Refused> {
 }
 
 fn discard(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
-    let unsent = tx
-        .read()
-        .unsent_effect(GITHUB, id)
+    let unsent = unsent_effect(&tx.read(), id)
         .map_err(invalid)?
         .ok_or_else(|| Refused::NotFound("This change is no longer waiting".into()))?;
     if unsent.running {
         return Err(Refused::NotAllowed("This change is being sent. Try again once it finishes".into()));
     }
+    let connector = unsent.effect.connector.clone();
     if matches!(unsent.effect.kind.as_str(), RESOLVE | UNRESOLVE) {
         let push: StatePush = decode(unsent.effect.payload.clone())?;
         let field = state_field(push.target.review, push.thread);
@@ -938,7 +963,7 @@ fn discard(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
         edit(tx, push.target.review, |review| review.withdraw_answer(&crate::Actor::Operator, push.at))?;
     }
     // Words that didn't go stay in the review, marked as not sent.
-    tx.discard_unsent(GITHUB, id)
+    tx.discard_unsent(&connector, id)
 }
 
 /// Whether an unsent effect is one the status bar offers to retry.

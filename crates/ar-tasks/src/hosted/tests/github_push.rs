@@ -112,24 +112,24 @@ fn world() -> (Hub, PullRequestId) {
 
 /// GitHub connected in `hub`, with one pull request there.
 pub(super) fn connected(hub: &Hub) -> PullRequestId {
+    verified(hub, None);
+    store(hub, pulled(), 3);
+    hub.read(|read| Ok(read.all::<PullRequest>()?[0].id)).unwrap()
+}
+
+/// GitHub connected in `hub`, for the repo in `/demo`; `push` is whether the account can write there.
+pub(super) fn verified(hub: &Hub, push: Option<bool>) {
     hub.apply(
         &connector(),
         &ConnectionAction::Verified {
             host: crate::Host::Github,
             viewer: Account { id: "ada".into(), login: Some("ada".into()), url: None },
             teams: Vec::new(),
-            repos: vec![HostedRepo {
-                name: "o/demo".into(),
-                path: PathBuf::from("/demo"),
-                reachable: true,
-                push: None,
-            }],
+            repos: vec![HostedRepo { name: "o/demo".into(), path: PathBuf::from("/demo"), reachable: true, push }],
             from_cli: false,
         },
     )
     .unwrap();
-    store(hub, pulled(), 3);
-    hub.read(|read| Ok(read.all::<PullRequest>()?[0].id)).unwrap()
 }
 
 pub(super) fn review(hub: &Hub, id: PullRequestId) -> PullRequest {

@@ -31,6 +31,7 @@ use ar_store::settings::schema::Kind;
 use ar_tasks::connection::{PullRequests, StateMap};
 use ar_tasks::hosted::github_edits::GithubEditAction;
 use ar_tasks::hosted::linear_edits::LinearEditAction;
+use ar_tasks::hosted::publish;
 use ar_tasks::{Connection, ConnectionAction, Host, Status};
 
 /// The host an integration row is for.
@@ -294,7 +295,10 @@ impl IntegrationDialog {
 
     /// What of `connector`'s changes isn't sent yet.
     fn changes_of(&self, connector: &str, cx: &App) -> Vec<(Unsent, String)> {
-        self.live.read(cx).get().2.iter().filter(|(row, _)| row.effect.connector == connector).cloned().collect()
+        // A pull request's branch goes to GitHub by a connector of its own.
+        let pushes = |row: &Unsent| connector == Host::Github.key() && row.effect.connector == publish::GIT_PUSH;
+        let changes = self.live.read(cx).get().2.iter();
+        changes.filter(|(row, _)| row.effect.connector == connector || pushes(row)).cloned().collect()
     }
 
     fn toggle_unsent(&mut self) {
@@ -667,7 +671,7 @@ fn disclosure_icon(open: bool) -> IconName {
 
 fn unsent_row(change: &Unsent, label: &str, cx: &App) -> impl IntoElement {
     let effect = change.effect.id.clone();
-    let github = change.effect.connector == "github";
+    let github = change.effect.connector != "linear";
     let retry = if github {
         crate::ui::github_sync::retry_button(SharedString::from(format!("retry-{effect}")), effect.clone())
     } else {

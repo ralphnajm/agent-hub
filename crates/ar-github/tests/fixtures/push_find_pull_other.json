@@ -1,0 +1,24 @@
+{
+  "data": {
+    "repository": {
+      "id": "R_demo",
+      "pullRequests": {
+        "nodes": [
+          {
+            "id": "PR_other",
+            "number": 12,
+            "url": "https://github.com/fixture/demo/pull/12",
+            "title": "Opened by hand",
+            "body": "By hand",
+            "createdAt": "2026-12-12T09:00:00Z",
+            "updatedAt": "2026-12-12T09:00:01Z",
+            "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "state": "OPEN",
+            "isCrossRepository": false
+          }
+        ]
+      }
+    }
+  }
+}

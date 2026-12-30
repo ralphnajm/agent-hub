@@ -255,7 +255,7 @@ pub(super) fn watch_connections(cx: &mut App) -> gpui::Entity<crate::data::Live<
                 let name = crate::ui::linear_sync::change_label(read, &row.effect)?;
                 Ok((row, name))
             });
-            let github = read.unsent("github")?.into_iter().map(|row| {
+            let github = ar_tasks::hosted::github_edits::unsent(read)?.into_iter().map(|row| {
                 let name = crate::ui::github_sync::change_label(&row.effect);
                 Ok((row, name))
             });

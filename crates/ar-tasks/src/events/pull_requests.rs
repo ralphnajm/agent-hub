@@ -826,6 +826,42 @@ mod tests {
     }
 
     #[test]
+    fn one_published_from_here_is_opened_there_once_whichever_way_the_answer_comes() {
+        use crate::hosted::publish::{CreatePush, Draft, Going, Made, PublishAction};
+
+        let bench = Bench::new();
+        let ticket = bench.ticket(Assignee::operator());
+        let id = bench.ask(hubie(), ticket, "");
+        bench.comment(Role::Operator, id, None, Some("src/a.rs"), "Rename this");
+        bench.told();
+        let push = CreatePush {
+            target: Draft { review: id, scope: "o/demo".into() },
+            nonce: "n".into(),
+            branch: "work7".into(),
+            base: "main".into(),
+            title: "A change".into(),
+            body: String::new(),
+            threads: vec![Going { n: 1, comments: 1, lines: None }],
+        };
+        let there = PulledPullRequest { author: Some("ada".into()), reviewers: Vec::new(), ..bench.pr(7) };
+        let made = Made {
+            id: there.id.clone(),
+            number: there.number,
+            url: there.url.clone(),
+            title: there.title.clone(),
+            body: String::new(),
+            head: there.head.clone(),
+            base: there.base.clone(),
+            created: there.created,
+            updated: there.updated,
+        };
+        bench.hub.apply(&connector(), &PublishAction::Created { push, made }).unwrap();
+        assert_eq!(bench.told(), ["opened: The user opened demo#7 (pull request PR-1, \"Look\")."]);
+        bench.pull(&there);
+        assert_eq!(bench.told(), [""; 0]);
+    }
+
+    #[test]
     fn a_local_review_starts_waiting_when_the_operator_is_added_and_again_after_changes() {
         let bench = Bench::new();
         // A bot's ticket: its review waits on the bot.

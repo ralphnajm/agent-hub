@@ -425,6 +425,7 @@ fn texts<'a>(kind: &str, payload: &'a Value) -> Vec<&'a str> {
         "pr.comment" | "pr.thread.reply" | "pr.comment.edit" | "project_update.post" | "comment.create" => {
             text(&payload["body"]).into_iter().collect()
         }
+        "pr.create" => text(&payload["body"]).into_iter().collect(),
         "pr.review" => text(&payload["body"])
             .into_iter()
             .chain(each(&payload["threads"]))

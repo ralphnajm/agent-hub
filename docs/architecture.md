@@ -706,6 +706,20 @@ pull request, as it does every ticket.
   here. A local pull request linked from a thread still updates in place when that thread asks
   for another review without naming a ticket. The header's checks button opens the Overview's Checks section for local work, or the
   checks page on GitHub.
+- **Publishing to GitHub** ([`hosted::publish`](../crates/ar-tasks/src/hosted/publish.rs)). The operator alone makes a
+  local pull request one on GitHub (`PublishAction::Start`, with the head and the threads they were shown). It goes out
+  as two effects, each queued by the acknowledgement of the one before: `branch.push`, sent by a connector that does
+  nothing else (`git_push`, [`ar_repo::push`](../crates/ar-repo/src/push.rs)), then `pr.create`. Until GitHub has
+  answered, the pull request is a local one like any other, and a refusal leaves it so: that it's being published is
+  only the unsent effect. The push is the only one the app makes. It takes the commit confirmed to that one branch of
+  `origin`, never by force, with no tags or hooks, and is refused when `origin` isn't the connected repository alone,
+  when the target isn't there, or when the work sits on commits of the target that aren't. The answer makes it the
+  hosted one in one write (`become_hosted`): the same id, so `PR-12` still names it, with `remote` set. In that write
+  everything said on it is marked private but the operator's own words in their open threads on files, as far as they
+  were said when they confirmed; those go as one review, on their lines where GitHub's diff shows them, else on the
+  file, and their later comments in them as replies. The author's thread hears of it in its next turn. A pull that sees
+  the pull request before the answer is written knows it by the marker in its description, and does the same.
+  Commits made later aren't pushed.
 - **Reviewers.** The list keeps each reviewer and their latest answer to the current request.
   A fresh request clears the answers locally; a quiet rebase does not. Only reviewers with
   no answer are waiting, except that requested changes send the pull request back to its author.

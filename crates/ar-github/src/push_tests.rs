@@ -16,9 +16,13 @@ use ar_tasks::hosted::github_edits::{GithubEditAction, with_marker};
 use ar_tasks::hosted::pull_requests::{
     PulledPullRequest, PulledPullRequestComment, PulledPullRequests, PulledRound, PulledThread,
 };
-use ar_tasks::model::{PullRequestChange, ReviewAnswer, Verdict};
+use ar_tasks::model::{
+    LineRange, PullRequestChange, PullRequestSnapshot, ReviewAnswer, ReviewRequest, ThreadRef, Verdict,
+};
 use ar_tasks::pull_request::PullRequestChecks;
-use ar_tasks::{Account, FileStore, Host, HostedAction, Op, PullRequest, PullRequestId, RemoteId, Role, TaskAction};
+use ar_tasks::{
+    Account, FileStore, Host, HostedAction, NewPullRequest, Op, PullRequest, PullRequestId, RemoteId, Role, TaskAction,
+};
 
 use super::*;
 
@@ -755,12 +759,7 @@ fn of_a_round_with_a_public_and_a_private_image_only_the_public_one_is_uploaded(
     world.keep("secret.png", b"png");
     let line = |text: &str, private| ar_tasks::model::LineComment {
         private,
-        ..ar_tasks::model::LineComment::on(
-            "src/lib.rs".into(),
-            Some(ar_tasks::model::LineRange::one(false, 4)),
-            text.into(),
-            None,
-        )
+        ..ar_tasks::model::LineComment::on("src/lib.rs".into(), Some(LineRange::one(false, 4)), text.into(), None)
     };
     let secret = "Plumage ![secret](files/ab12/secret.png)";
     let answer = ReviewAnswer {
@@ -929,4 +928,147 @@ fn a_later_pass_stops_at_the_first_page_with_nothing_new() {
     wait_for("12");
     world.hub.apply(&Actor::Operator, &ConnectionAction::SyncNow { host: Host::Github }).unwrap();
     wait_for("121");
+}
+
+const FIND_NONE: Answer = ("FindPull", &["push_find_pull_none.json"], 200);
+const CREATED: Answer = ("CreatePull", &["push_create_pull.json"], 200);
+
+impl World {
+    /// A local pull request of `work` into `main` with a comment on a line, its branch pushed: what's
+    /// left is to make it on GitHub.
+    fn to_publish(summary: &str) -> Self {
+        use ar_repo::push::{Hunk, Span};
+        use ar_tasks::hosted::publish::{self, BranchPush, Draft, Going, PublishAction};
+
+        let mut world = Self::new();
+        // A folder the connector finds the repository of, as it checks it again.
+        let repo = world.dir.path().join("demo");
+        for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/fixture/demo.git"]] {
+            std::fs::create_dir_all(&repo).unwrap();
+            assert!(Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success());
+        }
+        world.repos = vec![repo.clone()];
+        let verified = ConnectionAction::Verified {
+            host: Host::Github,
+            viewer: Account { id: "583231".into(), login: Some("ada".into()), url: None },
+            teams: Vec::new(),
+            repos: vec![HostedRepo { name: "fixture/demo".into(), path: repo.clone(), reachable: true, push: None }],
+            from_cli: false,
+        };
+        world.hub.apply(&connector_actor(), &verified).unwrap();
+        let review = NewPullRequest {
+            title: "A local change".into(),
+            repo: Some(repo.clone()),
+            thread: Some(ThreadRef { repo: "/demo".into(), id: "chat".into() }),
+            request: ReviewRequest {
+                summary: summary.into(),
+                snapshot: Some(PullRequestSnapshot {
+                    base: "b".repeat(40),
+                    head: "a".repeat(40),
+                    branch: Some("work".into()),
+                    base_branch: Some("main".into()),
+                    files: Vec::new(),
+                    commits: Vec::new(),
+                    at: 1,
+                }),
+                ..ReviewRequest::default()
+            },
+            ..NewPullRequest::default()
+        };
+        let action = TaskAction::new(Role::Operator, Op::RequestReview { review, texts: BTreeMap::new() });
+        world.hub.apply(&Actor::Operator, &action).unwrap();
+        world.review = action.take().unwrap().0.review.unwrap();
+        let line = Some(LineRange::one(false, 4));
+        let on_line = Op::ReviewComment {
+            id: world.review,
+            thread: None,
+            text: Some("Rename this".into()),
+            resolve: None,
+            path: Some("src/lib.rs".into()),
+            lines: line,
+            code: None,
+        };
+        world.say(Role::Operator, on_line);
+        let push = BranchPush {
+            target: Draft { review: world.review, scope: "fixture/demo".into() },
+            nonce: NONCE.into(),
+            repo,
+            branch: "work".into(),
+            base: "main".into(),
+            merge_base: "b".repeat(40),
+            head: "a".repeat(40),
+            threads: vec![Going { n: 1, comments: 1, lines: line }],
+        };
+        let span = Span { start: 1, len: 9 };
+        let hunks = BTreeMap::from([("src/lib.rs".into(), vec![Hunk { old: span, new: span }])]);
+        let pusher = Actor::Connector { name: publish::GIT_PUSH.into() };
+        world.hub.apply(&pusher, &PublishAction::Pushed { push, hunks }).unwrap();
+        world
+    }
+
+    fn local(&self) -> bool {
+        self.review().remote.is_none()
+    }
+}
+
+#[test]
+fn a_local_pull_request_is_made_there_with_its_marker_and_then_its_threads_go() {
+    let mut world = World::to_publish("Adds a line.");
+    let review = ("AddReview", &["push_rate_limited.json"][..], 200);
+    world.start(&[REPO, FIND_NONE, CREATED, ("FindReview", &["push_find_review_empty.json"], 200), review], None);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !world.ops().iter().any(|op| op == "AddReview") && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let sent = ["FindPull", "CreatePull", "FindReview", "AddReview"];
+    let ops = world.ops();
+    assert_eq!(ops.iter().filter(|op| sent.contains(&op.as_str())).collect::<Vec<_>>(), sent);
+    let asked = world.asked();
+    for said in [r#"\"baseRefName\":\"main\""#, r#"\"headRefName\":\"work\""#, r#"\"repositoryId\":\"R_demo\""#] {
+        assert!(asked.contains(said), "{said}");
+    }
+    assert!(asked.contains("agent-hub:nonce-fixture") && asked.contains("Rename this"));
+    let mine = world.review();
+    assert_eq!((mine.key().as_str(), mine.request.summary.as_str()), ("demo#18", "Adds a line."));
+    assert_eq!(mine.remote.unwrap().id.as_deref(), Some("PR_demo_18"));
+}
+
+#[test]
+fn one_made_by_a_send_whose_answer_was_lost_is_found_and_never_made_twice() {
+    let mut world = World::to_publish("Adds a line.");
+    world.start(&[REPO, ("FindPull", &["push_find_pull_marked.json"], 200), CREATED], None);
+    let until = Instant::now() + Duration::from_secs(20);
+    while world.local() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(world.review().key(), "demo#18");
+    assert!(!world.ops().iter().any(|op| op == "CreatePull"));
+}
+
+#[test]
+fn someone_elses_of_the_branch_or_a_refusal_leaves_it_local() {
+    let other: Answer = ("FindPull", &["push_find_pull_other.json"], 200);
+    let refused: Answer = ("CreatePull", &["push_create_pull_refused.json"], 200);
+    for (answers, why) in [
+        (vec![REPO, other], "#12 is already open for work"),
+        (vec![REPO, FIND_NONE, refused], "No commits between main and work"),
+    ] {
+        let mut world = World::to_publish("Adds a line.");
+        let before = world.review();
+        world.start(&answers, None);
+        let left = world.drained();
+        assert_eq!(left.iter().map(|row| row.error.as_deref()).collect::<Vec<_>>(), [Some(why)]);
+        assert_eq!(world.review(), before);
+    }
+}
+
+#[test]
+fn an_image_in_the_summary_goes_up_before_the_pull_request_is_made() {
+    let mut world = World::to_publish("Look: ![shot.png](<files/ab12/shot.png>)");
+    world.keep("shot.png", b"png");
+    world.start(&[REPO, UPLOAD, FIND_NONE, ("CreatePull", &["push_create_pull_refused.json"], 200)], None);
+    world.drained();
+    let asked = world.asked();
+    let sent = asked.rsplit("CreatePull").next().unwrap();
+    assert!(sent.contains("user-attachments/assets/11111111") && !sent.contains("files/ab12"), "{sent}");
 }

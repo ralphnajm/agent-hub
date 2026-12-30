@@ -29,7 +29,7 @@ pub struct Hunk {
 
 impl Hunk {
     /// The `(start, count)` ranges of the old and new sides from the header.
-    fn ranges(&self) -> ((u32, u32), (u32, u32)) {
+    pub(crate) fn ranges(&self) -> ((u32, u32), (u32, u32)) {
         parse_hunk_header(self.header.strip_prefix("@@ ").unwrap_or(&self.header))
     }
 }

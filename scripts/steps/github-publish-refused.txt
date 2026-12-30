@@ -1,0 +1,47 @@
+# Publishing a pull request whose branch has other commits on origin is refused, never forced: it stays local, says
+# why, and Retry goes through once the branch there is out of the way.
+# setup: git clone -q --bare "$REPO" "$XDG/../origin.git" && mkdir -p "$XDG/state" && printf '%s\n' "$XDG/../origin.git" > "$XDG/state/github-remote"
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../origin.git.insteadOf" https://github.com/fixture/demo.git
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# setup: git clone -q "$XDG/../origin.git" "$XDG/../theirs" && cd "$XDG/../theirs" && git checkout -qb work && git -c user.name=Pat -c user.email=pat@example.com commit -q --allow-empty -m Theirs && git push -q origin work
+click 835 444
+type publish the demo
+key Return
+item OK: publish the demo
+within 30 entity connection id=github repos.0.reachable=true
+sh python3 scripts/mcp-call.py "publish the demo" pull_request_open '{"target":"main","title":"Tell more of the demo","summary":"Two lines more."}' "Pull request PR-1 is open for the operator"
+click Pull requests
+click PR-1 Tell more of the demo
+text PR-1, current page
+sh git -C "$XDG/../origin.git" rev-parse work > "$XDG/state/theirs"
+click Publish to GitHub
+text Publish PR-1 to GitHub?
+click last Publish
+within 30 text Couldn't publish PR-1: origin has other commits on work
+# It's as it was, and can be published again.
+text Publish to GitHub
+text Approve
+enabled Approve
+settled
+shot refused
+sh test "$(git -C "$XDG/../origin.git" rev-parse work)" = "$(cat "$XDG/state/theirs")"
+sh test ! -e "$XDG/state/github-mutations.jsonl"
+sql SELECT json_extract(body, '$.remote') IS NULL FROM entities WHERE kind = 'review' => 1
+# With the properties hidden, it's in the menu.
+click Hide pull request properties
+click More actions
+text Publish to GitHub
+settled
+shot menu
+key Escape
+click Show pull request properties
+sh git -C "$XDG/../origin.git" update-ref -d refs/heads/work
+click Retry
+within 30 text Published PR-1 as demo#21
+within 30 entity review id=r1 remote.key=demo#21
+sh test "$(git -C "$XDG/../origin.git" rev-parse work)" = "$(git -C "$REPO" rev-parse work)"

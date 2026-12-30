@@ -1,15 +1,15 @@
 //! How a hosted item shows where it lives: its host's logo before its key on
 //! rows, and a row of its page's properties, which opens it on the host. A
-//! local item has neither.
+//! local item has neither, but where it can be put on one, a row that does.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _,
-    Styled as _, div,
+    App, Div, InteractiveElement as _, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::tooltip::Tooltip;
 
-use super::parts::property_row;
+use super::parts::{Selectable as _, property_row};
 use crate::ui::assets::host_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -51,6 +51,33 @@ pub fn host_row(
         .on_click(move |_, _, cx| cx.open_url(&url))
         .child(div().min_w_0().truncate().child(label))
         .child(icon(IconName::ExternalLink, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+}
+
+/// The row in that one's place, as tall, of a local item that can be put on `host`: `label`, for the caller to add
+/// what a click does to when it's `ready`, and `tip` when there's more to say.
+pub fn publish_row(
+    id: &'static str,
+    host: Host,
+    label: &'static str,
+    ready: bool,
+    tip: Option<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let muted = cx.theme().muted_foreground;
+    property_row(host_icon(host).size(IconSize::Md.px()).text_color(muted), cx)
+        .id(id)
+        .text(Text::Sm, cx)
+        .text_color(muted)
+        .aria_label(label)
+        .map(|row| {
+            if ready {
+                row.role(gpui::Role::Button).tab_index(0).cursor_pointer().selectable(false, cx)
+            } else {
+                row.role(gpui::Role::Status)
+            }
+        })
+        .when_some(tip, |row, tip| row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
+        .child(div().min_w_0().truncate().child(label))
 }
 
 /// A ticket's key as rows show it: its host's mark when it's hosted, then its key there (or `AH-N`).

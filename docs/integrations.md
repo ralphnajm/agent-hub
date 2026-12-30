@@ -323,8 +323,9 @@ action also queues the effect, so the two commit together.
 | `github` | `pr.review` | A submitted round: the verdict, the summary, the threads it starts and its replies, without its private comments |
 | `github` | `pr.thread.reply`, `pr.thread.resolve`, `pr.thread.unresolve` | `Op::ReviewComment` by the operator, or by a bot or agent with `for_operator` (`Op::ForOperator`), unless it's private; a bot's resolve without it is refused, but for a private thread's, which queues nothing |
 | `github` | `pr.merge`, `pr.close` | Merge and Close, operator only |
-| `github` | `pr.update` (title, description) | Edits (not built yet) |
-| `github` | `pr.create` | Publishing a local pull request (section 6) |
+| `github` | `pr.edit` (title, description) | Edits, one field each |
+| `git_push` | `branch.push` | The operator's Publish to GitHub (section 6) |
+| `github` | `pr.create` | The acknowledgement of `branch.push` |
 
 A payload names the item and the field and carries the value. It never carries a token.
 
@@ -717,12 +718,13 @@ Tickets and projects could once move to Linear; a ticket that did keeps its `AH-
 still opens by it. Deleting a hosted item here archives it on the host (`issue.update` archived,
 `pr.close`), after a confirm that names the host.
 
-**Publishing a pull request: later, one way.**
+**Publishing a pull request: one way.** *Built (ticket 13).*
 
-- **Publish to GitHub** on a local pull request's page. Queues `pr.create` (base, head, title,
-  summary). The branch has to be on the remote first: the git connector pushes the head branch to
-  `origin`, which is new for the app and is done only on this explicit action (question 5). The
-  pull request keeps its threads; the open ones are sent as one review.
+- **Publish to GitHub** on a local pull request's page, the operator's alone, after a question that says where it goes
+  and how many comments go and stay. It pushes the head branch to `origin` (`branch.push`; only on this action, and only
+  that branch: question 5), then makes the pull request (`pr.create`: base, head, title, summary). It keeps its id, and
+  so its old key. The operator's open threads on files are sent as one review; everything else said on it stays here,
+  private.
 
 ## 7. Auth and settings
 
@@ -1007,6 +1009,11 @@ detail is.
   local one's page pushes its head branch to `origin` through the git connector (only on this
   action), queues `pr.create` with the base, head, title and summary, sends its open threads as
   one review, and turns the same pull request into the hosted one, `PR-N` kept as an alias.
+- **Built:** Dec 30. Differences from the plan: `remote` is set only once GitHub has made the pull request, as
+  `host()` is GitHub from the moment there's a remote, and a refusal would have to undo it. The push has a connector of
+  its own (`git_push`), and its acknowledgement queues `pr.create`, since two connectors have no order between them. Only
+  the operator's own words are sent, as section 9 has it for bots and agents. The row keeps its id (`r12`), so `PR-12` and
+  `CR-12` resolve without an alias; search looks at the key it had too. Commits made after it aren't pushed.
 - **Depends on.** 12.
 - **Size.** M.
 

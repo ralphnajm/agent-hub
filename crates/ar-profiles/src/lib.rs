@@ -20,8 +20,12 @@ use github::Account;
 
 /// The GitHub repository a folder's `origin` is, as `owner/name`, if it's on github.com.
 pub fn github_repository(folder: &Path) -> Option<String> {
-    let repository = github::origin(folder)?;
-    Some(format!("{}/{}", repository.owner, repository.name))
+    Some(github::origin(folder)?.full_name())
+}
+
+/// The repository on GitHub (`owner/name`) a remote's address `url` is of, if it's one there.
+pub fn repository_at(url: &str) -> Option<String> {
+    Some(github::parse_remote(url)?.full_name())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

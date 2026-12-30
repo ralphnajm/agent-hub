@@ -1,0 +1,17 @@
+{
+  "data": {
+    "createPullRequest": {
+      "pullRequest": {
+        "id": "PR_demo_18",
+        "number": 18,
+        "url": "https://github.com/fixture/demo/pull/18",
+        "title": "A local change",
+        "body": "Adds a line.\n\n<!-- agent-hub:nonce-fixture -->",
+        "createdAt": "2026-12-12T09:00:00Z",
+        "updatedAt": "2026-12-12T09:00:01Z",
+        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  }
+}

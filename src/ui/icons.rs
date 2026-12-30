@@ -90,7 +90,6 @@ icon_names! {
     Command => "terminal",
     Copy => "copy",
     CornerDownRight => "arrow-elbow-down-right",
-    Crown => "crown-simple",
     Cube => "cube",
     Download => "download-simple",
     Ellipsis => "dots-three",

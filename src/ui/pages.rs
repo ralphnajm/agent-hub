@@ -481,7 +481,7 @@ impl WorkspaceView {
         let page = match step {
             PageStep::Ticket { id } => self.render_ticket(TaskId(*id), window, cx),
             PageStep::PullRequest { .. } => self.review_page().cloned().map(|screen| {
-                screen.update(cx, |screen, _| screen.one_column = one_column);
+                screen.update(cx, |screen, _| screen.properties_below = one_column);
                 screen.into_any_element()
             }),
             PageStep::Document { key } => {

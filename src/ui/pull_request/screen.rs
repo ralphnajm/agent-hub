@@ -713,7 +713,7 @@ pub struct PullRequestScreen {
     overview_scroll: ScrollHandle,
     keep_place: KeepPlace,
     /// Its properties come under the Overview's stream, where there's no room beside it.
-    pub one_column: bool,
+    pub properties_below: bool,
     add_drag: Rc<AddDrag>,
     /// The search of the changes, while its bar is open.
     find: Option<find::Find>,
@@ -838,7 +838,7 @@ impl PullRequestScreen {
             scroll_selection: Rc::default(),
             overview_scroll: ScrollHandle::new(),
             keep_place: KeepPlace::default(),
-            one_column: false,
+            properties_below: false,
             add_drag: Rc::default(),
             find: None,
             focus: cx.focus_handle(),
@@ -1840,7 +1840,7 @@ impl PullRequestScreen {
     /// What the top bar has on the right: the checks, and hiding the properties.
     pub fn header_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let checks = self.render_checks_button(cx).map(IntoElement::into_any_element);
-        let properties = (!self.one_column)
+        let properties = (!self.properties_below)
             .then(|| pane_toggle(Pane::ReviewProperties, Side::Right, "pull request properties").into_any_element());
         checks.into_iter().chain(properties).collect()
     }
@@ -2963,7 +2963,7 @@ impl PullRequestScreen {
         }
         let scroll = div().id("review-overview").size_full().overflow_y_scroll().track_scroll(&self.overview_scroll);
         let properties = self.render_properties(task, now, cx);
-        if self.one_column {
+        if self.properties_below {
             body = body.pb_2();
             let properties = properties.w_full().px_4();
             return keep

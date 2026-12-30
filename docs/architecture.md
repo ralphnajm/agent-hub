@@ -294,6 +294,33 @@ keeps the previous file and atomically replaces the launch path. The app quits t
 shutdown so the new image can launch with the same arguments. Installable GitHub releases contain
 only the Linux x86-64 AppImage.
 
+### The Claude Agent SDK
+
+Claude Code's adapter (`agent-hub-acp claude`) needs Anthropic's Claude Agent SDK, which the app may not pass on, so
+the app downloads it from Anthropic's npm package for users who have Claude Code.
+[`adapters/README.md`](../adapters/README.md) has the contract with the adapter, and `adapters/claude-agent-sdk.json`
+pins the version, address and SHA-512, compiled into the app.
+
+[`ar-claude-sdk`](../crates/ar-claude-sdk) keeps it in `claude-agent-sdk/<version>` in the data folder. It downloads
+with `ar-http` (so `curl`, with the proxy the environment names), checks the SHA-512 before reading anything of the
+archive, refuses one with a link or a path outside `package/` before writing any of it, unpacks into `.partial-…`
+beside the folder and renames it into place. Nothing of the package is run. An `Sdk` holds a shared lock on
+`<version>.lock` for as long as it's kept, and another version's folder is removed only once nobody holds its lock.
+
+[`src/claude_sdk.rs`](../src/claude_sdk.rs) runs it. `SdkConnector` is on the sync engine only while Claude Code is
+among the installed agents: without it nothing is asked for, and setting its Command or a detection that finds it starts
+the engine again with it. It tries at once, then again by itself, every 5 to 30 seconds without a connection and after 1
+minute to 1 hour when it failed in another way; once it's there it looks every hour. Whoever starts an agent on the
+adapter awaits `claude_sdk::ready`, which answers at once when the SDK is there and otherwise waits for the one download
+under way or starts it, on a thread of its own; dropping the future ends its download. While the SDK isn't there, a
+`claude_sdk_pending` entity says that it's downloaded or why it couldn't be, and Settings > Models has a row for it. A
+try by itself leaves a failure said until one works, so the row doesn't flicker. Chats on Claude Code don't run through
+the adapter yet, so nothing but that row waits on it.
+
+In the UI checks the pinned version is there from the start, and `AR_TEST_CLAUDE_SDK_PIN` (debug builds) names another
+pin, served by `scripts/fake-npm.py`.
+`cargo test -p ar-claude-sdk -- --ignored` downloads the real one and starts the adapter with it.
+
 ## Workspace crates
 
 The dependencies column lists direct dependencies within this workspace.
@@ -303,6 +330,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, branches and other refs (`refs`), the commit graph (`graph`) and the search of its commits (`search`), one commit in full (`commit`), what isn't committed (`working`), changes and diffs, file indexing and path matching, finding text in files for the global search (`grep`, a `git grep` run on demand, with no index), filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
+| [`ar-claude-sdk`](../crates/ar-claude-sdk) | The Claude Agent SDK, downloaded from npm by its pin, checked, unpacked and kept by version. See [The Claude Agent SDK](#the-claude-agent-sdk). | `ar-http` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
 | [`ar-pi`](../crates/ar-pi) | Agent Hub's own agent: the messages of its helper (`helper/`, see [Agent Hub's own agent](#agent-hubs-own-agent)), typed (`wire`), and their translation to and from `ar-agents`: one process per turn. | `ar-agents` |
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-store`, `ar-tasks` |
@@ -315,7 +343,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-doc`](../crates/ar-doc) | The document model behind the rich-text editor (`ui::doc_editor`): a document as a flat list of blocks (paragraphs, headings, list items, quotes, code, rules; tables, HTML and the rest ride along as source) with inline marks, read from Markdown (`parse`) and written back (`serialize`), and an `Editor`: a document with a selection, undo history, and the editing operations (typing, Markdown shortcuts, Enter, Backspace, marks, links, indent, copy and paste). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-data`, `ar-store`, `ar-tasks` |
 | [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: no agent offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-pi`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-video`, `ar-voice` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-claude-sdk`, `ar-codex`, `ar-pi`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-video`, `ar-voice` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
@@ -2843,6 +2871,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there; the events waiting for each in `automation_pending`) and no longer written. Triggers from before events had filters are converted as they're read | 1 |
 | `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the plans' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state, the processes agents start (not their output), profiles and [how the app is used](#how-the-app-is-used); other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs), [data migrations](../src/migrations) |
+| `~/.local/share/agent-hub/claude-agent-sdk/<version>/`, `<version>.lock` | [The Claude Agent SDK](#the-claude-agent-sdk) as npm has it, and the lock of those that use it; downloaded again if it's gone | npm's version |
 | `~/.local/share/agent-hub/mcp-secrets.json` | The values of the MCP servers' environment variables and headers, only where there's no system keyring to keep them in; mode 0600 | Unversioned |
 | `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |
 | `~/.local/share/agent-hub/chatgpt-sign-in.new.json`, `chatgpt-sign-in.json` | The [ChatGPT sign-in](#gpt-on-the-chatgpt-plan): one waiting to be kept, and the kept one where there's no system keyring; mode 0600 | 1 |

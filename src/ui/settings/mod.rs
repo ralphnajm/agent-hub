@@ -8,6 +8,7 @@ mod controls;
 mod integrations;
 pub(crate) use controls::keys_element;
 mod page;
+mod sdk;
 mod sections;
 mod subscriptions;
 mod usage;

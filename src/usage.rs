@@ -9,6 +9,7 @@ use std::sync::{Arc, PoisonError};
 
 use gpui::{App, AppContext as _, Context, Entity, Global};
 
+use crate::claude_sdk::SdkConnector;
 use crate::clock::now;
 use crate::connectors::{AgentConnector, PlanConnector, SharedAgent};
 use crate::data::{self, Live};
@@ -18,6 +19,7 @@ use ar_pi::account::Account as _;
 use ar_tasks::routing::Vendor;
 
 use crate::ui::workspace::Catalog;
+use ar_data::sync::Connector;
 use ar_data::usage::{self as stored, PlanUsage, ResetAttempt, UsageAction};
 use ar_data::{Actor, Hub};
 use ar_store::settings;
@@ -175,7 +177,9 @@ impl UsageBook {
             data::run_connectors(
                 move || {
                     let plans = PlanConnector::all(&shared);
-                    AgentConnector::all(shared).into_iter().chain(plans).collect()
+                    let sdk = SdkConnector::of(&shared, data::database().clone());
+                    let sdk = sdk.map(|sdk| Box::new(sdk) as Box<dyn Connector>);
+                    AgentConnector::all(shared).into_iter().chain(plans).chain(sdk).collect()
                 },
                 cx,
             );

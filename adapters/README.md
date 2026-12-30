@@ -12,7 +12,8 @@ nor Bun, made of the two official adapters, unchanged.
 
 Claude's adapter needs the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview), whose terms don't
 clearly let us pass it on. So none of its code is in the program, the AppImage or this repository: the app downloads
-it from npm for users who have Claude Code. The app's downloader isn't built yet. This is what it and `sdk.ts` agree on:
+it from npm for users who have Claude Code (`crates/ar-claude-sdk`, `src/claude_sdk.rs`). This is what it and `sdk.ts`
+agree on:
 
 - **What to fetch** is in [`claude-agent-sdk.json`](claude-agent-sdk.json), and nowhere else: `package`, `version`, `url`
   (npm's `.tgz`) and `integrity` (npm's: `sha512-` and the archive's SHA-512 in base64). The build reads it too, so the

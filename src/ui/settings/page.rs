@@ -35,9 +35,6 @@ use ar_store::storage_sweep::StorageAction;
 /// The group of General the user's profile shows under, after its settings.
 const PROFILE: &str = "Profile";
 
-/// The groups that draw something after their settings: the profile.
-const EXTRAS: [&str; 1] = [PROFILE];
-
 /// A text field of a text or path setting.
 pub(super) enum Field {
     Line(Entity<InputState>),
@@ -103,6 +100,10 @@ pub struct SettingsPage {
     pub(super) confirming: Option<&'static str>,
     /// What the last sweep of the scratch pads found, and whether the user had it clean up.
     pub(super) scratch_pads: Entity<crate::data::Live<ScratchPads>>,
+    /// What Claude Code still needs, while it's downloaded or couldn't be.
+    pub(super) sdk: Entity<crate::data::Live<Option<crate::claude_sdk::Pending>>>,
+    /// Whether that has had a row since the tab opened: it keeps its place then, so nothing moves.
+    pub(super) sdk_shown: bool,
     /// The setting the search jumped to.
     pub(super) highlight: Option<&'static str>,
     scroll: ScrollHandle,
@@ -126,6 +127,11 @@ impl SettingsPage {
         crate::integrations::read_soon(cx);
         let connections = super::sections::watch_connections(cx);
         let scratch_pads = super::sections::watch_scratch_pads(cx);
+        let sdk = crate::data::Live::new(
+            &[<crate::claude_sdk::Pending as ar_data::Entity>::KIND],
+            crate::claude_sdk::pending,
+            cx,
+        );
         let browser = cx.new(super::browser::BrowserRow::new);
         let mut subscriptions = vec![
             cx.subscribe_in(&search, window, |this, search, event: &InputEvent, window, cx| match event {
@@ -147,6 +153,7 @@ impl SettingsPage {
             cx.observe(&tokens, |_, _, cx| cx.notify()),
             cx.observe(&connections, |_, _, cx| cx.notify()),
             cx.observe(&scratch_pads, |_, _, cx| cx.notify()),
+            cx.observe(&sdk, |_, _, cx| cx.notify()),
             cx.observe(&browser, |_, _, cx| cx.notify()),
         ];
         if let Some(changes) = changes(cx) {
@@ -226,6 +233,8 @@ impl SettingsPage {
             conflict: None,
             confirming: None,
             scratch_pads,
+            sdk,
+            sdk_shown: false,
             highlight: None,
             scroll: ScrollHandle::new(),
             sizes: HashMap::new(),
@@ -382,7 +391,7 @@ impl SettingsPage {
             let mut drawn: Vec<&str> = Vec::new();
             for before in schema::of_tab(def.tab).take(index) {
                 let group = before.group.as_deref();
-                if let Some(group) = group.filter(|group| EXTRAS.contains(group) && before.group != def.group)
+                if let Some(group) = group.filter(|group| self.has_extras(group, cx) && before.group != def.group)
                     && !drawn.contains(&group)
                 {
                     drawn.push(group);
@@ -399,6 +408,7 @@ impl SettingsPage {
 
     pub fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.sdk_shown = false;
         // The MCP servers screen opens anew, and asks the agents how they're doing.
         self.servers_view = None;
         crate::ui::places::store().update(|state| state.settings_tab = tab);
@@ -591,10 +601,16 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    /// Whether `group` draws something after its settings, as its tab opens.
+    fn has_extras(&self, group: &str, cx: &App) -> bool {
+        group == PROFILE || (group == Provider::Claude.name() && self.sdk_pending(cx).is_some())
+    }
+
     /// What `group` draws after its settings, as one element, if anything.
     fn render_group_extras(&mut self, group: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         match group {
             PROFILE => Some(self.render_profile(cx)),
+            group if group == Provider::Claude.name() => self.render_sdk(cx),
             _ => None,
         }
     }

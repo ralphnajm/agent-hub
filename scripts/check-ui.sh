@@ -100,6 +100,8 @@ GITCONFIG
 }
 JSON
         XDG="$dir/xdg" "$root/scripts/ui-agents.py" hub --stand-in
+        # What the app downloads for Claude Code is there already: no check reaches npm.
+        XDG="$dir/xdg" "$root/scripts/fake-npm.py" seed
         # A port of this case's own, for a stand-in server a steps file starts.
         FREE_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
         export FREE_PORT

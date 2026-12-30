@@ -17,6 +17,7 @@ anyhow.workspace = true
 semver = { version = "1.0.28", features = ["serde"] }
 ar-agents = { path = "crates/ar-agents" }
 ar-claude = { path = "crates/ar-claude" }
+ar-claude-sdk = { path = "crates/ar-claude-sdk" }
 ar-codex = { path = "crates/ar-codex" }
 ar-pi = { path = "crates/ar-pi" }
 ar-data = { path = "crates/ar-data" }

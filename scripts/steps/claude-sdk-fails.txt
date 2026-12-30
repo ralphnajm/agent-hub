@@ -1,0 +1,30 @@
+# A download for Claude Code that fails says so in its row in Settings, with a way to try again, which says how it went.
+# At 900px. npm is scripts/fake-npm.py, which sends another file than the one expected.
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=700); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+# setup: "$ROOT/scripts/fake-npm.py" pin "$FREE_PORT" "$XDG/npm" && touch "$XDG/npm/wrong"
+# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-npm.py" serve "$FREE_PORT" "$XDG/npm" > /dev/null 2>&1 < /dev/null &
+# env: AR_TEST_CLAUDE_SDK_PIN=$XDG_STATE_HOME/../npm/pin.json
+# env: AR_TEST_SETTINGS=models
+text Search settings
+within 20 textmatch Claude Code add-on · Couldn't download it from Anthropic, through npm: it isn't the file expected
+settled
+shot failed
+click Try the add-on again
+within 20 textmatch Claude Code add-on not downloaded\. Couldn't download it from Anthropic.*
+text Try the add-on again
+settled
+shot failed-again
+nofile $XDG/data/agent-hub/claude-agent-sdk/0.0.1/sdk.mjs
+# It waits for a slow npm, and what it comes to takes the failure's place.
+sh rm "$XDG/npm/wrong" && touch "$XDG/npm/hold"
+click Try the add-on again
+text Downloading the add-on
+shot trying
+sh rm "$XDG/npm/hold"
+within 20 text Claude Code add-on downloaded
+notext Claude Code add-on not downloaded. Couldn't download it from Anthropic, through npm: it isn't the file expected
+notext Try the add-on again
+file $XDG/data/agent-hub/claude-agent-sdk/0.0.1/sdk.mjs export
+settled
+shot downloaded
+sh pkill -f "fake-npm.py serve $FREE_PORT " || true

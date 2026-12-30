@@ -82,6 +82,12 @@ impl Request {
         Self { method, file: Some(file.into()), timeout: UPLOAD_TIMEOUT, ..Self::get(url) }
     }
 
+    /// A GET of the public file at `url`, of `max` bytes at most, for [`Http::send_bytes_until`]. It may
+    /// take as long as an upload while bytes keep coming.
+    pub fn download(url: impl Into<String>, max: u64) -> Self {
+        Self { timeout: UPLOAD_TIMEOUT, max_bytes: Some(max), ..Self::get(url) }
+    }
+
     #[must_use]
     pub fn authorization(mut self, value: impl Into<String>) -> Self {
         self.authorization = Some(value.into());
@@ -356,6 +362,11 @@ impl Http {
     /// status. The [`Response`]'s own body is left empty.
     pub fn send_bytes(&self, request: &Request) -> Result<(Response, Vec<u8>), Error> {
         self.exchange(request)
+    }
+
+    /// [`Self::send_bytes`], ending `curl` when `stop` turns true.
+    pub fn send_bytes_until(&self, request: &Request, stop: &dyn Fn() -> bool) -> Result<(Response, Vec<u8>), Error> {
+        self.exchange_until(request, stop)
     }
 
     /// [`Self::send`], ending `curl` when `stop` turns true: for a slow upload, which must not

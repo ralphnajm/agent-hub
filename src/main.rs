@@ -7,6 +7,7 @@ mod bot_keys;
 mod browser;
 mod chatgpt;
 mod checks;
+mod claude_sdk;
 mod clock;
 mod config;
 mod connectors;

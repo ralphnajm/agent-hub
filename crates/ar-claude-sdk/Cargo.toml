@@ -1,0 +1,23 @@
+[package]
+name = "ar-claude-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Downloads the Claude Agent SDK that Claude Code's adapter needs, from Anthropic's npm package"
+license = "MIT"
+publish = false
+
+[dependencies]
+ar-http = { path = "../ar-http" }
+base64.workspace = true
+flate2 = "1.1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+# Reads the archive's entries; it never writes any, so nothing it extracts by itself is used.
+tar = { version = "0.4.47", default-features = false }
+tempfile.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

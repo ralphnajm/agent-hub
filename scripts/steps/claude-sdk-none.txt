@@ -1,0 +1,22 @@
+# Without Claude Code nothing is downloaded for it. Once its command is set, it is. npm is scripts/fake-npm.py.
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); del s["agent_defaults"]["claude"]; p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+# setup: "$ROOT/scripts/fake-npm.py" pin "$FREE_PORT" "$XDG/npm"
+# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-npm.py" serve "$FREE_PORT" "$XDG/npm" > /dev/null 2>&1 < /dev/null &
+# env: AR_TEST_CLAUDE_SDK_PIN=$XDG_STATE_HOME/../npm/pin.json
+# env: AR_TEST_SETTINGS=models
+text Search settings
+text Account · Claude Code isn't installed
+# The connectors run by now.
+within 20 sql SELECT count(*) > 0 FROM connectors => 1
+wait 3000 # nothing should happen
+nofile $XDG/npm/asked
+noentity claude_sdk_pending
+notext Claude Code add-on · Downloading from Anthropic, through npm
+sh ln -s "$PWD/scripts/fake-claude.py" "$XDG/claude" && printf %s "$XDG/claude" > "$XDG/command"
+copy UTF8_STRING $XDG/command
+click Found on PATH
+key ctrl+v
+within 30 file $XDG/npm/asked sdk.tgz
+within 20 file $XDG/data/agent-hub/claude-agent-sdk/0.0.1/sdk.mjs export
+within 20 noentity claude_sdk_pending
+sh pkill -f "fake-npm.py serve $FREE_PORT " || true

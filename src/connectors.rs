@@ -213,7 +213,7 @@ impl Connector for AgentConnector {
     }
 }
 
-fn detected(agent: &SharedAgent) -> DetectedAgent {
+pub fn detected(agent: &SharedAgent) -> DetectedAgent {
     agent.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 

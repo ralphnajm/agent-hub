@@ -395,11 +395,12 @@ fn the_data_layer_keeps_plans_with_their_tasks() {
 #[test]
 fn a_planner_that_fails_tells_the_ticket_owner() {
     let failed = sync::ThreadEvent::Failed { error: "boom".into() };
-    // An operator's ticket: a notification.
+    // An operator's ticket: an entry of their inbox.
     let mut tasks = Tasks::default();
     let id = planning(&mut tasks, Assignee::operator());
     let told = sync::thread_notices(&tasks, &planner_thread(), &failed, |_| false);
-    assert!(told.contains(&Effect::AgentFailed(id)), "{told:?}");
+    let agent = Effect::AgentFailed { task: id, thread: planner_thread(), error: "boom".into() };
+    assert!(told.contains(&agent), "{told:?}");
     // A bot's ticket: the bot's notices say what failed.
     let mut tasks = Tasks::default();
     let id = planning(&mut tasks, Assignee::Bot { id: "planner".into() });

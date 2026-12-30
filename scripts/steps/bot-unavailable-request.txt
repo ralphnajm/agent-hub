@@ -1,7 +1,7 @@
 # A bot whose agent is gone can't take what its worker asks: the request
 # waits on the worker, never on the operator. The bot's row says it needs them
-# and why, one notification says it too, and the ticket waits on the bot. With
-# the agent there again, the request reaches the bot by itself.
+# and why, one entry of the inbox says it too, and the ticket waits on the bot. With
+# the agent there again, the request reaches the bot by itself, and the entry is read.
 # setup: "$ROOT/scripts/ui-agents.py" codex claude
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"codex","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan the work.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click Conversations
@@ -16,6 +16,9 @@ sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Pick a c
 # Codex goes, then the worker asks.
 sh AGENT=/nowhere/codex python3 -c "import os, sqlite3; db = sqlite3.connect(os.environ['HUB']); db.execute(\"UPDATE entities SET body = json_set(body, '$.value.codex.path', ?) WHERE kind = 'settings' AND id = 'agent_defaults'\", [os.environ['AGENT']]); db.commit()"
 restart
+# Away from the bot's chat, which says it too.
+click Tickets
+text Display options
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
 within 28 log Desktop notification: Hubie: Codex isn't installed: AH-1 waits on Hubie
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Pick a colour') AND body LIKE '%"asking":%' => 1
@@ -30,15 +33,21 @@ click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Pick a colour
 text Work: Waiting on Hubie
 shot ticket
-# Still waiting after a restart, which says so again: nothing was lost.
+entity inbox_entry what.type=unavailable by.id=hubie unread=false n=1
+# Still waiting after a restart, which tells nothing again.
 restart
 text Work: Waiting on Hubie
+# Nothing to wait for: this checks that nothing more comes.
+wait 3000
+sh test "$(cat "$XDG"/state/agent-hub/logs/* | grep -c 'Desktop notification: Hubie')" = 1
+entity inbox_entry what.type=unavailable by.id=hubie n=1
 nolog Asked the bot what its thread asks
 # There again, the bot gets the request by itself.
 sh AGENT="$PWD/scripts/fake-codex.py" python3 -c "import os, sqlite3; db = sqlite3.connect(os.environ['HUB']); db.execute(\"UPDATE entities SET body = json_set(body, '$.value.codex.path', ?) WHERE kind = 'settings' AND id = 'agent_defaults'\", [os.environ['AGENT']]); db.commit()"
 restart
 within 28 log Asked the bot what its thread asks
 within 28 item A thread working for you waits on you.
+entity inbox_entry what.type=unavailable by.id=hubie unread=false n=1
 click Conversations
 shot asked
 nolog Desktop notification: Task AH-1: Pick a colour

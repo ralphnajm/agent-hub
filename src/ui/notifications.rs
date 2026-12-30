@@ -1,13 +1,13 @@
-//! Unseen thread activity and desktop notifications. What a thread asks and an
-//! agent that stopped or failed notify the operator here; news about tickets and
-//! pull requests comes from the inbox (`inbox.rs`). Ordinary turns mark the
-//! thread unread for the operator, whose it is. A bot's threads do neither:
+//! Unseen thread activity, and desktop notifications. What a chat asks, and a bot that
+//! needs the operator, become entries of the inbox (`inbox.rs`), which notifies of all
+//! its news through [`WorkspaceView::desktop_notify`]. Ordinary turns mark the
+//! thread unread for the operator, whose it is. A bot's workers do neither:
 //! what they ask and say is the bot's to hear.
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use gpui::{App, AppContext as _, Context, IntoElement, Styled as _, Window, div, px};
+use gpui::{App, AppContext as _, Context, IntoElement, Styled as _, div, px};
 use gpui_component::ActiveTheme as _;
 
 use ar_agents::Prompt;
@@ -17,12 +17,10 @@ use ar_store::threads::Participants;
 use ar_store::ui_state::PageStep;
 use ar_tasks::events::InThread;
 use ar_tasks::inbox::Subject;
-use ar_tasks::{Actor, Party, TaskId, ThreadRef, sync::ThreadEvent};
+use ar_tasks::{Actor, Party, ThreadRef, sync::ThreadEvent};
 
 use super::board::Rail;
 use super::requests::Routed;
-use super::thread_route::Route;
-use super::trail;
 use super::workspace::WorkspaceView;
 use crate::runner::ThreadRunner;
 
@@ -36,22 +34,6 @@ fn thread_unread(repo: &Path, id: &str) -> bool {
 
 fn unread_for_user(participants: Option<&Participants>, unread: bool) -> bool {
     unread && participants.is_some_and(Participants::has_operator)
-}
-
-/// What a desktop notification opens when it's clicked.
-pub(super) enum Opens {
-    Thread(ThreadRef),
-    Task(TaskId),
-    /// An entry of the inbox.
-    Entry(Subject),
-}
-
-/// What the agent asks in a prompt, in its notification.
-fn prompt_reason(prompt: Option<&Prompt>) -> &'static str {
-    match prompt {
-        Some(Prompt::Questions { .. }) => "The agent has a question",
-        None => "The agent is waiting for permission",
-    }
 }
 
 impl WorkspaceView {
@@ -113,7 +95,7 @@ impl WorkspaceView {
         self.chats.get(&bot.thread)
     }
 
-    fn visible_thread<'a>(&'a self, cx: &'a App) -> Option<&'a ThreadRunner> {
+    pub(super) fn visible_thread<'a>(&'a self, cx: &'a App) -> Option<&'a ThreadRunner> {
         Some(self.visible_chat()?.read(cx).runner().read(cx))
     }
 
@@ -131,6 +113,9 @@ impl WorkspaceView {
         }
     }
 
+    /// Tells who's asked of what `runner`'s agent newly waits on, as its item at `index` changed; and
+    /// the inbox, once nothing waits on the operator any more. `requests` are those told of, by their
+    /// items' places in the conversation.
     pub(super) fn thread_prompt(
         &mut self,
         runner: &gpui::Entity<ThreadRunner>,
@@ -140,20 +125,40 @@ impl WorkspaceView {
     ) {
         let entity = runner;
         let runner = runner.read(cx);
-        let Some(Item::Tool(tool)) = runner.transcript.items.get(index) else {
-            requests.retain(|at, _| *at < runner.transcript.items.len());
-            return;
-        };
-        let ToolStatus::Asking(request) = &tool.status else {
-            requests.remove(&index);
-            return;
-        };
-        if requests.get(&index) == Some(&request.id) {
+        let thread = ThreadRef { repo: runner.cwd().into(), id: runner.id().into() };
+        let (items, offset) = (&runner.transcript.items, runner.transcript.offset);
+        if !requests.is_empty() && runner.works_for().is_none() && !runner.asks_operator() {
+            let cut_short = requests.keys().any(|at| {
+                let item = at.checked_sub(offset).and_then(|at| items.get(at));
+                matches!(item, Some(Item::Tool(tool)) if tool.status == ToolStatus::Interrupted)
+            });
+            requests.clear();
+            self.settle_entry(&Subject::Thread(thread.id), !cut_short, cx);
             return;
         }
-        requests.insert(index, request.id.clone());
+        let at = offset + index;
+        let Some(Item::Tool(tool)) = items.get(index) else {
+            requests.retain(|at, _| *at < offset + items.len());
+            return;
+        };
+        let (request, live) = match &tool.status {
+            ToolStatus::Asking(request) => (request, true),
+            // Questions from before a restart, which the operator still answers.
+            ToolStatus::Held(request) if tool.asked.is_none() && runner.works_for().is_none() => (request, false),
+            _ => {
+                requests.remove(&at);
+                return;
+            }
+        };
+        if requests.get(&at) == Some(&request.id) {
+            return;
+        }
+        requests.insert(at, request.id.clone());
         let request = request.clone();
-        let thread = ThreadRef { repo: runner.cwd().into(), id: runner.id().into() };
+        if !live {
+            self.tell_asked(&thread, &request, cx);
+            return;
+        }
         // Here, once per request: `tell_request` is called again as whom it asks changes.
         let asks = match &request.prompt {
             Some(Prompt::Questions { questions }) => {
@@ -172,7 +177,6 @@ impl WorkspaceView {
         request: &ar_agents::PermissionRequest,
         cx: &mut Context<Self>,
     ) {
-        let reason = prompt_reason(request.prompt.as_ref());
         // Whom it went to, or will, isn't told of it twice.
         let bot_thread = match self.route_request(runner, thread, request, cx) {
             Routed::HandedOver => return,
@@ -186,10 +190,7 @@ impl WorkspaceView {
             }
             Routed::Operator => {
                 self.mark_unread(thread, cx);
-                if !self.thread_visible(thread, cx) {
-                    let title = self.thread_title(thread);
-                    self.desktop_notify(title, reason.to_owned(), Opens::Thread(thread.clone()), cx);
-                }
+                self.tell_asked(thread, request, cx);
                 None
             }
         };
@@ -220,35 +221,6 @@ impl WorkspaceView {
         }
     }
 
-    /// Tells the operator the agent of `thread` stopped without completing
-    /// its task: the thread is unread, and the task newly needs them.
-    pub(super) fn notify_stalled(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) {
-        self.mark_unread(thread, cx);
-        let Some(task) = self.tasks.tasks().executed_by(thread) else { return };
-        self.notify_task(task.id, "The agent stopped without completing it", cx);
-    }
-
-    /// Tells the operator something about `bot`, such as what it did to its own settings: a
-    /// desktop notification that opens the bot's thread (`home` is its folder).
-    pub(super) fn notify_bot_change(
-        &mut self,
-        bot: &ar_store::bots::Bot,
-        home: std::path::PathBuf,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let thread = ThreadRef { repo: home, id: bot.thread.clone() };
-        self.desktop_notify(bot.name.clone(), text.to_owned(), Opens::Thread(thread), cx);
-    }
-
-    pub(super) fn notify_task(&mut self, id: TaskId, reason: impl Into<String>, cx: &mut Context<Self>) {
-        if let Some(task) = self.tasks.tasks().get(id)
-            && !self.task_visible(id)
-        {
-            self.desktop_notify(format!("{}: {}", task.key(), task.title), reason.into(), Opens::Task(id), cx);
-        }
-    }
-
     fn thread_visible(&self, thread: &ThreadRef, cx: &App) -> bool {
         self.visible_thread(cx).is_some_and(|runner| runner.cwd() == thread.repo && runner.id() == thread.id)
     }
@@ -264,12 +236,6 @@ impl WorkspaceView {
             state.unread_threads.entry(thread.repo.clone()).or_default().insert(thread.id.clone());
         });
         cx.notify();
-    }
-
-    fn thread_title(&self, thread: &ThreadRef) -> String {
-        self.workspace
-            .thread(&thread.repo, &thread.id)
-            .map_or_else(|| "Agent Hub".to_owned(), |meta| meta.title.clone())
     }
 
     /// Tells each bot of the tickets newly assigned to it by someone else, as
@@ -300,14 +266,9 @@ impl WorkspaceView {
         }
     }
 
-    /// Whether the user is looking at task `id`'s page.
-    fn task_visible(&self, id: TaskId) -> bool {
-        self.ticket_on_top() == Some(id)
-    }
-
-    /// Shows a desktop notification, if the settings have them, which opens
-    /// what it's about when clicked.
-    pub(super) fn desktop_notify(&mut self, title: String, reason: String, opens: Opens, cx: &mut Context<Self>) {
+    /// Shows a desktop notification, if the settings have them, which opens the inbox's entry of
+    /// `subject` when it's clicked.
+    pub(super) fn desktop_notify(&self, title: String, reason: String, subject: Subject, cx: &mut Context<Self>) {
         if !super::settings::store().read(|settings| settings.general.desktop_notifications) {
             return;
         }
@@ -317,39 +278,15 @@ impl WorkspaceView {
             let opened = cx.background_spawn(desktop_notification(title, reason)).await;
             if opened {
                 let _ = window.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| match opens {
-                        Opens::Thread(thread) => this.open_notification(&thread, window, cx),
-                        Opens::Task(id) => {
-                            // A ticket with a review requested opens on the review.
-                            let review = this.open_review_of(id).map(trail::pull_request);
-                            this.open_fresh(review.unwrap_or_else(|| trail::ticket(id)), window, cx);
-                            cx.activate(true);
-                            window.activate_window();
-                        }
-                        Opens::Entry(subject) => {
-                            this.open_told(&subject, window, cx);
-                            cx.activate(true);
-                            window.activate_window();
-                        }
+                    let _ = this.update(cx, |this, cx| {
+                        this.open_told(&subject, window, cx);
+                        cx.activate(true);
+                        window.activate_window();
                     });
                 });
             }
         })
         .detach();
-    }
-
-    fn open_notification(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
-        let opened = match self.thread_route(thread, cx) {
-            Some(Route::Ticket(id)) => {
-                self.open_fresh(trail::ticket(id), window, cx);
-                true
-            }
-            _ => self.open_linked_thread(thread, window, cx),
-        };
-        if opened {
-            cx.activate(true);
-            window.activate_window();
-        }
     }
 }
 
@@ -426,6 +363,5 @@ mod tests {
         assert!(!unread_for_user(Some(&chat), false));
         assert!(!unread_for_user(Some(&worker), true));
         assert!(!unread_for_user(None, true));
-        assert_eq!(prompt_reason(None), "The agent is waiting for permission");
     }
 }

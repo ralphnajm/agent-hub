@@ -40,6 +40,7 @@ sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind
 wait 500
 notext Needs you
 shot quiet
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 0
 # The bot asks the user a question in its own thread: its row says so.
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
@@ -48,6 +49,7 @@ click 835 795                 # The message box, below the conversation
 type which colour, a question
 key Return
 text Your own answer
+entity inbox_entry what.type=asks by.id=watcher n=1
 click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
@@ -64,3 +66,4 @@ shot opened
 key 1 Return
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"asking":%' => 0
 notext Needs you
+sql SELECT json_extract(body, '$.waits') IS NULL FROM entities WHERE kind = 'inbox_entry' => 1

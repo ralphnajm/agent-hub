@@ -685,11 +685,6 @@ impl WorkspaceView {
             screen
         }))
     }
-
-    /// The open review of ticket `id`, if any.
-    pub(crate) fn open_review_of(&self, id: TaskId) -> Option<PullRequestId> {
-        self.tasks.tasks().open_review_of(id).map(|review| review.id)
-    }
 }
 
 #[cfg(debug_assertions)]

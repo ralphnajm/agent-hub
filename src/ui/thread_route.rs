@@ -80,7 +80,7 @@ impl WorkspaceView {
 
     /// Lets go of the operator's places in threads that are a bot's now, their
     /// tickets having been reassigned: another chat opens where one was open,
-    /// and none stays marked unread.
+    /// none stays marked unread, and none stays open in the inbox.
     pub(super) fn leave_bots_threads(&mut self, cx: &mut Context<Self>) {
         let unread: Vec<ThreadRef> = super::places::store().read(|state| {
             let threads = state.unread_threads.iter();
@@ -100,6 +100,7 @@ impl WorkspaceView {
                 state.unread_threads.retain(|_, ids| !ids.is_empty());
             });
         }
+        self.leave_bots_thread_in_inbox(cx);
         if !self.open_bots_threads(cx).is_empty() {
             let (window, view) = (self.window, cx.weak_entity());
             cx.defer(move |cx| {

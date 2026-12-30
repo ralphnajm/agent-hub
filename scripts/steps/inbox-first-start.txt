@@ -1,7 +1,9 @@
 # The first start with the inbox finds what asks the operator something then, all unread and untold: a
 # question and a plan, not a ticket that's only theirs. What they delete stays deleted at the next start.
+# env: AR_TEST_START=inbox
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Conversations
 click Hubie
 text Message Hubie
 sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Only theirs", "assignee": "operator", "status": "to_do"}' AH-1

@@ -859,3 +859,108 @@ fn entries_are_newest_first() {
     let at: Vec<i64> = bench.inbox().entries.iter().map(|entry| entry.at).collect();
     assert_eq!((at, bench.inbox().unread), (vec![30, 20, 10], 3));
 }
+
+fn thread_news(id: &str, what: What, excerpt: &str) -> InboxAction {
+    InboxAction::Happened(News {
+        subject: Subject::Thread(id.into()),
+        what,
+        by: None,
+        excerpt: excerpt.into(),
+        private: false,
+        place: None,
+        at: 5,
+    })
+}
+
+#[test]
+fn what_a_chat_asks_is_said_once_until_its_dealt_with() {
+    let bench = Bench::new();
+    let subject = Subject::Thread("t1".into());
+    let app = |action: InboxAction| bench.hub.apply(&DataActor::App, &action).unwrap();
+    let state = || (bench.entry(&subject).n, bench.entry(&subject).unread);
+    let settled = |dealt_with| InboxAction::Settled { subject: subject.clone(), dealt_with };
+    app(settled(true));
+    assert_eq!(bench.inbox(), Inbox::default(), "nothing to settle");
+    app(thread_news("t1", What::Asks, "Which\ncolor?"));
+    app(thread_news("t1", What::AsksToUse { tool: "Bash".into() }, "cargo test"));
+    assert_eq!(state(), (2, true));
+    // Asked again after a restart, also once it was looked at or deleted.
+    bench.act(&InboxAction::Read(subject.clone()));
+    app(thread_news("t1", What::Asks, "Which color?"));
+    app(thread_news("t1", What::AsksToUse { tool: "Bash".into() }, "cargo test"));
+    assert_eq!(state(), (2, false));
+    bench.act(&InboxAction::Delete(subject.clone()));
+    app(thread_news("t1", What::Asks, "Which color?"));
+    assert_eq!(bench.inbox(), Inbox::default());
+    // Dealt with, the same question is a new one.
+    app(settled(true));
+    app(thread_news("t1", What::Asks, "Which color?"));
+    assert_eq!(state(), (3, true));
+    // Cut short, it stays unread; answered, it doesn't.
+    app(settled(false));
+    assert_eq!(state(), (3, true));
+    app(settled(true));
+    assert_eq!(state(), (3, false));
+    // Only the app says so.
+    bench.hub.apply(&DataActor::Operator, &settled(true)).unwrap_err();
+    assert_eq!(subject.to_string().parse(), Ok(subject));
+}
+
+#[test]
+fn an_agent_that_goes_on_settles_only_its_own_news() {
+    let bench = Bench::new();
+    let id = bench.watched();
+    let subject = Subject::Ticket(id);
+    let settled = InboxAction::Settled { subject: subject.clone(), dealt_with: true };
+    bench.comment(hubie(), id, "Look");
+    bench.hub.apply(&DataActor::App, &settled).unwrap();
+    assert!(bench.entry(&subject).unread);
+    let failed = News {
+        subject: subject.clone(),
+        what: What::Failed,
+        by: Some(Actor::Agent { thread: ThreadRef { repo: "/work".into(), id: "t1".into() } }),
+        excerpt: "Overloaded".into(),
+        private: false,
+        place: None,
+        at: bench.hub.now(),
+    };
+    bench.hub.apply(&DataActor::App, &InboxAction::Happened(failed)).unwrap();
+    assert_eq!((bench.entry(&subject).n, bench.inbox().entries.len()), (2, 1), "it's the ticket's one entry");
+    bench.hub.apply(&DataActor::App, &settled).unwrap();
+    assert!(!bench.entry(&subject).unread);
+}
+
+#[test]
+fn a_chat_thats_a_bots_now_or_gone_has_no_entry() {
+    use ar_store::bots::BotAction;
+    use ar_store::thread_data::ThreadAction;
+    use ar_store::threads::{Participant, Participants, ThreadMeta};
+
+    let bench = Bench::new();
+    let app = |action: &dyn Action| bench.hub.apply(&DataActor::App, action).unwrap();
+    let save = |id: &str, who: Participant| {
+        let mut meta: ThreadMeta = serde_json::from_value(
+            serde_json::json!({"id": id, "agent": "claude", "title": id, "created": 1, "updated": 1}),
+        )
+        .unwrap();
+        meta.participants = Participants::started_by(who);
+        app(&ThreadAction::Save { repo: "/work".into(), meta });
+    };
+    let subjects = || bench.inbox().entries.into_iter().map(|entry| entry.subject.to_string()).collect::<Vec<_>>();
+    for id in ["a", "b"] {
+        save(id, Participant::Operator);
+        app(&thread_news(id, What::Asks, "Which?"));
+    }
+    app(&thread_news("hubie-home", What::Unavailable, "Codex is disabled"));
+    assert_eq!(subjects().len(), 3);
+    // Saved as it goes on, it stays.
+    save("a", Participant::Operator);
+    assert_eq!(subjects().len(), 3);
+    assert!(bench.hub.read(gone).unwrap().is_empty());
+    save("a", Participant::Bot("hubie".into()));
+    assert_eq!(subjects(), ["thread:hubie-home", "thread:b"]);
+    app(&ThreadAction::Delete { repo: "/work".into(), id: "b".into(), worktree: None });
+    assert_eq!(subjects(), ["thread:hubie-home"]);
+    app(&BotAction::Delete { id: "hubie".into(), at: 5 });
+    assert_eq!(subjects(), NONE);
+}

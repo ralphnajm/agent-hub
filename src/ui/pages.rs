@@ -188,7 +188,7 @@ impl WorkspaceView {
                 .is_some_and(|task| task.deleted == (*page == SectionPage::DeletedTickets)),
             PageStep::PullRequest { id } => self.tasks.tasks().review(PullRequestId(*id)).is_some(),
             PageStep::Document { key } => document_key(key).is_some_and(|key| self.documents.read(cx).has(key)),
-            PageStep::Thread(chat) => known(chat),
+            PageStep::Thread(chat) => known(chat) || self.runners.contains_key(&chat.id),
             PageStep::Process { id, .. } => match self.pages.processes.get(id) {
                 Some((log, _)) => log.read(cx).is_there(cx),
                 None => {
@@ -286,6 +286,22 @@ impl WorkspaceView {
         if self.go_back(window, cx) {
             self.pages.escape_spent.set(true);
         }
+    }
+
+    /// Stops what runs in the chat open from the inbox, as in Conversations, while the keys are in it:
+    /// voice input, the find bar, its turn; whether there was something. What it asks isn't stopped:
+    /// Escape leaves that for the list.
+    pub(super) fn stop_in_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(chat) = self.entry_chat_with_keys(window).cloned() else { return false };
+        let stopped = chat.update(cx, |chat, cx| {
+            chat.voice_cancel(cx)
+                || chat.close_find(window, cx)
+                || (!chat.runner().read(cx).asks_operator() && chat.stop_turn(cx))
+        });
+        if stopped {
+            self.pages.escape_spent.set(true);
+        }
+        stopped
     }
 
     /// Closes what's open over `section`'s own page, as something in it is picked.
@@ -408,7 +424,13 @@ impl WorkspaceView {
                 });
                 true
             }
-            PageStep::Thread(chat) => self.loaded_chat(&thread_ref(chat), window, cx).is_some(),
+            PageStep::Thread(chat) => {
+                // A bot's own chat runs as the bot.
+                if let Some(bot) = self.bot_of_thread(&chat.id).cloned() {
+                    self.bot_runner(&bot, cx);
+                }
+                self.loaded_chat(&thread_ref(chat), window, cx).is_some()
+            }
             PageStep::Process { id, .. } => {
                 if !self.pages.processes.contains_key(id) {
                     let log = cx.new(|cx| ProcessLog::new(id, cx));
@@ -510,6 +532,8 @@ impl WorkspaceView {
             PageStep::Document { key } => {
                 document_key(key).and_then(|key| self.plan_decision_controls(key, window, cx)).into_iter().collect()
             }
+            // It has no repo, so no files.
+            PageStep::Thread(chat) if self.bot_of_thread(&chat.id).is_some() => Vec::new(),
             PageStep::Thread(chat) | PageStep::File { chat, .. } => {
                 let chat = self.chats.get(&chat.id).cloned();
                 chat.into_iter().map(|chat| chat.update(cx, ChatView::files_toggle)).collect()
@@ -659,7 +683,10 @@ impl WorkspaceView {
             PageStep::Ticket { id } => self.tasks.tasks().key_of(TaskId(*id)),
             PageStep::PullRequest { id } => self.review_key(PullRequestId(*id)),
             PageStep::Document { key } => key.clone(),
-            PageStep::Thread(chat) => self.chat_title(chat).unwrap_or_else(|| "Chat".into()),
+            PageStep::Thread(chat) => match self.bot_of_thread(&chat.id) {
+                Some(bot) => bot.name.clone(),
+                None => self.chat_title(chat).unwrap_or_else(|| "Chat".into()),
+            },
             PageStep::Process { id, .. } => {
                 let shown = self.pages.processes.get(id).and_then(|(log, _)| log.read(cx).label(cx));
                 shown.unwrap_or_else(|| id.clone())

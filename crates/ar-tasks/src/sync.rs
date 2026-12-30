@@ -76,11 +76,12 @@ pub enum Effect {
     BotComment { task: TaskId, id: String, text: String },
     /// Tell a watcher about a usage pause, if it still holds when delivered.
     NotifyPause { task: TaskId, thread: ThreadRef, to: Actor, since: i64 },
-    /// Tell the operator, whose task it is or who watches it, that its agent (or planner) failed for
-    /// good. What else they hear of a task or a review is in their inbox ([`crate::inbox`]).
-    AgentFailed(TaskId),
+    /// Tell the operator, whose task it is, that its agent (or planner) in `thread` failed for good:
+    /// an entry of their inbox ([`crate::inbox`]), as is what else they hear of a task or a review.
+    /// A bot deals with its own workers' failures, also on a task the operator watches.
+    AgentFailed { task: TaskId, thread: ThreadRef, error: String },
     /// Tell `to`, who runs the task `thread` executes (its bot, or the
-    /// operator), that its agent stopped without completing it.
+    /// operator, in their inbox), that its agent stopped without completing it.
     Stalled { task: TaskId, thread: ThreadRef, to: Actor, text: String },
     /// Start the task's agent on it: the task was moved into development.
     Start(TaskId),
@@ -105,8 +106,6 @@ pub enum Effect {
 /// What [`tell`] tells of a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum About {
-    /// Its agent (or planner) failed for good.
-    Failure,
     /// Someone commented on it.
     Comment,
     /// It moved, or a version of its Plan waits on approval.
@@ -179,7 +178,7 @@ pub fn thread_notices(
         && let Some(task) = tasks.planned_by(thread)
     {
         let text = format!("{} ({}): its planner failed: {error}", task.known_key(), task.told_title());
-        return failure_notices(tasks, task, &text);
+        return failure_notices(tasks, task, thread, error, &text);
     }
     let Some(task) = tasks.executed_by(thread) else { return Vec::new() };
     if let ThreadEvent::TurnEnded { last_reply, .. } = event {
@@ -201,11 +200,8 @@ pub fn thread_notices(
     }
     let text = match event {
         ThreadEvent::Failed { error } => {
-            return failure_notices(
-                tasks,
-                task,
-                &format!("{} ({}) failed: {error}", task.known_key(), task.told_title()),
-            );
+            let text = format!("{} ({}) failed: {error}", task.known_key(), task.told_title());
+            return failure_notices(tasks, task, thread, error, &text);
         }
         ThreadEvent::Interrupted => format!("{} ({}) was interrupted", task.known_key(), task.told_title()),
         ThreadEvent::Paused { since } => {
@@ -225,16 +221,18 @@ pub fn thread_notices(
         .collect()
 }
 
-/// What tells the task's owner (a bot through its notices, the operator through a
-/// notification) and its watchers that its agent failed: nobody finds it otherwise.
-fn failure_notices(tasks: &Tasks, task: &Task, text: &str) -> Vec<Effect> {
+/// What tells the task's owner (a bot through its notices, the operator through their inbox) and
+/// its other watchers that its agent in `thread` failed: nobody finds it otherwise.
+fn failure_notices(tasks: &Tasks, task: &Task, thread: &ThreadRef, error: &str, text: &str) -> Vec<Effect> {
     let mut recipients = watchers(tasks, task, &Actor::App);
     let owner = task.works_for().actor().unwrap_or(Actor::Operator);
-    if !recipients.contains(&owner) {
+    let mut effects = Vec::new();
+    if owner == Actor::Operator {
+        effects.push(Effect::AgentFailed { task: task.id, thread: thread.clone(), error: error.to_owned() });
+    } else if !recipients.contains(&owner) {
         recipients.push(owner);
     }
-    let mut effects = Vec::new();
-    tell(&mut effects, task.id, recipients, text, About::Failure);
+    tell(&mut effects, task.id, recipients, text, About::Change);
     effects
 }
 
@@ -819,8 +817,7 @@ pub(crate) fn status_notice(task: &Task, status: Status) -> Option<String> {
     }
 }
 
-/// Tells each of `recipients` about `task` what `text` says. The operator's inbox has it for them,
-/// unless it's a failure, which it doesn't know of.
+/// Tells each of `recipients` about `task` what `text` says. The operator's inbox has it for them.
 fn tell(
     effects: &mut Vec<Effect>,
     task: TaskId,
@@ -830,7 +827,6 @@ fn tell(
 ) {
     for to in recipients {
         effects.push(match to {
-            Actor::Operator if about == About::Failure => Effect::AgentFailed(task),
             Actor::Operator => continue,
             Actor::Bot { id } if about == About::Comment => Effect::BotComment { task, id, text: text.to_owned() },
             to => Effect::Notify { task, to, text: text.to_owned() },
@@ -1692,7 +1688,26 @@ mod tests {
         let told = thread_notices(&tasks, &thread("b"), &event, |_| false);
         assert!(told.contains(&Effect::Notify { task: child, to: Actor::Agent { thread: thread("a") }, text }));
         // Its owner, the operator, hears it too, though they see it in the thread.
-        assert!(told.contains(&Effect::AgentFailed(child)), "{told:?}");
+        let failed = Effect::AgentFailed { task: child, thread: thread("b"), error: "Overloaded".into() };
+        assert!(told.contains(&failed), "{told:?}");
+    }
+
+    #[test]
+    fn a_bots_worker_that_fails_or_stops_is_never_told_to_the_operator() {
+        let mut tasks = Tasks::default();
+        let id = started(&mut tasks, &Role::Bot { id: "hubie".into() }, new("Index"), "a");
+        tasks.apply(&Role::Operator, Op::SetWatcher { id, party: Party::operator(), watch: true }, 3).unwrap();
+        let failed = ThreadEvent::Failed { error: "Overloaded".into() };
+        for event in [failed, ended("Halfway", false, false)] {
+            let told = thread_notices(&tasks, &thread("a"), &event, |_| false);
+            assert!(
+                matches!(
+                    told.as_slice(),
+                    [Effect::Notify { to: Actor::Bot { .. }, .. } | Effect::Stalled { to: Actor::Bot { .. }, .. }]
+                ),
+                "{told:?}"
+            );
+        }
     }
 
     #[test]

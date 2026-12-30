@@ -386,6 +386,11 @@ impl Workspace {
         self.repos.iter().map(PathBuf::as_path).chain(std::iter::once(self.no_repo.as_path()))
     }
 
+    /// The thread `id` among those of every place chats are kept, and its place.
+    pub fn chat(&self, id: &str) -> Option<(&Path, &ThreadMeta)> {
+        self.chat_repos().find_map(|repo| Some((repo, self.thread(repo, id)?)))
+    }
+
     pub fn active(&self) -> Option<&Path> {
         self.active.as_deref()
     }

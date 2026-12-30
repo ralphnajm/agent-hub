@@ -141,7 +141,9 @@ impl WorkspaceView {
         if let Some(active) = self.workspace.active().map(Path::to_path_buf)
             && state.repos.get(&active).is_some_and(|repo| repo.settings_open)
         {
+            let section = self.rail();
             self.toggle_settings(&active, window, cx);
+            self.show_rail(section, cx);
         }
         apply_board(&mut self.board, &state);
         // A project's page shows its own view.

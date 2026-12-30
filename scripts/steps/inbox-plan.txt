@@ -1,8 +1,10 @@
 # A plan proposed to the operator is an entry that opens the plan's document, with Approve and Send
 # back (with a note) over it. Sent back, its next version is news on the same entry. Approving needs no
 # chat, and makes no entry.
+# env: AR_TEST_START=inbox
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Conversations
 click Hubie
 text Message Hubie
 sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Export the board", "assignee": "operator", "status": "to_do"}' AH-1

@@ -1,12 +1,14 @@
-//! The operator's inbox: what's new for them, one entry for each ticket and pull request.
+//! The operator's inbox: what's new for them, one entry for each ticket, pull request and chat.
 //!
 //! An entry says what happened last, who did it and where in its subject, and opens the subject itself. News
 //! about the same subject takes the entry over, makes it unread and moves it up. Entries are made from what each
 //! action changed, in its transaction ([`observe`]), whoever did it: the operator's bots and agents here, or a
 //! host's pull. What the operator did themselves never makes one, and marks the subject's entry read.
 //!
-//! The rules for what's news are in [`tickets`] and [`pull_requests`]. An [`InboxAction`] writes entries only:
-//! deleting one changes nothing about its subject, and nothing here goes to a host.
+//! The rules for what's news are in [`tickets`] and [`pull_requests`]. What an agent asks in a chat, and that one
+//! stopped or failed, isn't in the data layer to be found there: the app says it ([`InboxAction::Happened`]), and
+//! that it's over ([`InboxAction::Settled`]). An [`InboxAction`] writes entries only: deleting one changes nothing
+//! about its subject, and nothing here goes to a host.
 
 mod pull_requests;
 mod seed;
@@ -18,8 +20,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-use ar_data::{Action, Actor as DataActor, Entity, Error, Hub, Reader, Refused, Tx};
+use ar_data::{Action, Actor as DataActor, Entity, Error, Hub, Reader, Refused, Touched, Tx};
 use ar_store::automation_events::one_line;
+use ar_store::bots::Bot;
+use ar_store::thread_data::StoredThread;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::data::{HistoryEntry, invalid};
@@ -43,13 +47,15 @@ const EXCERPT: usize = 200;
 pub const KINDS: &[&str] = &[InboxEntry::KIND];
 
 /// What [`observe`] finds the news in.
-const OBSERVED: &[&str] = &[Task::KIND, HistoryEntry::KIND, PullRequest::KIND];
+const OBSERVED: &[&str] = &[Task::KIND, HistoryEntry::KIND, PullRequest::KIND, StoredThread::KIND, Bot::KIND];
 
-/// What an entry is about; there's one entry for each. Stored as `ticket:t42` or `pull_request:r9`.
+/// What an entry is about; there's one entry for each. Stored as `ticket:t42`, `pull_request:r9` or `thread:<id>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Subject {
     Ticket(TaskId),
     PullRequest(PullRequestId),
+    /// A chat of the operator's or a bot's own, by its thread's id; never a thread that works for a bot.
+    Thread(String),
 }
 
 impl fmt::Display for Subject {
@@ -57,6 +63,7 @@ impl fmt::Display for Subject {
         match self {
             Self::Ticket(id) => write!(f, "ticket:{}", id.key()),
             Self::PullRequest(id) => write!(f, "pull_request:{}", id.key()),
+            Self::Thread(id) => write!(f, "thread:{id}"),
         }
     }
 }
@@ -68,6 +75,7 @@ impl FromStr for Subject {
         match text.split_once(':') {
             Some(("ticket", id)) => id.parse().map(Self::Ticket),
             Some(("pull_request", id)) => id.parse().map(Self::PullRequest),
+            Some(("thread", id)) if !id.is_empty() => Ok(Self::Thread(id.to_owned())),
             _ => Err(format!("{text} isn't what an inbox entry is about")),
         }
     }
@@ -109,6 +117,34 @@ pub enum What {
     ReviewRequested,
     /// Someone reviewed the pull request.
     Reviewed { verdict: Verdict },
+    /// The chat's agent asks them a question.
+    Asks,
+    /// The chat's agent asks to use `tool`.
+    AsksToUse { tool: String },
+    /// The ticket's agent ended its turn without completing it.
+    Stopped,
+    /// The ticket's agent failed for good, or the bot in its own chat.
+    Failed,
+    /// The bot can't take what its workers ask.
+    Unavailable,
+}
+
+impl What {
+    /// Whether it's of an agent's turn, which the app says and takes back.
+    fn of_agent(&self) -> bool {
+        matches!(self, Self::Asks | Self::AsksToUse { .. } | Self::Stopped | Self::Failed | Self::Unavailable)
+    }
+
+    /// What stays so until it's settled, about which `excerpt` was said: said again meanwhile, it's no news. An
+    /// agent asks again after a restart, in a request with another id, so this goes by the words.
+    fn standing(&self, excerpt: &str) -> Option<String> {
+        match self {
+            Self::Asks => Some(format!("asks: {excerpt}")),
+            Self::AsksToUse { tool } => Some(format!("asks to use {tool}: {excerpt}")),
+            Self::Unavailable => Some("unavailable".into()),
+            _ => None,
+        }
+    }
 }
 
 /// Where in its subject something happened, for the page to open at.
@@ -162,6 +198,9 @@ pub struct InboxEntry {
     /// The operator deleted it: it's in no list, until there's news again or it's restored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// What was told and still waits, such as each question of a chat ([`What::standing`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<String>,
 }
 
 impl Entity for InboxEntry {
@@ -174,11 +213,14 @@ impl Entity for InboxEntry {
 impl InboxEntry {
     /// The entry of `news`, taking the place of `last`, the one its subject has.
     fn of(news: News, last: Option<&Self>) -> Self {
+        let excerpt = one_line(&crate::mentions::shown(&news.excerpt), EXCERPT);
+        let standing = news.what.standing(&excerpt);
         Self {
+            waits: last.map_or_default(|last| last.waits.clone()).into_iter().chain(standing).collect(),
             subject: news.subject,
             what: news.what,
             by: news.by,
-            excerpt: one_line(&crate::mentions::shown(&news.excerpt), EXCERPT),
+            excerpt,
             private: news.private,
             place: news.place,
             // What a host tells late still moves it up, never down.
@@ -189,9 +231,13 @@ impl InboxEntry {
         }
     }
 
-    /// Whether the entry says `news` already: what's in a place of its own happens there once.
-    fn says(&self, news: &News) -> bool {
-        news.place.is_some() && self.place == news.place && self.what == news.what
+    /// Whether the entry says what `new` does already: what's in a place of its own happens there once, and what
+    /// waits is said once until it's settled.
+    fn says(&self, new: &Self) -> bool {
+        match new.what.standing(&new.excerpt) {
+            Some(standing) => self.waits.contains(&standing),
+            None => new.place.is_some() && self.place == new.place && self.what == new.what,
+        }
     }
 }
 
@@ -212,7 +258,7 @@ pub fn load(read: &Reader<'_>) -> Result<Inbox, Error> {
     Ok(Inbox { entries, unread })
 }
 
-/// A change to the inbox: the operator's, but for [`Self::Happened`], which the app says.
+/// A change to the inbox: the operator's, but for [`Self::Happened`] and [`Self::Settled`], which the app says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboxAction {
     Read(Subject),
@@ -225,8 +271,14 @@ pub enum InboxAction {
     /// Deletes every read entry.
     DeleteRead,
     /// Something happened that isn't in the data layer, where [`observe`] would find it, such as in a thread.
-    /// Said again of the same place, as after a restart, it does nothing.
+    /// Said again of the same place, or while it still waits, as after a restart, it does nothing.
     Happened(News),
+    /// What an agent asked or came to is over: nothing waits any more, and when it was `dealt_with` (answered, or
+    /// the agent went on) rather than cut short, the entry is read. Other news about the subject stays as it is.
+    Settled {
+        subject: Subject,
+        dealt_with: bool,
+    },
 }
 
 impl Action for InboxAction {
@@ -239,12 +291,13 @@ impl Action for InboxAction {
             Self::ReadAll => "inbox.read_all",
             Self::DeleteRead => "inbox.delete_read",
             Self::Happened(_) => "inbox.happened",
+            Self::Settled { .. } => "inbox.settled",
         }
     }
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         let (by, says) = match self {
-            Self::Happened(_) => (DataActor::App, "Only the app says what happened"),
+            Self::Happened(_) | Self::Settled { .. } => (DataActor::App, "Only the app says what happened"),
             _ => (DataActor::Operator, "The inbox is the operator's"),
         };
         if *tx.actor() != by {
@@ -258,6 +311,7 @@ impl Action for InboxAction {
             Self::ReadAll => change_all(tx, |entry| entry.unread = false),
             Self::DeleteRead => change_all(tx, |entry| entry.deleted |= !entry.unread),
             Self::Happened(news) => tell(tx, news.clone()),
+            Self::Settled { subject, dealt_with } => settle(tx, subject, *dealt_with),
         }
     }
 }
@@ -288,8 +342,19 @@ fn put_changed(tx: &mut Tx<'_>, mut entry: InboxEntry, change: impl Fn(&mut Inbo
 /// Makes `news` its subject's entry.
 fn tell(tx: &mut Tx<'_>, news: News) -> Result<(), Refused> {
     let last = tx.read().get::<InboxEntry>(&news.subject.to_string()).map_err(invalid)?;
-    if !last.as_ref().is_some_and(|last| last.says(&news)) {
-        tx.put(&InboxEntry::of(news, last.as_ref()));
+    let new = InboxEntry::of(news, last.as_ref());
+    if !last.is_some_and(|last| last.says(&new)) {
+        tx.put(&new);
+    }
+    Ok(())
+}
+
+fn settle(tx: &mut Tx<'_>, subject: &Subject, dealt_with: bool) -> Result<(), Refused> {
+    if let Some(entry) = tx.read().get::<InboxEntry>(&subject.to_string()).map_err(invalid)? {
+        put_changed(tx, entry, |entry| {
+            entry.waits.clear();
+            entry.unread &= !(dealt_with && entry.what.of_agent());
+        });
     }
     Ok(())
 }
@@ -310,12 +375,37 @@ fn seen(tx: &mut Tx<'_>, subject: &Subject, at: i64) -> Result<(), Refused> {
 pub fn observe(hub: &Hub) {
     hub.observe(OBSERVED, |tx, touched| {
         tickets::observe(tx, touched)?;
-        pull_requests::observe(tx, touched)
+        pull_requests::observe(tx, touched)?;
+        observe_threads(tx, touched)
     });
 }
 
+/// Takes out the entries of the chats among `touched` the operator doesn't come across any more: a chat that was
+/// deleted or works for a bot now, or whose bot was deleted.
+fn observe_threads(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refused> {
+    for touched in touched {
+        let thread = if touched.kind == StoredThread::KIND {
+            touched.id.clone()
+        } else if touched.kind == Bot::KIND
+            && let Some(bot) = touched.before::<Bot>().map_err(invalid)?
+        {
+            bot.thread
+        } else {
+            continue;
+        };
+        let subject = Subject::Thread(thread);
+        let id = subject.to_string();
+        if tx.read().get::<InboxEntry>(&id).map_err(invalid)?.is_some()
+            && !is_there(&tx.read(), &subject).map_err(invalid)?
+        {
+            tx.delete::<InboxEntry>(&id);
+        }
+    }
+    Ok(())
+}
+
 /// Whether there's still something to open for `subject`: it isn't deleted, nor is the ticket of a local
-/// pull request.
+/// pull request, and a thread is the operator's.
 fn is_there(read: &Reader<'_>, subject: &Subject) -> Result<bool, Error> {
     let ticket = |id: TaskId| Ok(read.get::<Task>(&id.key())?.is_some_and(|task| !task.deleted));
     match subject {
@@ -325,6 +415,12 @@ fn is_there(read: &Reader<'_>, subject: &Subject) -> Result<bool, Error> {
             Some(review) if review.host() == PullRequestHost::Github => Ok(true),
             Some(review) => review.ticket().map_or(Ok(true), ticket),
         },
+        Subject::Thread(id) => {
+            if let Some(bot) = ar_store::bots::all(read)?.iter().find(|bot| bot.thread == *id) {
+                return Ok(bot.deleted.is_none());
+            }
+            Ok(read.get::<StoredThread>(id)?.is_some_and(|thread| thread.meta.participants.works_for().is_none()))
+        }
     }
 }
 

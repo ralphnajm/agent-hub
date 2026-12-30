@@ -1,10 +1,13 @@
-//! The Inbox section: what's new for the operator ([`ar_tasks::inbox`]) in the sidebar, and the
-//! ticket, plan or pull request of the entry picked beside it, on its own page (`pages.rs`), which
-//! starts the section's path.
+//! The Inbox section, where the app starts: what's new for the operator ([`ar_tasks::inbox`]) in the
+//! sidebar, and the ticket, plan, pull request or chat of the entry picked beside it, on its own page
+//! (`pages.rs`), which starts the section's path.
 //!
 //! An entry is read as it's opened, as its subject is opened anywhere else, and as news comes about
-//! what's on screen. It also makes the desktop notifications of tickets and pull requests: one each
-//! time an entry's `n` goes up, unless its subject is on screen.
+//! what's on screen. It also makes the desktop notifications: one each time an entry's `n` goes up,
+//! unless its subject is on screen.
+//!
+//! What agents ask and come to is told here ([`WorkspaceView::tell_asked`] and those after it), as it
+//! isn't in the data layer.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -14,12 +17,12 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_component::{Disableable as _, WindowExt as _, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, WindowExt as _, v_flex};
 
 use super::board::{Rail, status_icon};
+use super::chat::ChatView;
 use super::empty::empty_state;
 use super::keep_place::KeepPlace;
-use super::notifications::Opens;
 use super::outcomes::{Outcome, say};
 use super::privacy::private_lock;
 use super::trail;
@@ -32,11 +35,12 @@ use crate::ui::parts::{Selectable as _, SidebarRow, heading_button, sidebar_head
 use crate::ui::sizes::IconSize;
 use ar_data::Actor as DataActor;
 use ar_data::app_usage::{Command, How};
+use ar_store::bots::Bot;
 use ar_store::threads::relative_time;
 use ar_store::ui_state::{PageStep, SectionPage};
-use ar_tasks::inbox::{self, Inbox, InboxAction, InboxEntry, Place, Subject, What};
+use ar_tasks::inbox::{self, Inbox, InboxAction, InboxEntry, News, Place, Subject, What};
 use ar_tasks::model::Verdict;
-use ar_tasks::{Actor, TaskId};
+use ar_tasks::{Actor, TaskId, ThreadRef};
 
 /// The section's live state; the entry open is in the sidebar's saved state.
 pub struct InboxPage {
@@ -146,6 +150,12 @@ fn words(entry: &InboxEntry, who: Option<&str>) -> String {
             };
             (format!("{someone} {did}"), entry.excerpt.as_str())
         }
+        // The chat's title, or the bot's name, stands before it.
+        What::Asks => ("Asks you".into(), entry.excerpt.as_str()),
+        What::AsksToUse { tool } => (format!("Asks to use {tool}"), entry.excerpt.as_str()),
+        What::Stopped => ("Agent stopped".into(), entry.excerpt.as_str()),
+        What::Failed => ("Agent failed".into(), entry.excerpt.as_str()),
+        What::Unavailable => return entry.excerpt.clone(),
     };
     if said.is_empty() { happened } else { format!("{happened}: {said}") }
 }
@@ -153,7 +163,8 @@ fn words(entry: &InboxEntry, who: Option<&str>) -> String {
 /// What a row says of its subject.
 struct Of {
     mark: AnyElement,
-    key: String,
+    /// None for a chat.
+    key: Option<String>,
     title: String,
 }
 
@@ -201,9 +212,19 @@ impl WorkspaceView {
                         && self.sidebar.document.is_some()
                         && self.plan_key(*id) == self.sidebar.document
                 }
-                (_, Subject::Ticket(id)) => self.ticket_on_top() == Some(*id),
+                (_, Subject::Ticket(id)) if self.ticket_on_top() == Some(*id) => true,
+                // Its agent stopped before the operator's eyes.
+                (_, Subject::Ticket(_)) => match (&entry.what, &entry.by) {
+                    (What::Stopped | What::Failed, Some(Actor::Agent { thread })) => self.sees_chat(&thread.id, cx),
+                    _ => false,
+                },
                 (_, Subject::PullRequest(id)) => self.review_on_screen() == Some(*id),
+                (_, Subject::Thread(id)) => self.sees_chat(id, cx),
             }
+    }
+
+    fn sees_chat(&self, thread: &str, cx: &App) -> bool {
+        self.visible_thread(cx).is_some_and(|runner| runner.id() == thread)
     }
 
     /// The document of ticket `id`'s plan.
@@ -253,7 +274,7 @@ impl WorkspaceView {
             if entry.private {
                 reason.push_str(" · Private");
             }
-            self.desktop_notify(of, reason, Opens::Entry(entry.subject), cx);
+            self.desktop_notify(of, reason, entry.subject, cx);
         }
         cx.notify();
     }
@@ -265,6 +286,7 @@ impl WorkspaceView {
             Subject::PullRequest(id) => {
                 tasks.review(*id).map(|review| format!("{}: {}", review.key(), review.title))?
             }
+            Subject::Thread(id) => self.entry_chat_title(id)?,
         })
     }
 
@@ -276,26 +298,162 @@ impl WorkspaceView {
         self.inbox.entries.update(cx, Live::read_again);
     }
 
+    // ---- what agents ask and come to ----
+
+    /// Says `action` happened, as the app.
+    fn inbox_says(&self, action: &InboxAction, cx: &mut Context<Self>) {
+        if let Err(err) = data::hub(cx).apply(&DataActor::App, action) {
+            tracing::error!("Could not write the inbox: {err}");
+        }
+        self.inbox.entries.update(cx, Live::read_again);
+    }
+
+    fn tell_inbox(&self, subject: Subject, what: What, by: Actor, excerpt: String, cx: &mut Context<Self>) {
+        let news = News { subject, what, by: Some(by), excerpt, private: false, place: None, at: now() };
+        self.inbox_says(&InboxAction::Happened(news), cx);
+    }
+
+    /// `request` of the agent of `thread`, a chat of the operator's or a bot's own, waits on them.
+    pub(super) fn tell_asked(
+        &self,
+        thread: &ThreadRef,
+        request: &ar_agents::PermissionRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let (what, excerpt) = match &request.prompt {
+            Some(ar_agents::Prompt::Questions { questions }) => {
+                (What::Asks, questions.first().map_or(&request.summary, |first| &first.question))
+            }
+            None => (What::AsksToUse { tool: request.tool.clone() }, &request.summary),
+        };
+        let by = match self.bot_of_thread(&thread.id) {
+            Some(bot) => Actor::Bot { id: bot.id.clone() },
+            None => Actor::Agent { thread: thread.clone() },
+        };
+        self.tell_inbox(Subject::Thread(thread.id.clone()), what, by, excerpt.clone(), cx);
+    }
+
+    /// The agent of `thread` stopped without completing `task`, or failed: that's the ticket's news.
+    pub(super) fn tell_of_agent(
+        &self,
+        task: TaskId,
+        thread: &ThreadRef,
+        what: What,
+        excerpt: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.tell_inbox(Subject::Ticket(task), what, Actor::Agent { thread: thread.clone() }, excerpt, cx);
+    }
+
+    /// The agent of `thread` stopped without completing `task`, with what it said last.
+    pub(super) fn tell_stopped(&self, task: TaskId, thread: &ThreadRef, cx: &mut Context<Self>) {
+        let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
+        let said = runner.and_then(|runner| runner.transcript.last_reply()).map_or_default(str::to_owned);
+        self.tell_of_agent(task, thread, What::Stopped, said, cx);
+    }
+
+    /// `bot` failed, or can't take what its workers ask: an entry of its own chat.
+    pub(super) fn tell_of_bot(&self, bot: &Bot, what: What, excerpt: String, cx: &mut Context<Self>) {
+        self.tell_inbox(Subject::Thread(bot.thread.clone()), what, Actor::Bot { id: bot.id.clone() }, excerpt, cx);
+    }
+
+    /// The entry of `subject` as it's stored, also one that was deleted.
+    fn stored_entry(subject: &Subject) -> Option<InboxEntry> {
+        data::database().read(|read| read.get::<InboxEntry>(&subject.to_string())).unwrap_or_else(|err| {
+            tracing::error!("Could not read the inbox: {err}");
+            None
+        })
+    }
+
+    /// Nothing `subject`'s agent asked waits any more: `dealt_with`, or cut short.
+    pub(super) fn settle_entry(&self, subject: &Subject, dealt_with: bool, cx: &mut Context<Self>) {
+        if Self::stored_entry(subject).is_some() {
+            self.inbox_says(&InboxAction::Settled { subject: subject.clone(), dealt_with }, cx);
+        }
+    }
+
+    /// The agent of `thread` is at work again: that it stopped or failed is over.
+    pub(super) fn agent_goes_on(&self, thread: &ThreadRef, cx: &mut Context<Self>) {
+        let tasks = self.tasks.tasks();
+        let task = tasks.executed_by(thread).or_else(|| tasks.planned_by(thread)).map(|task| Subject::Ticket(task.id));
+        for subject in task.into_iter().chain([Subject::Thread(thread.id.clone())]) {
+            let over = |entry: InboxEntry| entry.unread && matches!(entry.what, What::Stopped | What::Failed);
+            if Self::stored_entry(&subject).is_some_and(over) {
+                self.settle_entry(&subject, true, cx);
+            }
+        }
+    }
+
+    /// The bots `able`, by id, take what their workers ask, also those that couldn't.
+    pub(super) fn settle_available(&self, able: &[String], cx: &mut Context<Self>) {
+        for bot in self.bots.iter().filter(|bot| able.contains(&bot.id)) {
+            let subject = Subject::Thread(bot.thread.clone());
+            if Self::stored_entry(&subject)
+                .is_some_and(|entry| entry.what == What::Unavailable && !entry.waits.is_empty())
+            {
+                self.settle_entry(&subject, true, cx);
+            }
+        }
+    }
+
+    /// The chat of an entry, by its thread's id: the operator's, or a bot's own.
+    fn entry_thread(&self, id: &str, cx: &App) -> Option<ThreadRef> {
+        let repo = match self.runners.get(id) {
+            Some(runner) => runner.read(cx).cwd().to_path_buf(),
+            None => match self.bot_of_thread(id) {
+                Some(bot) => self.bot_store.home(&bot.id),
+                None => self.workspace.chat(id)?.0.to_path_buf(),
+            },
+        };
+        Some(ThreadRef { repo, id: id.to_owned() })
+    }
+
+    /// What the chat of an entry is called: the bot whose own it is, or its title.
+    fn entry_chat_title(&self, id: &str) -> Option<String> {
+        match self.bot_of_thread(id) {
+            Some(bot) => Some(bot.name.clone()),
+            None => self.workspace.chat(id).map(|(_, meta)| meta.title.clone()),
+        }
+    }
+
+    /// Closes the entry open if it's a chat that works for a bot now.
+    pub(super) fn leave_bots_thread_in_inbox(&mut self, cx: &mut Context<Self>) {
+        if let Some(Subject::Thread(id)) = self.open_entry_subject()
+            && let Some(thread) = self.entry_thread(&id, cx)
+            && self.threads_bot(&thread, cx).is_some()
+        {
+            self.close_entry(cx);
+        }
+    }
+
+    /// The chat open from the list, while the keys are in it and not in the list.
+    pub(super) fn entry_chat_with_keys(&self, window: &Window) -> Option<&Entity<ChatView>> {
+        let chat = matches!(self.page_on_top(), Some(PageStep::Thread(_))) && self.on_entry();
+        (chat && !self.inbox.focus.is_focused(window)).then(|| self.visible_chat()).flatten()
+    }
+
     // ---- opening ----
 
-    /// The page of `entry`: its plan's document, its pull request or its ticket.
-    fn entry_page(&self, entry: &InboxEntry) -> PageStep {
-        match (&entry.subject, &entry.place) {
+    /// The page of `entry`: its plan's document, its pull request, its ticket or its chat.
+    fn entry_page(&self, entry: &InboxEntry, cx: &App) -> Option<PageStep> {
+        Some(match (&entry.subject, &entry.place) {
             (Subject::Ticket(id), Some(Place::Plan(_))) => {
                 self.plan_key(*id).map_or_else(|| trail::ticket(*id), |key| PageStep::Document { key })
             }
             (Subject::Ticket(id), _) => trail::ticket(*id),
             (Subject::PullRequest(id), _) => trail::pull_request(*id),
-        }
+            (Subject::Thread(id), _) => PageStep::Thread(trail::chat_ref(&self.entry_thread(id, cx)?)),
+        })
     }
 
     /// Opens the entry of `subject` beside the list, at what it's about. The keys stay with the list.
     pub(super) fn open_entry(&mut self, subject: &Subject, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.inbox_entry(subject, cx) else { return };
+        let Some(page) = self.entry_page(&entry, cx) else { return };
         self.show_rail(Rail::Inbox, cx);
         self.sidebar.inbox = Some(subject.to_string());
         self.trails.back_to(Rail::Inbox, 0);
-        self.trails.open(Rail::Inbox, &SectionPage::Plain, self.entry_page(&entry));
+        self.trails.open(Rail::Inbox, &SectionPage::Plain, page);
         self.board.picker = None;
         self.settle_pages(cx);
         self.prepare_page(window, cx);
@@ -309,6 +467,11 @@ impl WorkspaceView {
                 let (id, comment) = (*id, *comment);
                 if let Some(screen) = self.reviews_page.screen(id).cloned() {
                     screen.update(cx, |screen, cx| screen.show_comment(comment, cx));
+                }
+            }
+            (Subject::Thread(id), _) => {
+                if let Some(chat) = self.chats.get(id) {
+                    chat.update(cx, ChatView::show_asked);
                 }
             }
             _ => {}
@@ -330,6 +493,12 @@ impl WorkspaceView {
         let step = match subject {
             Subject::Ticket(id) => trail::ticket(*id),
             Subject::PullRequest(id) => trail::pull_request(*id),
+            Subject::Thread(id) => {
+                if let Some(thread) = self.entry_thread(id, cx) {
+                    self.open_linked_thread(&thread, window, cx);
+                }
+                return;
+            }
         };
         self.open_fresh(step, window, cx);
     }
@@ -570,12 +739,16 @@ impl WorkspaceView {
         Some(match subject {
             Subject::Ticket(id) => {
                 let task = tasks.get(*id)?;
-                Of { mark: mark(status_icon(task.status, cx)), key: task.key(), title: task.title.clone() }
+                Of { mark: mark(status_icon(task.status, cx)), key: Some(task.key()), title: task.title.clone() }
             }
             Subject::PullRequest(id) => {
                 let review = tasks.review(*id)?;
                 let state = crate::ui::pull_request::state_icon(review, cx);
-                Of { mark: mark(state), key: review.key(), title: review.title.clone() }
+                Of { mark: mark(state), key: Some(review.key()), title: review.title.clone() }
+            }
+            Subject::Thread(id) => {
+                let title = self.entry_chat_title(id)?;
+                Of { mark: mark((IconName::Chat, cx.theme().muted_foreground)), key: None, title }
             }
         })
     }
@@ -590,7 +763,8 @@ impl WorkspaceView {
         let Of { mark, key, title } = self.entry_of(&entry.subject, cx)?;
         let said = SharedString::from(words(entry, self.entry_actor(entry).as_deref()));
         let (subject, unread) = (entry.subject.clone(), entry.unread);
-        let name = SharedString::from(format!("{key} {title}{}", if unread { ", unread" } else { "" }));
+        let named = key.as_ref().map_or_else(|| title.clone(), |key| format!("{key} {title}"));
+        let name = SharedString::from(format!("{named}{}", if unread { ", unread" } else { "" }));
         let view = cx.weak_entity();
         let menu_of = subject.clone();
         // Its title leads, with where it stands at the end; then its key and what happened.
@@ -599,7 +773,7 @@ impl WorkspaceView {
             .unread(unread)
             .keys_in_list()
             .trailing(mark)
-            .detail(format!("{key} · {said}"))
+            .detail(key.map_or_else(|| said.to_string(), |key| format!("{key} · {said}")))
             .time(relative_time(now(), entry.at));
         if let Some(by) = &entry.by {
             row = row.leading(self.actor_avatar(by, IconSize::Lg, cx));
@@ -638,7 +812,7 @@ impl WorkspaceView {
     /// The main area with no entry open.
     pub(super) fn render_inbox_main(&self, cx: &App) -> AnyElement {
         let (title, hint) = if self.inbox_entries(cx).is_empty() {
-            ("Nothing new", "Questions, plans, reviews and news about your tickets show up here.")
+            ("Nothing new", "Questions, plans, reviews and news from your agents show up here.")
         } else {
             ("No entry open", "Pick one from the list.")
         };
@@ -665,6 +839,7 @@ mod tests {
             n,
             deleted: false,
             private: false,
+            waits: Vec::new(),
         }
     }
 
@@ -733,5 +908,10 @@ mod tests {
         assert_eq!(said(What::ReviewRequested, hubie, "It's small"), "Hubie asks you to review: It's small");
         let changes = What::Reviewed { verdict: Verdict::ChangesRequested };
         assert_eq!(said(changes, None, "No"), "Someone requested changes: No");
+        assert_eq!(said(What::Asks, hubie, "Which color?"), "Asks you: Which color?");
+        assert_eq!(said(What::AsksToUse { tool: "Bash".into() }, hubie, "cargo test"), "Asks to use Bash: cargo test");
+        assert_eq!(said(What::Stopped, hubie, ""), "Agent stopped");
+        assert_eq!(said(What::Failed, hubie, "Overloaded"), "Agent failed: Overloaded");
+        assert_eq!(said(What::Unavailable, hubie, "Codex is disabled"), "Codex is disabled");
     }
 }

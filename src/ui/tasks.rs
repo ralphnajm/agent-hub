@@ -18,6 +18,7 @@ use ar_agents::delivery::{BotNotice, LimitOffer, MessageCard, NoticeKind, Origin
 use ar_agents::{AgentKind, DetectedAgent};
 use ar_store::threads::new_thread_id;
 use ar_tasks::events::InThread;
+use ar_tasks::inbox::What;
 use ar_tasks::sync::{self, Effect, ThreadEvent};
 use ar_tasks::{
     Actor, AgentChange, Applied, FileStore, Op, PullRequestId, Role, Status, TaskId, ThreadRef,
@@ -120,8 +121,10 @@ impl WorkspaceView {
         if let ThreadEvent::Failed { error } = event
             && let Some(bot) = self.bots.iter().find(|bot| bot.thread == thread.id).cloned()
         {
-            let text = format!("{}'s thread failed: {error}", bot.name);
-            self.notify_bot_change(&bot, thread.repo.clone(), &text, cx);
+            self.tell_of_bot(&bot, What::Failed, error.clone(), cx);
+        }
+        if matches!(event, ThreadEvent::Running | ThreadEvent::Corresponding) {
+            self.agent_goes_on(thread, cx);
         }
         let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event, |recipient| {
             self.worker_completed(thread, cx)
@@ -153,6 +156,16 @@ impl WorkspaceView {
             ThreadEvent::Interrupted => {
                 if let Some(error) = self.ended_in_error(thread, cx) {
                     self.thread_happened(thread, InThread::Failed(&error), cx);
+                    let task = self
+                        .tasks
+                        .tasks()
+                        .executed_by(thread)
+                        .filter(|task| task.works_for().actor().is_none_or(|owner| owner == Actor::Operator));
+                    if let Some(task) = task.map(|task| task.id) {
+                        self.tell_of_agent(task, thread, What::Failed, error, cx);
+                    } else if let Some(bot) = self.bot_of_thread(&thread.id).cloned() {
+                        self.tell_of_bot(&bot, What::Failed, error, cx);
+                    }
                 }
             }
             ThreadEvent::Running | ThreadEvent::Corresponding | ThreadEvent::MarkedDone => {}
@@ -343,8 +356,10 @@ impl WorkspaceView {
                     }
                 }
                 Effect::ReviewNotify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
-                Effect::Stalled { thread, .. } => self.notify_stalled(&thread, cx),
-                Effect::AgentFailed(task) => self.notify_task(task, "Agent failed", cx),
+                Effect::Stalled { task, thread, .. } => self.tell_stopped(task, &thread, cx),
+                Effect::AgentFailed { task, thread, error } => {
+                    self.tell_of_agent(task, &thread, What::Failed, error, cx);
+                }
                 // The move into Planning was checked: its planner starts on it.
                 Effect::Plan(id) => {
                     if let Err(err) = self.start_planner(id, cx) {

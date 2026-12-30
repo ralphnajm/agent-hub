@@ -48,7 +48,7 @@ wait 500
 nolog Desktop notification
 # A question there is for the user: it notifies.
 sh python3 scripts/mcp-call.py "second thread" thread_send '{"thread": "@first thread", "message": "A question for the user", "reply": false}' 'Sent to thread'
-log Desktop notification: first thread: The agent has a question
+log Desktop notification: first thread: Asks you: Which color do you prefer?
 # A task an agent gives the user notifies once it's theirs to do (not in the backlog), once.
 sh python3 scripts/mcp-call.py "second thread" task_create "{\"title\": \"Pick a logo\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}"
 # Nothing to wait for: this checks that nothing more comes.

@@ -795,7 +795,7 @@ pub struct SidebarState {
     pub project_tabs: BTreeMap<String, ProjectTab>,
     /// The tab shown in the list of every project.
     pub projects_tab: ProjectsTab,
-    /// The entry open in Inbox, by what it's about (such as `ticket:t42`).
+    /// The entry open in Inbox, by what it's about (such as `ticket:t42`). Each start shows it.
     pub inbox: Option<String>,
     /// The review open in Reviews, by its number.
     pub review: Option<u64>,
@@ -879,7 +879,7 @@ pub enum PageStep {
     Document {
         key: String,
     },
-    /// The thread of a bot's agent, to read.
+    /// The thread of a bot's agent, to read; from the inbox, a chat of the operator's or a bot's own.
     Thread(ChatRef),
     /// The output of a process of `chat`.
     Process {

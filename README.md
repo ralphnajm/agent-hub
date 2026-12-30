@@ -62,8 +62,9 @@ without using your AI plan, and call the bot only when something needs thought.
 
 ### One inbox for what needs you
 
-Questions, plans to approve, reviews and finished work arrive in one list. Pick an entry and the ticket, plan or pull
-request opens beside it: answer or approve it there, and go on to the next.
+Agent Hub opens on one list of what's new: questions, plans to approve, reviews, finished work and agents that stopped.
+Pick an entry and the ticket, plan, pull request or chat opens beside it: answer or approve it there, and go on to the
+next.
 
 ### Stay the one who decides
 

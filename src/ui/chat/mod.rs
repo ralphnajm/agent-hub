@@ -88,6 +88,8 @@ pub struct ChatView {
     show_panel: bool,
     /// The questions in the message box's place take the keys once drawn.
     refocus_input: bool,
+    /// Whether it's open from the inbox, whose list Escape goes back to, leaving its questions as they are.
+    pub from_inbox: bool,
     /// Whether the thread was a bot's when last seen, and what has the keys while it is.
     was_read_only: bool,
     body_focus: gpui::FocusHandle,
@@ -296,6 +298,7 @@ impl ChatView {
             processes,
             show_panel: false,
             refocus_input: false,
+            from_inbox: false,
             was_read_only: read_only,
             body_focus,
             plan_folded: false,
@@ -552,6 +555,21 @@ impl ChatView {
         // The questionnaire, in the message box's place, takes the keys once drawn.
         self.refocus_input |= questions;
         cx.notify();
+    }
+
+    /// Shows what its agent waits on the operator for, as [`Self::show_operator_request`] does, but
+    /// leaves the keys where they are. Questions from before a restart that were put away come back.
+    pub fn show_asked(&mut self, cx: &mut Context<Self>) {
+        let had = self.refocus_input;
+        self.show_operator_request(cx);
+        self.refocus_input = had;
+        let transcript = &self.runner.read(cx).transcript;
+        let held = transcript.held_questions().next().map(|(_, request)| request.id.clone());
+        if let Some(held) = held.filter(|_| transcript.requests().next().is_none()) {
+            self.put_away.remove(&held);
+            self.scroller.update(cx, MessageScrollerState::scroll_to_end);
+            cx.notify();
+        }
     }
 
     /// The workspace folder the thread works in.

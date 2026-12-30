@@ -109,8 +109,9 @@ impl ChatView {
         let was_shown = was_shown.is_some();
         let Some((request, questions)) = wanted else {
             if was_shown {
-                // The message box comes back, as it was, with the keys.
-                self.refocus_input = true;
+                // The message box comes back, as it was, with the keys; not from the inbox's list, when
+                // they were answered elsewhere.
+                self.refocus_input |= had_keys || !self.from_inbox;
                 self.draft_changed(cx);
             }
             return;
@@ -290,7 +291,12 @@ impl ChatView {
 
     /// Escape: puts held questions (from before a restart) away to write a
     /// message first, their card offering to answer them; any other it skips.
+    /// Open from the inbox, they stay as they are, and Escape goes back to its list.
     fn escape_questions(&mut self, cx: &mut Context<Self>) {
+        if self.from_inbox {
+            cx.propagate();
+            return;
+        }
         let held = self
             .questionnaire
             .as_ref()

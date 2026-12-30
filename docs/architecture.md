@@ -11,7 +11,9 @@ The app is stateful and local first (the owner's standing principle, 2026-12-01)
   network or on an agent CLI to show something it has seen before.
 - **App state persists and restores fully**: open repos, the conversation open, the rail and
   its panels with their sizes, selected files, scroll positions, unsent drafts, filters and the
-  window. Quitting and reopening comes back to the same place.
+  window. Quitting and reopening comes back to the same place in every section, with one exception: the app
+  opens on [the inbox](#the-inbox), with the entry last open, wherever it was left. It's where the user starts.
+  (Debug builds start in the section they were left in with `AR_TEST_START=last`, as the UI checks do.)
 - **Integrations sync in the background** (GitHub, Linear, Sentry and later others): one sync
   engine with a connector per service, pulling incrementally (cursors, ETags, updated-since),
   aware of rate limits and backing off on errors; webhooks or events later. The design for Linear
@@ -1834,26 +1836,37 @@ What an action came to is said in the status bar ([`ui::outcomes`](../src/ui/out
 `say(Outcome::…, cx)`, and one queue for the app shows them in turn. `about` names what an outcome is of, so a later
 one about the same takes its place, and `clear` takes back a failure that's tried again.
 
-Desktop notifications ([`ui::notifications`](../src/ui/notifications.rs)) cover the questions
-and permission requests of threads that go to the operator, and their ticket's agent stopping
-without completing it or failing (`Effect::Stalled`, `Effect::AgentFailed`); they open the thread
-or ticket. All other news about tickets and pull requests notifies from its entry in
-[the inbox](#the-inbox): `sync`'s effects tell only agents and bots of it. For a bot assignee, a
+Desktop notifications come from the entries of [the inbox](#the-inbox) alone
+([`ui::notifications`](../src/ui/notifications.rs) shows them): what a thread asks the operator, their ticket's agent
+stopping without completing it or failing (`Effect::Stalled`, `Effect::AgentFailed`), and all other news about tickets
+and pull requests, which `sync`'s effects tell only agents and bots of. A bot's worker that stops or fails is told to
+its bot, also on a ticket the operator watches. For a bot assignee, a
 direct reply from the worker takes the place of the stop notice when the reply reached that bot's
 thread. Restoring where the app left off does not repeat existing notifications.
 
 ### The inbox
 
 The operator's inbox ([`ar_tasks::inbox`](../crates/ar-tasks/src/inbox.rs)) says what's new for them about
-tickets, plans and pull requests (the plan, with what comes next, is DOC-139).
+tickets, plans, pull requests and what agents ask in chats (the plan, with what comes next, is DOC-139). Each start of
+the app shows it.
 
-- **One entry a subject.** An `inbox_entry` has its subject as its id (`ticket:t42`, `pull_request:r9`), what happened
+- **One entry a subject.** An `inbox_entry` has its subject as its id (`ticket:t42`, `pull_request:r9`,
+  `thread:<id>`), what happened
   (`What`, worded by the interface), who did it, a short excerpt, the place in the subject to open at (a comment, a
   plan's version), when, `unread`, and `n`, which goes up with each piece of news. News takes the subject's entry over,
   makes it unread and moves it up. Deleting one only marks it, so that Undo has it back and `n` never starts again.
 - **With the change.** `inbox::observe` is an observer (see [Events](#events-that-set-automations-off)): it finds the
   news in what each action wrote, in its transaction, whoever acted. What isn't in the data layer, such as what happens
   in a thread, the app says with `InboxAction::Happened`; said again of the same place it does nothing.
+- **Chats and agents.** `ui::inbox` says these (`tell_asked`, `tell_of_agent`, `tell_of_bot`). A question or permission
+  request in a chat of the operator's, or a bot's own, is that chat's entry, also when the chat works on a ticket: the
+  options are there. An agent that stopped or failed is its ticket's. A bot that failed, or whose agent isn't there while
+  its workers wait, is its chat's. A thread that works for a bot never makes one, and `observe_threads` takes a chat's
+  entry out once it's a bot's or deleted.
+- **What waits is told once.** An entry keeps what it told that still waits (`waits`, by its words: an agent asks again
+  after a restart in a request with another id), so a request said again after a restart, or questions held over it, are
+  no news. `InboxAction::Settled` says it's over: read when it was answered, wherever and by whom, or the agent went
+  on; unread when it was cut short. After that the same question is a new one.
 - **Tickets** (`inbox/tickets.rs`). `Task::waits_on_operator` says what a ticket waits on the operator for, and is
   compared before and after the change: a question or mention, finished work to look at, a ticket that's theirs now. A
   plan proposed to them and an answer to their blocked ticket come from the new history rows, as do moves and comments
@@ -1882,14 +1895,19 @@ tickets, plans and pull requests (the plan, with what comes next, is DOC-139).
 unread count. An `InboxAction` writes entries and nothing else, and nothing goes to a host.
 
 - **The page beside the list** is the first of the section's path (see [Pages and their paths](#pages-and-their-paths)):
-  the ticket, the pull request or the plan's document as they are anywhere, with their own controls. The section has no
+  the ticket, the pull request, the plan's document or the chat as they are anywhere, with their own controls. A chat is
+  the `ChatView` Conversations has, scrolled to what it asks (`show_asked`), so Stop, Find and voice input work. The
+  section has no
   page of its own but an empty one. `SidebarState::inbox` keeps which entry is open. `open_entry` goes to the entry's
   place through `KeepPlace::jump_to` (a ticket's comment) or `PullRequestScreen::show_comment`.
 - **Read** is what's on screen, however it was opened: `read_on_screen` looks at it as the window draws and
   `inbox_changed` as news comes. A plan's entry is on screen with its document or its ticket; behind another app's
-  window nothing is. One marked unread while it's on screen stays so until it's left (`kept_unread`).
+  window nothing is. That a ticket's agent stopped is also seen in that agent's chat. One marked
+  unread while it's on screen stays so until it's left (`kept_unread`).
 - **Keys** go to the list itself, never a row, so they don't move on when a row goes. The list takes every key it has:
   its Delete can't reach the ticket's own. A held key does its thing once (`Spent`), as X11 repeats aren't marked.
+  A question doesn't take the keys as it opens: Enter goes into it. From a chat (`ChatView::from_inbox`), Escape
+  stops a running turn as in Conversations (`stop_in_entry`), but leaves a question as it is and goes back to the list.
 - **Desktop notifications**: each time an entry's `n` isn't the one last seen, if it's unread and not on screen, in the
   words of its row (`words`). Those there at start were told before. A click opens the entry (`open_told`).
 - **Narrow** (`WorkspaceView::one_column`), the pages in this section put what's beside their text under it, and a

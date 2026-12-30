@@ -522,7 +522,12 @@ impl WorkspaceView {
             this.receive_review_feedback(&incoming, cx);
         })
         .detach();
-        let sidebar = places::store().read(|state| state.sidebar.clone());
+        let mut sidebar = places::store().read(|state| state.sidebar.clone());
+        if !starts_at_last() {
+            // The inbox is where the user starts, with the entry last open; the other sections keep their places.
+            sidebar.section = Rail::Inbox;
+            sidebar.history_open = false;
+        }
         let history = super::conversation_history::History::new(&sidebar.history_query, window, cx);
         let review_history_query = sidebar.review_history_query.clone();
         // The plans' usage, from disk at once, then read again in the background.
@@ -736,7 +741,7 @@ impl WorkspaceView {
         this.drop_gone(cx);
         this.prepare_page(window, cx);
         if this.rail() == Rail::Inbox {
-            this.focus_inbox(window, cx);
+            this.show_inbox(window, cx);
         } else if this.page_on_top().is_some() || this.sidebar.history_open || this.review_history_showing() {
             this.focus_main(window, cx);
         }
@@ -1998,6 +2003,11 @@ impl WorkspaceView {
     }
 }
 
+/// A test hook (debug builds): `AR_TEST_START=last` starts in the section the app was left in.
+fn starts_at_last() -> bool {
+    cfg!(debug_assertions) && std::env::var("AR_TEST_START").is_ok_and(|start| start == "last")
+}
+
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_history(cx);
@@ -2011,6 +2021,10 @@ impl Render for WorkspaceView {
         self.graph_with_keys = graph;
         self.prepare_page(window, cx);
         self.prepare_reviews(window, cx);
+        if let Some(chat) = self.visible_chat() {
+            let from_inbox = self.on_entry();
+            chat.update(cx, |chat, _| chat.from_inbox = from_inbox);
+        }
         self.clear_visible_unread(cx);
         self.read_on_screen(cx);
         self.note_places(cx);
@@ -2137,7 +2151,9 @@ impl Render for WorkspaceView {
                 if this.page_on_top().is_some() || this.reviews_screen_focused(window, cx) {
                     // The global Stop Turn binding matches Escape before a page's own keys, and before
                     // the way back below: the turn of a chat under the page isn't what's stopped.
-                    cx.propagate();
+                    if !this.stop_in_entry(window, cx) {
+                        cx.propagate();
+                    }
                 } else if this.rail() == Rail::Repos {
                     // Back from the search of the graph, or from the file open to its repo's graph.
                     if !this.leave_graph_search(window, cx) {
@@ -2255,7 +2271,8 @@ impl Render for WorkspaceView {
                 // over it took it. It comes here whatever keys Stop Turn has.
                 if key == "escape"
                     && !modifiers.modified()
-                    && !window.has_focused_input(cx)
+                    // The message box of a chat open from the inbox has no other use for it.
+                    && (!window.has_focused_input(cx) || this.entry_chat_with_keys(window).is_some())
                     && this.page_on_top().is_some()
                     && this.board.picker.is_none()
                     && !this.board.new_task.as_ref().is_some_and(|form| form.open)

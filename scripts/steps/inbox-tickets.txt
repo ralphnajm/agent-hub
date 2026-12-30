@@ -2,8 +2,10 @@
 # list: a question at its comment, work that's done, a ticket assigned. Opening marks it read, also
 # from elsewhere; one marked unread stays so until it's left; a new piece of news on an entry moves it
 # up. What the operator does on the page works there: a comment answers the question.
+# env: AR_TEST_START=inbox
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Conversations
 click Hubie
 text Message Hubie
 click Inbox

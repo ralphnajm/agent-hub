@@ -2,8 +2,10 @@
 # goes into the page and Escape comes back, U marks read or unread, Alt+U all as read, Backspace and
 # Delete delete the entry, with Undo, and Shift+Backspace every read one. The list's Delete never
 # reaches the ticket: none is deleted, and nothing asks to.
+# env: AR_TEST_START=inbox
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Conversations
 click Hubie
 text Message Hubie
 sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "First", "assignee": "operator", "status": "to_do"}'

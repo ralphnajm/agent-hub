@@ -124,4 +124,4 @@ notext Open Hubie
 notext Reopen
 settled
 shot deleted
-nolog Desktop notification: Task AH-1: Pick a colour: The agent is waiting
+nolog Desktop notification: Task AH-1: Pick a colour

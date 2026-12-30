@@ -1,0 +1,134 @@
+# What an agent asks in a chat of the operator's, or a bot in its own, is that chat's entry: it opens the
+# chat beside the list at the question, to answer there. The keys stay in the list until Enter, and Escape
+# comes back without skipping the question. A question that waits over a restart isn't told again; answered,
+# here or elsewhere, its entry is read. What a bot's worker asks is the bot's, and makes no entry.
+# env: AR_TEST_START=inbox
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Conversations
+click Start a chat
+text Message Hub
+click 835 444
+type paint the door
+key Return
+item OK: paint the door
+click Start a chat
+text Message Hub
+notext paint the door, current page
+click 835 444
+type second chat
+key Return
+item OK: second chat
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "A question for the user", "reply": false}' 'Sent to thread'
+log Desktop notification: paint the door: Asks you: Which color do you prefer?
+text Inbox, 1 unread
+click Hubie
+text Message Hubie
+click Message Hubie
+type which colour, a question
+key Return
+text Your own answer
+# On screen as it came, the bot's is read; the other isn't.
+entity inbox_entry what.type=asks by.type=bot by.id=hubie unread=false n=1
+nolog Desktop notification: Hubie
+click Inbox, 1 unread
+text paint the door, unread
+text Hubie
+shot list
+click paint the door, unread
+text paint the door, current page
+text Your own answer
+text Inbox
+entity inbox_entry what.type=asks by.type=agent unread=false n=1
+settled
+shot question
+# The list has the keys: they move on, and into the bot's own chat and back.
+key k
+text Hubie, current page
+text Your own answer
+settled
+shot bot
+key j
+text paint the door, current page
+# Into the question; Escape leaves it, still asked, also from the field for one's own answer.
+key Return
+key 3
+type Teal
+key Escape
+key Escape
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'ask_user' => 2
+key k
+text Hubie, current page
+# Both still wait after a restart, and are told no more.
+sh cat "$XDG"/state/agent-hub/logs/* | grep -c "Desktop notification" > "$XDG/told"
+restart
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.held.tool') = 'ask_user' => 2
+text Hubie, current page
+text Inbox
+sql SELECT group_concat(json_extract(body, '$.n') || json_extract(body, '$.unread')) FROM entities WHERE kind = 'inbox_entry' => 10,10
+sh test "$(cat "$XDG"/state/agent-hub/logs/* | grep -c "Desktop notification")" = "$(cat "$XDG/told")"
+# Marked unread, it's read again once it's answered elsewhere: in Conversations.
+click paint the door
+text paint the door, current page
+text Your own answer
+rclick paint the door
+click Mark as unread
+text Inbox, 1 unread
+click Conversations
+text Your own answer
+click paint the door
+text Your own answer
+text Inbox
+click Inbox
+# Answered here: 2 is Blue.
+text paint the door, current page
+key Return
+key 2 Return
+item Which color do you prefer?=Blue
+notext Your own answer
+text Message Hub
+sql SELECT json_extract(body, '$.waits') IS NULL FROM entities WHERE kind = 'inbox_entry' AND json_extract(body, '$.by.type') = 'agent' => 1
+settled
+shot answered
+# In the message box Escape stops the turn, as in Conversations, and then comes back to the list.
+type go slow please
+key Return
+item slowly: step 1.
+key Escape
+item {"type":"notice","text":"Stopped"
+text paint the door, current page
+key Escape
+key k
+text Hubie, current page
+# The same question again is a new one.
+click Conversations
+click last second chat
+text second chat, current page
+click Inbox
+text Hubie, current page
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "A question once more", "reply": false}' 'Sent to thread'
+text paint the door, unread
+entity inbox_entry what.type=asks by.type=agent unread=true n=2
+# Deleting the entry leaves the chat and its question.
+click paint the door, unread
+text Your own answer
+key BackSpace
+notext paint the door
+entity inbox_entry by.type=agent deleted=true
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'paint the door' => 1
+# A bot's worker asks its bot: no entry, no notification.
+sh python3 scripts/mcp-call.py "Hubie chat" task_create "{\"title\": \"Pick a colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$REPO\", \"assignee\": \"bot:hubie\"}" AH-1
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t1", "status": "in_development"}'
+log Asked the bot what its thread asks
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task AH-1%') AND body LIKE '%"asking":%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 2
+nolog Desktop notification: Task AH-1
+# Its ticket the operator's now, so is what it asks; given back to the bot, the entry goes.
+sh python3 scripts/mcp-call.py "Hubie chat" task_assign '{"id": "t1", "assignee": "operator"}'
+text Task AH-1: Pick a colour, unread
+click Task AH-1: Pick a colour, unread
+text Your own answer
+sh python3 scripts/mcp-call.py "Hubie chat" task_assign '{"id": "t1", "assignee": "bot:hubie"}'
+notext Task AH-1: Pick a colour
+notext Task AH-1: Pick a colour, current page
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'thread:%' => 2

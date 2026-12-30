@@ -49,4 +49,6 @@ sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thre
 # No badge on the rail and no dot for the new background output.
 unchanged 0 42 52 46
 shot after-reading
+# Nor an entry in the inbox.
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 0
 sh colors=$(convert "$XDG/../bot-worker-unread-after-reading.png" -crop 60x65+302+76 -format %c histogram:info:) && ! grep -qi '#74ADE8' <<< "$colors"

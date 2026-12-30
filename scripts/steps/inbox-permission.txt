@@ -1,0 +1,23 @@
+# A permission Claude Code waits for is the chat's entry, allowed from the inbox. Asked again after a
+# restart, in a request of its own, it's the same news: told once.
+# env: AR_TEST_START=inbox
+# setup: "$ROOT/scripts/ui-agents.py" claude
+click Conversations
+click 835 444
+type run it with permission
+key Return
+item 6f6e2c70-12ab-452e-a7ef-967586b38e3b
+# On screen as it came, it's read, and not told.
+entity inbox_entry what.type=asks_to_use what.tool=Bash unread=false n=1
+restart
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'Bash' AND json_extract(body, '$.status.asking.id') != '6f6e2c70-12ab-452e-a7ef-967586b38e3b' => 1
+entity inbox_entry what.type=asks_to_use unread=false n=1
+nolog Desktop notification
+click run it with permission
+text run it with permission, current page
+text Allow
+settled
+shot asks
+click Allow
+item {"type":"agent","text":"DONE"
+sql SELECT json_extract(body, '$.waits') IS NULL FROM entities WHERE kind = 'inbox_entry' => 1

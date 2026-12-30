@@ -19,6 +19,7 @@ use ar_agents::delivery::{BotNotice, NoticeKind, Origin, WorkerRequest};
 use ar_agents::transcript::{Item, ToolStatus};
 use ar_agents::{PermissionMode, PermissionRequest};
 use ar_store::bots::Bot;
+use ar_tasks::inbox::What;
 use ar_tasks::participants::{self, AskedOf};
 use ar_tasks::{Role, ThreadRef};
 use ar_tools::threads as thread_tools;
@@ -148,14 +149,14 @@ impl WorkspaceView {
     }
 
     /// Tells the operator that `bot` can't take what its threads ask, once
-    /// until it can again; the notification opens the bot's chat, where its
-    /// agent can be turned on or another picked.
+    /// until it can again: an entry of the inbox, which opens the bot's chat, where
+    /// its agent can be turned on or another picked.
     pub(super) fn tell_unavailable(&mut self, bot: &str, cx: &mut Context<Self>) {
         let Some(bot) = self.bots.iter().find(|known| known.id == bot).cloned() else { return };
         if let Some(why) = self.bot_unavailable(&bot, cx)
             && self.unavailable_told.insert(bot.id.clone())
         {
-            self.notify_bot_change(&bot, self.bot_store.home(&bot.id), &why, cx);
+            self.tell_of_bot(&bot, What::Unavailable, why, cx);
         }
         cx.notify();
     }
@@ -166,6 +167,7 @@ impl WorkspaceView {
         let able: Vec<String> =
             self.bots.iter().filter(|bot| self.bot_can_take(bot)).map(|bot| bot.id.clone()).collect();
         self.unavailable_told.retain(|bot| !able.contains(bot));
+        self.settle_available(&able, cx);
         let waiting: Vec<_> = self
             .runners
             .values()

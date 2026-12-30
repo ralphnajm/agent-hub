@@ -395,7 +395,8 @@ icon stands only where no particular bot is meant.
   fetched, with Fetch, while the graph shows. The branch gives way first as the room narrows, and what comes from
   Git keeps its place.
 - **Inbox list**: an entry is a sidebar row with a second line. It's led by the face of who did it (20px); then the
-  subject's title with its status icon at the end, and under it its key, what happened and the time. Actions are in the
+  subject's title with its status icon at the end, and under it its key, what happened and the time. A chat has its
+  title, or its bot's name, with a chat icon, and no key: "Asks you: Which color?". Actions are in the
   … menu over the list and each row's context menu, never on the row. What's deleted has Undo in the status bar.
 - **Pull requests list**: a sidebar row with a second line, led by the icon of its state: title and open threads, then
   key, repo and time. The heading says who it waits on, so the row doesn't. In the history it also has its ticket, who

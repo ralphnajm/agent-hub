@@ -1,9 +1,11 @@
 # In a 900px window what's open from the inbox is in one column: a ticket's properties come under its
 # text, and its keys go to them. The controls of a plan and a pull request fit.
+# env: AR_TEST_START=inbox
 # setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=700); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
 # setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click Conversations
 click Hubie
 text Message Hubie
 sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Export the board as CSV", "purpose": "Teams paste the board into spreadsheets by hand.\n\n- One row per ticket, subtasks after their parent\n- Dates in ISO 8601", "assignee": "bot:hubie"}' AH-1
@@ -38,3 +40,15 @@ key k
 text PR-1, current page
 settled
 shot pull-request
+# A chat's question, with room for its options.
+click Conversations
+click Message Hubie
+type which colour, a question
+key Return
+text Your own answer
+click Inbox
+click Hubie
+text Hubie, current page
+fits Back to Inbox | Skip | Send
+settled
+shot question

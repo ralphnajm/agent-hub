@@ -1,0 +1,45 @@
+# Each start shows the inbox, with the entry last open; every other section comes back as it was left.
+# env: AR_TEST_START=inbox
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+# The first start, with nothing in it yet.
+text Inbox, current page
+disabled Inbox actions
+settled
+shot empty
+click Conversations
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Pick a logo", "assignee": "operator", "status": "to_do"}' AH-1
+text Inbox, 1 unread
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Rotate the signing key", "purpose": "The vault still has the key from March.\n\n- Make a new one\n- Sign the next release with it", "assignee": "operator", "status": "to_do"}' AH-2
+text Inbox, 2 unread
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Not in the inbox", "assignee": "bot:hubie"}' AH-3
+click Inbox, 2 unread
+click AH-2 Rotate the signing key, unread
+text AH-2, current page
+# A ticket open in Tickets, and Hubie in Conversations; the app is left in Tickets.
+click Tickets
+click All tickets
+click AH-3 Not in the inbox
+text AH-3, current page
+sql SELECT json_extract(body, '$.value.section') FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' => tasks
+restart
+within 30 text AH-2, current page
+text AH-1 Pick a logo, unread
+notext AH-3, current page
+settled
+shot start
+# The list has the keys.
+key j
+text AH-1, current page
+click Tickets
+text AH-3, current page
+text Back to All tickets
+click Conversations
+text Hubie, current page
+text Message Hubie
+# So it does after a crash, wherever it was.
+sql SELECT json_extract(body, '$.value.section') FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' => conversations
+crash
+within 30 text AH-1, current page

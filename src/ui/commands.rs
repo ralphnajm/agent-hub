@@ -174,6 +174,7 @@ impl WorkspaceView {
             Some(PageStep::Ticket { .. }) if self.on_entry() => Some(Place::InboxTicket),
             Some(PageStep::PullRequest { .. }) if self.on_entry() => Some(Place::InboxPullRequest),
             Some(PageStep::Document { .. }) if self.on_entry() => Some(Place::InboxPlan),
+            Some(PageStep::Thread(_)) if self.on_entry() => Some(Place::InboxChat),
             Some(PageStep::Ticket { .. }) => Some(Place::Ticket),
             Some(PageStep::PullRequest { .. }) => self.review_page().map(|screen| review_tab(screen.read(cx))),
             Some(PageStep::Document { .. }) => Some(Place::Documents),

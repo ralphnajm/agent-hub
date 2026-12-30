@@ -22,6 +22,8 @@
 # address of its own.
 # `# args: …` replaces the app's arguments (the repo). `# env: NAME=value` sets a variable for the app,
 # such as a debug build's AR_TEST_* hooks (see scripts/screenshot.sh). BIN and SIZE pass to screenshot.sh.
+# The app starts in the section it was left in (AR_TEST_START=last), Conversations at first; a file about where it
+# starts for the user, in the inbox, has `# env: AR_TEST_START=inbox`.
 # Results land in target/headless/ui/<name>/ (shots, the log, the fixture).
 set -uo pipefail
 
@@ -125,7 +127,7 @@ JSON
         # Software rendering and screenshot encoding can otherwise each use
         # every CPU in every worker.
         export LP_NUM_THREADS=${LP_NUM_THREADS:-2} MAGICK_THREAD_LIMIT=${MAGICK_THREAD_LIMIT:-1}
-        env HEADLESS_PORTALS=0 AR_TEST_UPDATES_CURL="$root/scripts/fake-curl.sh" "${env[@]}" \
+        env HEADLESS_PORTALS=0 AR_TEST_START=last AR_TEST_UPDATES_CURL="$root/scripts/fake-curl.sh" "${env[@]}" \
             HOME="$HOME" GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM" \
             OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_REPO="$repo" \
             WAIT="${WAIT:-0}" "$root/scripts/screenshot.sh" "$name" "${args[@]}"

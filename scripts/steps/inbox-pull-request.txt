@@ -1,9 +1,11 @@
 # A pull request that waits on the operator is an entry that opens the pull request, with its own
 # controls. A comment on it is news on the same entry, which opens at the comment. Approving there marks
 # it read and is no news.
+# env: AR_TEST_START=inbox
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
 # setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf 'fn main() {\n    println!("hello");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click Conversations
 click Hubie
 text Message Hubie
 sh python3 scripts/mcp-call.py "Hubie chat" pull_request_open "{\"repo\": \"$REPO\", \"branch\": \"work\", \"target\": \"main\", \"title\": \"Say more about the demo\", \"summary\": \"The README says what the demo is for, and the program says hello.\"}" "Pull request PR-1"

@@ -1,0 +1,105 @@
+# An agent that stopped without completing its ticket, or failed, is that ticket's entry, which opens the
+# ticket; a comment there reaches the agent. A bot that failed is its own chat's. A bot's workers that stop
+# or fail make none, also on a ticket the operator watches: the bot hears of them.
+# env: AR_TEST_START=inbox
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Conversations
+click Hubie
+text Message Hubie
+click Inbox
+text Inbox, current page
+# The operator's own tickets: their agents are told of here.
+sh python3 scripts/mcp-call.py "Hubie chat" task_create "{\"title\": \"Tidy the readme\", \"purpose\": \"One heading for each part.\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}" AH-1
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t1", "status": "in_development"}'
+log Desktop notification: AH-1: Tidy the readme: Agent stopped: OK: Task AH-1: Tidy the readme
+text AH-1 Tidy the readme, unread
+entity inbox_entry subject=ticket:t1 what.type=stopped by.type=agent unread=true
+sh python3 scripts/mcp-call.py "Hubie chat" task_create "{\"title\": \"Run into an error\", \"purpose\": \"One heading for each part.\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}" AH-2
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t2", "status": "in_development"}'
+log Desktop notification: AH-2: Run into an error: Agent failed: 
+text AH-2 Run into an error, unread
+entity inbox_entry subject=ticket:t2 what.type=failed by.type=agent unread=true
+# Their chats make none of their own.
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'thread:%' => 0
+settled
+shot list
+click AH-2 Run into an error, unread
+text AH-2, current page
+entity inbox_entry subject=ticket:t2 unread=false
+settled
+shot error
+click AH-1 Tidy the readme, unread
+text AH-1, current page
+text Work: Idle
+entity inbox_entry subject=ticket:t1 unread=false
+settled
+shot stopped
+# A comment there has the agent go on; that it stops again is news, read at once as its ticket is open.
+click Leave a comment…
+type Also the license, please.
+key ctrl+Return
+item Also the license, please.
+entity inbox_entry subject=ticket:t1 what.type=stopped unread=false n=3
+click AH-2 Run into an error
+text AH-2, current page
+# Unread, it's over once the agent goes on, whoever has it do so.
+rclick AH-1 Tidy the readme
+click Mark as unread
+text AH-1 Tidy the readme, unread
+sh python3 scripts/mcp-call.py "Hubie chat" thread_send '{"thread": "@Task AH-1: Tidy the readme", "message": "go slow please", "reply": false}' 'Sent to thread'
+item slowly: step 1.
+entity inbox_entry subject=ticket:t1 unread=false
+# A bot's workers: on tickets the operator watches, one stops and one fails. The bot hears; no entry.
+sh python3 scripts/mcp-call.py "Hubie chat" task_create "{\"title\": \"Sort the notes\", \"purpose\": \"One heading for each part.\", \"repo\": \"$REPO\", \"assignee\": \"bot:hubie\"}" AH-3
+click Tickets
+click All tickets
+click AH-3 Sort the notes
+click Add property
+click Watchers
+text Change watchers…
+click You
+entity task "title=Sort the notes" watchers.0.id=operator
+key Escape
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t3", "status": "in_development"}'
+within 28 item The agent on AH-3 (Sort the notes) stopped without completing it
+sh python3 scripts/mcp-call.py "Hubie chat" task_create "{\"title\": \"Meet an error too\", \"purpose\": \"One heading for each part.\", \"repo\": \"$REPO\", \"assignee\": \"bot:hubie\"}" AH-4
+key Escape
+click AH-4 Meet an error too
+click Add property
+click Watchers
+text Change watchers…
+click You
+entity task "title=Meet an error too" watchers.0.id=operator
+key Escape
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t4", "status": "in_development"}'
+within 28 item AH-4 (Meet an error too) failed
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'ticket:%' => 2
+nolog Desktop notification: AH-3
+nolog Desktop notification: AH-4
+nolog Desktop notification: Task AH-
+# The bot fails on that notice, whose words have its stand-in fail: that's an entry, which opens its chat.
+within 28 log Desktop notification: Hubie: Agent failed: 
+entity inbox_entry what.type=failed by.type=bot by.id=hubie unread=true
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'thread:%' => 1
+click Inbox, 2 unread
+click Hubie, unread
+text Hubie, current page
+text Message Hubie
+settled
+shot bot
+# Quitting while an agent works isn't a failure of it: it goes on after the restart, and says nothing more.
+sh python3 scripts/mcp-call.py "Hubie chat" thread_send '{"thread": "@Task AH-1: Tidy the readme", "message": "go slow please", "reply": false}' 'Sent to thread'
+entity thread "title=Task AH-1: Tidy the readme" state=running
+restart
+entity inbox_entry subject=ticket:t1 what.type=stopped
+noentity inbox_entry subject=ticket:t1 what.type=failed
+# One whose process ends in its turn did fail. In its chat, open as it happens, it's read, and not told.
+within 60 entity thread "title=Task AH-1: Tidy the readme" state=idle
+click AH-1 Tidy the readme, unread
+click Open chat Task AH-1: Tidy the readme
+click Message Hub
+type die
+key Return
+entity inbox_entry subject=ticket:t1 what.type=failed unread=false
+nolog Desktop notification: AH-1: Tidy the readme: Agent failed

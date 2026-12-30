@@ -44,9 +44,10 @@ sha256() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum
 stage=$(mktemp -d "$cache/.stage.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
+# A folder without its program isn't a download: CI's Rust cache empties the folders in target but keeps them.
 fetch() {
-    local name=$1 archive=$2 sha=$3 url=$4
-    [[ -d "$cache/$name" ]] && return
+    local name=$1 archive=$2 sha=$3 url=$4 program=$5
+    [[ -x "$cache/$name/$program" ]] && return
     curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
         --output "$stage/$archive" "$url/$archive"
     if [[ $(sha256 "$stage/$archive") != "$sha" ]]; then
@@ -57,13 +58,15 @@ fetch() {
         *.zip) unzip -q "$stage/$archive" -d "$stage" ;;
         *) tar -xzf "$stage/$archive" -C "$stage" ;;
     esac
-    mv "$stage/$name" "$cache/$name" 2> /dev/null || [[ -d "$cache/$name" ]]
+    [[ -x "$cache/$name/$program" ]] && return
+    rm -rf -- "${cache:?}/$name"
+    mv "$stage/$name" "$cache/$name" 2> /dev/null || [[ -x "$cache/$name/$program" ]]
 }
 
-fetch "$bun" "$bun.zip" "$bun_sha" "$bun_url"
+fetch "$bun" "$bun.zip" "$bun_sha" "$bun_url" bun
 if [[ -n "${1:-}" ]]; then
-    fetch "$rg" "$rg.tar.gz" "$rg_sha" "$rg_url"
-    fetch "$fd" "$fd.tar.gz" "$fd_sha" "$fd_url"
+    fetch "$rg" "$rg.tar.gz" "$rg_sha" "$rg_url" rg
+    fetch "$fd" "$fd.tar.gz" "$fd_sha" "$fd_url" fd
     mkdir -p "$1"
     install -m755 "$cache/$rg/rg" "$cache/$fd/fd" "$1/"
 fi

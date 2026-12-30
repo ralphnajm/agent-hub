@@ -21,7 +21,7 @@ click Open pull request
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
-text Filter files
+text Changed files
 text 0 / 2 viewed
 key v j v
 text 2 / 2 viewed
@@ -50,7 +50,7 @@ entity task id=t1 status=in_review
 text Waiting on you
 click Open pull request
 click Files
-text Filter files
+text Changed files
 text 1 / 3 viewed
 text Changed since you viewed
 text Expand README.md

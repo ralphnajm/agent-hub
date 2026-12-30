@@ -9,7 +9,7 @@ notext README.md · PR-1
 key Escape
 notext Search Files
 click Files
-text Filter files
+text Changed files
 text Demo line 5
 key ctrl+p
 text README.md · PR-1

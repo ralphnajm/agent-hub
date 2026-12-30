@@ -76,7 +76,7 @@ sh test "$(ls "$REPO"/../xdg/data/agent-hub/tasks/t1/files/*/Screenshot* | wc -l
 text Changes requested
 click Open pull request
 click Files
-text Filter files
+text Changed files
 text Reply
 settled
 click Reply
@@ -97,7 +97,7 @@ text Changes requested
 settled
 shot posted
 click Files
-text Filter files
+text Changed files
 textmatch You: Reply:[\s\S]*
 settled
 shot posted-thread

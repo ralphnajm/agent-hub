@@ -20,7 +20,7 @@ text Approve
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
-text Filter files
+text Changed files
 text 0 / 2 viewed
 text Merge
 notext Comment on the whole
@@ -30,10 +30,10 @@ text Unified
 shot files
 click Overview
 textmatch Hub asked you to review · [0-9a-f]{7}
-# The count is the files', and the properties name the branches.
+# The count is the files', and the branches are beside the tabs alone.
 notext 0 / 2 viewed
-notext main ← work
-text Copy main
+text main ← work
+textcount 1 Copy main
 text Merge
 text Approve
 text Leave a comment…
@@ -41,15 +41,7 @@ notext Side by side
 notext Unified
 shot overview
 click Files
-text Filter files
-# The filter keeps the files with the text.
-click 200 152
-mark
-type tips
-changed 60 173 280 130
-shot filtered
-key ctrl+a BackSpace
-restored 60 173 280 130
+text Changed files
 # Dragging across the new side's line numbers opens a comment box on them.
 drag 847 199 847 243
 text Comment
@@ -71,7 +63,7 @@ shot viewed
 key ctrl+Return
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Pull request PR-1: approved%' => 1
 entity review id=r1 request.answer.verdict.type=approved
-notext Filter files
+notext Changed files
 text Message Hub
 sql SELECT count(*) FROM entities WHERE kind = 'task' => 0
 shot approved

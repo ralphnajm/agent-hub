@@ -24,14 +24,14 @@ text Waiting on you
 click Open pull request
 # It opens on the Overview, not the files, and the branches are in the tab row.
 text You pushed 1 commit
-notext Filter files
+notext Changed files
 notext Host Local
 text Copy main
 text Copy work
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
-text Filter files
+text Changed files
 # The branches stay in the tab row on Files.
 text Copy main
 text Copy work
@@ -84,7 +84,7 @@ text Thread on src/main.rs:7: Say hi instead? · Outdated
 # Show in Files is the current code: the new line is there, the old one only in the thread's card.
 click Thread on src/main.rs:7: Say hi instead? · Outdated
 click Show in Files
-text Filter files
+text Changed files
 text Thread on src/main.rs:7 · Outdated
 textmatch (?s).*hi .name.*
 textmatch (?s).*hello .name.*

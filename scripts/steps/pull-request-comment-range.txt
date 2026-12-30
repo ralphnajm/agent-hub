@@ -8,7 +8,7 @@ text Approve
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
-text Filter files
+text Changed files
 # The diff viewer prepares its highlights off the UI thread and redraws when
 # they're in; a click on a line number before then is lost (gpui-component).
 textcount 2 fn main() {

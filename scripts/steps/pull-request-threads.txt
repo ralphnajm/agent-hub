@@ -27,7 +27,7 @@ click Open pull request
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
-text Filter files
+text Changed files
 # The diff viewer prepares its highlights off the UI thread, and a click on a
 # line number while they arrive is lost (gpui-component); nothing tells when
 # they're in.
@@ -63,7 +63,7 @@ text Waiting on you
 shot ticket-review
 click Open pull request
 click Files
-text Filter files
+text Changed files
 text Hub: Kept hello: it matches the README.
 text Thread on src/main.rs:3 · Outdated
 wait 1000
@@ -122,7 +122,7 @@ shot approved
 # The finished review still opens on what was reviewed, and says how it ended.
 click Open pull request
 click Files
-text Filter files
+text Changed files
 text Collapse src/main.rs
 notext Approve
 click Overview

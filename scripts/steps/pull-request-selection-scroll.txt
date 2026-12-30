@@ -4,7 +4,7 @@
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
-text Filter files
+text Changed files
 move 800 568
 text Collapse README.md
 mark

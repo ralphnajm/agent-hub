@@ -32,7 +32,7 @@ text Play talk
 settled
 shot comments
 click Files
-text Filter files
+text Changed files
 settled
 shot files
 text Play line

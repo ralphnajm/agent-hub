@@ -3,16 +3,16 @@
 # setup: seq 120 | sed 's/^/Demo line /' > "$REPO/README.md" && seq 120 | sed 's/^/Code line /' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 text Approve
 click 392 19
-notext Filter files
+notext Changed files
 click 620 106
 text PR-1, current page
 text Approve
 click Files
-text Filter files
+text Changed files
 key j k v
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"README.md"%' AND body LIKE '%"reviewed":true%' => 1
 key j v
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
 key Escape
 notext Approve
-notext Filter files
+notext Changed files

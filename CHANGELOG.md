@@ -94,7 +94,10 @@ notes of its GitHub release.
 - New icons throughout, from [Phosphor](https://phosphoricons.com): lighter, and clearer at small sizes. The open section's is filled in the left rail. A repo has the same icon everywhere, a half-filled circle marks work in development, and a pull request you sent back shows a returning arrow.
 - Merge on a pull request asks first, naming the pull request and the branch it goes into. So do Merge anyway and Retry merge, and pressing them from the keyboard. Merges by bots and agents don't ask.
 - Side by side, a file that's only added or only removed takes the diff's whole width in one column, instead of leaving half of it empty. Files with changes keep the layout you picked.
-- A pull request says things once: its toolbar leaves out the branches while the properties beside it show them, "viewed" counts only in Files, and rows under Waiting on you and Waiting on others no longer repeat the chat's title and the state.
+- A pull request's title and toolbar stay the same on Overview and Files, and don't shift while an answer or a merge runs. The branches are beside the tabs, or in the properties where the window is narrow. Side by side, Unified and the viewed count are over the list of files.
+- A pull request's properties are all rows under one heading, as a ticket's: Chat opens the chat it's from, and Ticket links it to a ticket. Link to ticket is no longer beside Approve.
+- On a narrow window a pull request's toolbar stays in one row, with only the decision to make in it: Approve, then on GitHub Merge once you've approved. Merge, the chat and the rest are in its … menu.
+- A pull request says things once: "viewed" counts only in Files, and rows under Waiting on you and Waiting on others no longer repeat the chat's title and the state.
 - Messages after answering a pull request name it by its key, such as PR-12.
 - The way back is a path in the title bar, on every page: "Hubie › AH-467 › PR-12". It starts where you came from, a bot, a chat, a tickets view, a project, a pull request, a document or a repo, and each step is a link back to that page as you left it, with its place and what you were writing. Escape goes one step back. The back arrows are gone. Each section of the rail keeps its path, also after a restart, and what's deleted leaves it.
 - Tickets, pull requests, documents, a process's output and files opened from a chat fill the window beside the sidebar, instead of squeezing in beside the chat. The chat stays as it was under them: its place, your draft and a running turn. The list of files stays beside a file you opened from it.
@@ -227,6 +230,7 @@ notes of its GitHub release.
 
 ### Removed
 
+- The field that filtered a pull request's files. Ctrl+P in Files finds them by name, and Ctrl+F finds text in the changes.
 - The model on a ticket's page and in the New ticket form, with "Default model", "Use the strongest model" and the G key, and Default model in the Tickets filter. You pick a model as you run a ticket. A model a ticket already has stays, and your bots can still set one.
 - Move to Linear… on tickets and projects: each stays where it was made, which you choose when you make it. What you already moved stays in Linear, and a ticket's AH key still opens it.
 

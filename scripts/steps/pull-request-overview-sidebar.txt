@@ -1,6 +1,6 @@
 # The Overview's properties sit in a column beside the conversation, as a
-# ticket's do: Status, Author, Reviewers, Ticket, Branches and when it was
-# opened, with a toggle in the title bar to hide the column. A
+# ticket's do: Status, Author, Ticket, the chat, when it was opened, and the
+# reviewers, with a toggle in the title bar to hide the column. A
 # local review first, then a GitHub pull request.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Greet by name"
 # setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
@@ -40,8 +40,11 @@ text Author Hub
 text Reviewer You
 text Ticket
 textmatch Ticket AH-1: Check the greeting, .*
-text Branches
+text Chat hello there
 textmatch Opened .*
+# Beside the tabs, and nowhere else.
+textcount 1 Copy main
+notext Branch
 notext asked
 shot local
 # The title bar's toggle hides the column and shows it again.
@@ -63,8 +66,8 @@ key Return
 text Status
 text Author You
 text Ticket
-text No ticket
-text Branches
+text Link to ticket
+textcount 1 Copy main
 textmatch Opened .*
 text Approve
 notext Close

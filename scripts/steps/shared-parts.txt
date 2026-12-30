@@ -11,7 +11,7 @@ text You pushed 1 commit
 text Properties
 text Status
 text Author
-text Branches
+text Opened
 disabled Comment
 described Comment => Enter)
 click Leave a comment…

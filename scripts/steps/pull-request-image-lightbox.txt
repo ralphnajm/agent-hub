@@ -14,7 +14,7 @@ shot review-link
 click 1150 317
 text PR-1, current page
 click Files
-text Filter files
+text Changed files
 text Preview image
 shot review-files
 click Preview image
@@ -26,7 +26,7 @@ shot review-preview
 key Escape
 notext Image preview
 key Escape
-notext Filter files
+notext Changed files
 shot chat
 click 578 835
 shot file-list

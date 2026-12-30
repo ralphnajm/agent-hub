@@ -26,14 +26,14 @@ click Files
 text Collapse README.md
 notext Collapse landed.txt
 text main ← work
+# The bar is the same on Overview, with or without the properties, which don't repeat the branches.
 click Overview
-notext main ← work
+text main ← work
 click Hide pull request properties
 text main ← work
 click Show pull request properties
-notext main ← work
-text Copy main
-text Copy work
+textcount 1 Copy main
+textcount 1 Copy work
 notext behind origin/main
 shot header
 click Copy main

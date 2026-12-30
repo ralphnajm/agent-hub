@@ -47,7 +47,7 @@ shot replied
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
-text Filter files
+text Changed files
 # The diff viewer prepares its highlights off the UI thread; nothing tells when they're in.
 wait 1000
 click 120 218

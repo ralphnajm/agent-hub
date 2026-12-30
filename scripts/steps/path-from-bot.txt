@@ -61,7 +61,7 @@ click Open pull request
 text PR-1, current page
 fits Back to Hubie | Back to AH-1 | Hide pull request properties
 click Files
-text Filter files
+text Changed files
 text Edit title
 shot pull-request
 # The ticket from the pull request is the one in the path: back to it, no loop.

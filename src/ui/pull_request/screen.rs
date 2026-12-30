@@ -16,6 +16,7 @@
 mod checks;
 mod find;
 mod one_column;
+mod toolbar;
 
 use ar_tasks::PullRequestHost;
 use ar_tasks::hosted::files::{HostedFiles, review_refusal};
@@ -50,7 +51,7 @@ use gpui_component::{
 
 use one_column::OneColumn;
 
-use super::status_chip;
+use super::state_mark;
 use crate::data::Live;
 use crate::pull_requests::{PullRequests, ViewStatus};
 use crate::ui::attachments::{Clipped, cursor_to_end, editor_content};
@@ -59,7 +60,7 @@ use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
 use crate::ui::host_mark::host_row;
-use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
+use crate::ui::hover_card::{HoverCardExt as _, Target as Link};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::keep_place::KeepPlace;
 use crate::ui::lightbox::{self, Picture};
@@ -69,7 +70,7 @@ use crate::ui::parts::{
 };
 use crate::ui::privacy::{Mark, choice, private_mark, time_and_mark};
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
 use crate::ui::syntax;
 use crate::ui::task_files::{self, TakesFiles, attach_button, stage_into, takes_files, without_refused};
 use crate::ui::task_picker::mark_slot;
@@ -88,7 +89,6 @@ use ar_tasks::model::{
     Actor, CommentThread, LineComment, LineRange, PullRequestChange, PullRequestCommit, PullRequestEvent,
     PullRequestItem, PullRequestSnapshot, ReviewRequest, Verdict,
 };
-use ar_tasks::pull_request_checks::Gate;
 use ar_tasks::pull_request_edit::CommentRef;
 use ar_tasks::pull_request_git::{PullRequestGit, PullRequestGitAction, ThreadPlace};
 use ar_tasks::{Host, Party, PullRequest, PullRequestId, RemoteId, TaskId, ThreadRef};
@@ -101,13 +101,6 @@ const HEADER_SLACK: f32 = 48.;
 /// face, or a small row's icon, centered on it.
 const GUTTER: f32 = 32.;
 
-/// Room for the full toolbar, including a useful share for the branch names.
-const TOOLBAR_WITH_BRANCHES: Pixels = px(880.);
-
-/// The header's answer button, wide enough for "Request changes · 99".
-const ANSWER_WIDTH: f32 = 188.;
-/// The width of Merge, so the bar doesn't shift while it says Merging… or Retry merge after GitHub refused.
-const MERGE_WIDTH: f32 = 124.;
 /// The properties column's width when the operator hasn't dragged it.
 const PROPERTIES_WIDTH: f32 = 280.;
 
@@ -124,12 +117,6 @@ pub enum ScreenEvent {
 pub enum ScreenTab {
     Overview,
     Files,
-}
-
-/// The files whose path has `query` in it, ignoring case.
-pub fn filter_files<'a>(files: &'a [FileChange], query: &str) -> Vec<&'a FileChange> {
-    let query = query.trim().to_lowercase();
-    files.iter().filter(|file| query.is_empty() || file.path.to_lowercase().contains(&query)).collect()
 }
 
 /// Where a comment goes: lines of a file, or the whole file. In Unified,
@@ -735,7 +722,6 @@ pub struct PullRequestScreen {
     diff: Entity<DiffState>,
     /// The files the diff has in one column, whose lines go into it and come out of it turned.
     one_column: Rc<OneColumn>,
-    filter: Entity<InputState>,
     /// The explicitly selected file or the file at the top of the diff.
     selected: Option<String>,
     composer: Option<Composer>,
@@ -768,6 +754,8 @@ pub struct PullRequestScreen {
     /// The search of the changes, while its bar is open.
     find: Option<find::Find>,
     focus: FocusHandle,
+    /// The keyboard on the tabs.
+    tabs: FocusHandle,
     loading: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -788,7 +776,6 @@ impl PullRequestScreen {
         let root = folder.read(cx).info.root.clone().unwrap_or_else(|| path.clone());
         let mode = layout_mode(crate::ui::places::store().read(|state| state.review_layout));
         let diff = crate::ui::diff_view::state(mode, cx);
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let overall = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder(PLACEHOLDER);
             let reviews = reviews.read(cx);
@@ -814,11 +801,6 @@ impl PullRequestScreen {
             cx.subscribe_in(&diff, window, |this, _, event: &DiffEvent, window, cx| {
                 if let DiffEvent::SelectionEnded(range) = event {
                     this.compose(Target::of_range(&this.one_column.turned_range(range)), None, window, cx);
-                }
-            }),
-            cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
                 }
             }),
             cx.observe_keystrokes(|this: &mut Self, event, window, cx| {
@@ -872,7 +854,6 @@ impl PullRequestScreen {
             viewed: HashSet::new(),
             diff,
             one_column: Rc::default(),
-            filter,
             selected: None,
             composer: None,
             press: None,
@@ -892,6 +873,7 @@ impl PullRequestScreen {
             add_drag: Rc::default(),
             find: None,
             focus: cx.focus_handle(),
+            tabs: cx.focus_handle(),
             loading: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -1513,10 +1495,9 @@ impl PullRequestScreen {
         self.diff.update(cx, |diff, cx| diff.scroll_to_file(path, cx));
     }
 
-    /// Selects the file `delta` places from the selected one, among those the filter shows.
+    /// Selects the file `delta` places from the selected one.
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let query = self.filter.read(cx).value().to_string();
-        let shown: Vec<String> = filter_files(self.files(), &query).into_iter().map(|file| file.path.clone()).collect();
+        let shown: Vec<String> = self.files().iter().map(|file| file.path.clone()).collect();
         let at = self.selected.as_ref().and_then(|selected| shown.iter().position(|path| path == selected));
         let next = match at {
             Some(at) => at.checked_add_signed(delta).filter(|next| *next < shown.len()),
@@ -1991,7 +1972,7 @@ impl PullRequestScreen {
     /// edited by a click.
     fn render_title(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let title = SharedString::from(self.reviews.read(cx).get(self.id)?.title.clone());
-        let row = div().flex_none().w_full().px_4().pt_3().pb_1();
+        let row = div().flex_none().w_full().px(space::XL).pt(space::M).pb(space::XS);
         if let Some(Editing::Title(input)) = &self.editing {
             return Some(row.child(Input::new(input).large()));
         }
@@ -2015,27 +1996,6 @@ impl PullRequestScreen {
                     })
                     .child(title),
             ),
-        )
-    }
-
-    /// Where the work lands, as a pull request shows it: `main ← work`, each
-    /// branch copied by a click. Nothing for a review without branches.
-    fn render_lands(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let lands = self.lands.as_ref()?;
-        let theme = cx.theme();
-        Some(
-            h_flex()
-                .id("review-lands")
-                .role(gpui::Role::Group)
-                .aria_label(format!("{} ← {}", lands.base, lands.head))
-                .flex_1()
-                .min_w_0()
-                .ml_2()
-                .gap_1()
-                .overflow_hidden()
-                .child(CopyFeedback::chip(&self.copy, "review-base-branch".into(), lands.base.clone(), cx))
-                .child(icon(IconName::ArrowLeft, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
-                .child(CopyFeedback::chip(&self.copy, "review-head-branch".into(), lands.head.clone(), cx)),
         )
     }
 
@@ -2097,180 +2057,6 @@ impl PullRequestScreen {
         )
     }
 
-    /// The review links and actions shared by both tabs.
-    fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let reviews = self.reviews.read(cx);
-        let open = self.open(cx);
-        let pending = reviews.pending(self.id);
-        let only_private = self.sends_only_private(cx);
-        let merges = reviews.request(self.id).is_some_and(|request| request.merges().is_some())
-            && self.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()).is_some_and(|loaded| loaded.commits > 0);
-        let pinning = self.pinning(cx).map(SharedString::from);
-        let merge_blocked = pinning.clone().or_else(|| self.conflicts().map(|(reason, _)| SharedString::from(reason)));
-        // What the repo's checks, the fetch and the rebase still ask for before it merges.
-        let gate = self.gate_reasons(Gate::Merge, cx);
-        let gate_tip = SharedString::from(format!("The merge gate: {}", gate.join("; ")));
-        // Approving leaves the base's freshness to the merge; with comments pending, nothing is approved.
-        let unapprovable = (pending == 0)
-            .then(|| {
-                pinning.clone().or_else(|| {
-                    let reasons = self.gate_reasons(Gate::Approve, cx);
-                    (!reasons.is_empty()).then(|| SharedString::from(format!("The merge gate: {}", reasons.join("; "))))
-                })
-            })
-            .flatten();
-        let task = reviews.get(self.id).cloned();
-        let github = task.as_ref().is_some_and(|review| review.host() == PullRequestHost::Github);
-        let agent_merging = task.as_ref().filter(|r| r.awaits_agent_merge()).map(|r| {
-            let who = match &r.created_by {
-                Actor::Operator | Actor::App => "The agent".into(),
-                author => self.name(author, cx),
-            };
-            SharedString::from(format!("{who} is merging it"))
-        });
-        // On GitHub it stays open once approved, for whoever merges it.
-        let approved_here = github && task.as_ref().is_some_and(|r| r.approved_by(&Actor::Operator));
-        let approved = approved_here
-            || (agent_merging.is_some()
-                && task.as_ref().is_some_and(|r| r.state() == ar_tasks::model::PullRequestState::Approved));
-        let unapprovable = unapprovable
-            .or_else(|| agent_merging.clone().filter(|_| pending == 0))
-            .or_else(|| (approved_here && pending == 0).then(|| "You approved it".into()));
-        // GitHub's own required checks, which Merge waits on (approving doesn't).
-        let github_gate = if github { self.hosted_reasons(cx) } else { Vec::new() };
-        let outgoing = reviews.outgoing(self.id);
-        // A refused merge offers Retry in its place, instead of looking busy until retried elsewhere.
-        let refused =
-            |kind: &str| outgoing.rows.iter().find(|row| row.kind == kind && row.failed).map(|row| row.id.clone());
-        let retry_merge = refused(github_edits::MERGE);
-        let merging = outgoing.merging().is_some() && retry_merge.is_none();
-        let closing = outgoing.closing().is_some();
-        let theme = cx.theme().clone();
-        h_flex()
-            .flex_none()
-            .flex_wrap()
-            .max_w_full()
-            .justify_end()
-            .gap_2()
-            .when_some(pinning.clone().filter(|_| open), |this, pinning| {
-                let tip = pinning.clone();
-                this.child(
-                    div()
-                        .id("review-pinning")
-                        .role(gpui::Role::Status)
-                        .aria_label(pinning.clone())
-                        .max_w(px(320.))
-                        .truncate()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .child(pinning.clone()),
-                )
-            })
-            .children(self.thread.clone().map(|(thread, title)| {
-                let target = Link::Thread(thread.clone());
-                let button = Button::new("review-thread")
-                    .icon(icon(IconName::Chats, IconSize::Md))
-                    .ghost()
-                    .small()
-                    .accessibility_label(format!("Open the chat: {title}"))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenThread(thread.clone()))));
-                hover_link("review-thread-card", target, button)
-            }))
-            .when(open && github, |this| {
-                this.child(
-                    Button::new("review-merge")
-                        .icon(icon(IconName::GitMerge, IconSize::Sm))
-                        .label(match (&retry_merge, merging) {
-                            (Some(_), _) => "Retry merge",
-                            (None, true) => "Merging…",
-                            (None, false) => "Merge",
-                        })
-                        .outline()
-                        .small()
-                        .min_w(px(MERGE_WIDTH))
-                        .disabled(merging || closing || !github_gate.is_empty())
-                        .tooltip(if merging {
-                            SharedString::from("Merging on GitHub…")
-                        } else if closing {
-                            SharedString::from("Closing on GitHub…")
-                        } else if github_gate.is_empty() {
-                            SharedString::from("Squash and merge on GitHub, where the repo allows it")
-                        } else {
-                            SharedString::from(format!("Can't merge yet: {}", github_gate.join("; ")))
-                        })
-                        .on_click({
-                            let by = retry_merge.clone().map_or(MergeBy::Host, MergeBy::HostAgain);
-                            cx.listener(move |this, _, window, cx| this.confirm_merge(by.clone(), window, cx))
-                        }),
-                )
-            })
-            .when(open, |this| {
-                this.when(!github && (agent_merging.is_some() || (pending == 0 && merges)), |this| {
-                    let merge_blocked = agent_merging.clone().or(merge_blocked);
-                    if gate.is_empty() || merge_blocked.is_some() {
-                        return this.child(
-                            Button::new("review-merge")
-                                .icon(icon(IconName::GitMerge, IconSize::Sm))
-                                .label("Merge")
-                                .outline()
-                                .small()
-                                .disabled(merge_blocked.is_some())
-                                .tooltip(merge_blocked.unwrap_or_else(|| "Merge without review".into()))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.confirm_merge(MergeBy::Agent, window, cx)),
-                                ),
-                        );
-                    }
-                    // Stopped at the gate: the operator can merge anyway, which the timeline records.
-                    this.child(
-                        Button::new("review-merge-anyway")
-                            .icon(icon(IconName::TriangleAlert, IconSize::Sm))
-                            .label("Merge anyway")
-                            .outline()
-                            .small()
-                            .tooltip(gate_tip.clone())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.confirm_merge(MergeBy::Anyway, window, cx)),
-                            ),
-                    )
-                })
-                .child(
-                    Button::new("review-answer")
-                        .icon(icon(if pending == 0 { IconName::Check } else { IconName::Chat }, IconSize::Sm))
-                        .label(if only_private {
-                            format!("Send · {pending}")
-                        } else if pending > 0 {
-                            format!("Request changes · {pending}")
-                        } else if approved {
-                            "Approved".into()
-                        } else {
-                            "Approve".into()
-                        })
-                        .primary()
-                        .small()
-                        // The longer label's width, so the bar doesn't shift as it changes.
-                        .min_w(px(ANSWER_WIDTH))
-                        .disabled(unapprovable.is_some())
-                        .tooltip(unapprovable.unwrap_or_else(|| {
-                            if only_private { "Only to your bots: Ctrl+Enter".into() } else { "Ctrl+Enter".into() }
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| this.answer_round(cx))),
-                )
-            })
-            .when(task.as_ref().is_some_and(|r| r.ticket().is_none()), |this| {
-                this.child(
-                    Button::new("link-review-ticket")
-                        .icon(icon(IconName::Link, IconSize::Sm))
-                        .label("Link to ticket")
-                        .ghost()
-                        .small()
-                        .on_click(cx.listener(|this, _, window, cx| this.link_ticket(window, cx))),
-                )
-            })
-            .when(!open, |this| this.children(task.map(|task| status_chip(&task, cx))))
-    }
-
     fn link_ticket(&self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Ticket key"));
         let focus = input.read(cx).focus_handle(cx);
@@ -2322,26 +2108,11 @@ impl PullRequestScreen {
         });
     }
 
-    /// The tabs, diff controls, viewed count and review actions.
-    fn render_tabs(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The changed files: how many are viewed and how the diff is laid out, then each with its
+    /// name, folder and counts.
+    fn render_file_list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let files = self.files();
-        let total = files.len();
-        let viewed = self.viewed.len();
-        let (additions, deletions) = files.iter().fold((0, 0), |(a, d), file| (a + file.additions, d + file.deletions));
-        let tab = |id: &'static str, label: &'static str, tab: ScreenTab, cx: &mut Context<Self>| {
-            Button::new(id).label(label).ghost().small().selected(self.tab == tab).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.tab = tab;
-                    if tab != ScreenTab::Files {
-                        this.close_find(window, cx);
-                    }
-                    // Out of a box the other tab doesn't show.
-                    this.focus.focus(window, cx);
-                    cx.notify();
-                },
-            ))
-        };
         let mode = |id: &'static str, glyph: IconName, tip: &'static str, mode: DiffMode, cx: &mut Context<Self>| {
             Button::new(id)
                 .icon(icon(glyph, IconSize::Md))
@@ -2352,67 +2123,41 @@ impl PullRequestScreen {
                 .tooltip(tip)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
-        let tabs = h_flex()
+        let viewed = SharedString::from(format!("{} / {} viewed", self.viewed.len(), files.len()));
+        // The bar has no room for them.
+        let totals = Self::bar_is_narrow(window, cx).then(|| self.render_totals(cx)).flatten();
+        let head = h_flex()
             .flex_none()
-            .gap_1()
-            .child(tab("review-tab-overview", "Overview", ScreenTab::Overview, cx))
-            .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
-            .when(additions + deletions > 0, |this| this.child(line_counts(additions, deletions, cx)));
-        // The Overview's properties name them already.
-        let named = self.tab == ScreenTab::Overview && pane_visible(Pane::ReviewProperties);
-        let room = workspace_width(window, cx) >= TOOLBAR_WITH_BRANCHES;
-        let branches = (room && !named).then(|| self.render_lands(cx)).flatten();
-        let has_branches = branches.is_some();
-        let diff_controls = (self.tab == ScreenTab::Files).then(|| {
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx))
-                .child(mode("review-unified", IconName::Rows2, "Unified", DiffMode::Unified, cx))
-                .when(total > 0, |this| {
-                    let label = SharedString::from(format!("{viewed} / {total} viewed"));
-                    this.child(
-                        div()
-                            .id("review-viewed-count")
-                            .role(gpui::Role::Status)
-                            .aria_label(label.clone())
-                            .px_2()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(label),
-                    )
-                })
-        });
-        h_flex()
-            .flex_none()
-            .flex_wrap()
-            .content_center()
-            .justify_end()
-            .min_h(px(44.))
-            .px_3()
-            .py_1()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(tabs)
-            // Branches give way before controls wrap; they're also in the Overview.
-            .children(branches)
-            .when(!has_branches, |this| this.child(div().flex_1()))
-            .children(diff_controls)
-            .child(self.render_actions(cx))
-    }
-
-    /// The changed files: a filter, then each with its name, folder and counts.
-    fn render_file_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let query = self.filter.read(cx).value().to_string();
-        let files = self.files();
-        let shown = filter_files(files, &query);
+            .h(RowHeight::List.px(cx))
+            .pl(space::L)
+            .pr(space::S)
+            .gap(space::S)
+            .when(!files.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id("review-viewed-count")
+                        .role(gpui::Role::Status)
+                        .aria_label(viewed.clone())
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(viewed),
+                )
+            })
+            .children(totals)
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(space::XS)
+                    .child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx))
+                    .child(mode("review-unified", IconName::Rows2, "Unified", DiffMode::Unified, cx)),
+            );
         let reviews = self.reviews.read(cx);
         let comments = reviews.written(self.id);
         let threads = reviews.request(self.id).map_or(&[][..], |request| request.threads.as_slice());
         let mut list = v_flex().gap_px();
-        for (index, file) in shown.into_iter().enumerate() {
+        for (index, file) in files.iter().enumerate() {
             let (dir, name) = split_path(&file.path);
             let is_viewed = self.viewed.contains(&file.path);
             let selected = self.selected.as_deref() == Some(file.path.as_str());
@@ -2508,14 +2253,19 @@ impl PullRequestScreen {
             .border_r_1()
             .border_color(theme.border)
             .bg(theme.sidebar)
+            .child(head)
             .child(
-                div().p_2().child(
-                    Input::new(&self.filter)
-                        .small()
-                        .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                ),
+                div()
+                    .id("review-files")
+                    .role(gpui::Role::List)
+                    .aria_label("Changed files")
+                    .flex_1()
+                    .min_h_0()
+                    .px_2()
+                    .pb_2()
+                    .overflow_y_scroll()
+                    .child(list),
             )
-            .child(div().id("review-files").flex_1().min_h_0().px_2().pb_2().overflow_y_scroll().child(list))
     }
 
     /// A thread as its card shows it, saying where it is as `place`.
@@ -3060,11 +2810,7 @@ impl PullRequestScreen {
                             h_flex()
                                 .justify_between()
                                 .child(
-                                    div()
-                                        .text(Text::Xs, cx)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.muted_foreground)
-                                        .child("Summary"),
+                                    div().typeset(Type::Label, cx).text_color(theme.muted_foreground).child("Summary"),
                                 )
                                 .children(pencil),
                         )
@@ -3116,10 +2862,10 @@ impl PullRequestScreen {
             );
         }
         let scroll = div().id("review-overview").size_full().overflow_y_scroll().track_scroll(&self.overview_scroll);
-        let properties = self.render_properties(task, now, cx);
+        let properties = self.render_properties(task, now, window, cx);
         if self.properties_below {
             body = body.pb_2();
-            let properties = properties.w_full().px_4();
+            let properties = properties.w_full().px(space::L);
             return keep
                 .column(&self.overview_scroll, scroll.child(body).child(keep.anchor("properties", properties)))
                 .into_any_element();
@@ -3140,10 +2886,10 @@ impl PullRequestScreen {
             .into_any_element()
     }
 
-    /// The review's properties, as sections of rows like a ticket's: its
-    /// status, who made it and whom it waits on, the ticket and branches it
-    /// is about, and when it was opened.
-    fn render_properties(&self, review: &PullRequest, now: i64, cx: &mut Context<Self>) -> gpui::Div {
+    /// The review's properties, as rows like a ticket's: its status, who made it, the ticket and
+    /// chat it's about, the branches where the bar has no room for them, and when it was opened;
+    /// then whom it waits on.
+    fn render_properties(&self, review: &PullRequest, now: i64, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
         let muted = |glyph| icon(glyph, IconSize::Md).text_color(theme.muted_foreground).into_any_element();
         let author = self.name(&review.created_by, cx);
@@ -3181,58 +2927,71 @@ impl PullRequestScreen {
             }
             None => fact("Ticket", cx)
                 .child(mark_slot(muted(IconName::Kanban)))
-                .id("review-no-ticket")
-                .role(gpui::Role::ListItem)
-                .aria_label("No ticket")
-                .child(div().text_color(theme.muted_foreground).child("None"))
+                .id("link-review-ticket")
+                .role(gpui::Role::Button)
+                .aria_label("Link to ticket")
+                .tab_index(0)
+                .cursor_pointer()
+                .selectable(false, cx)
+                .on_click(cx.listener(|this, _, window, cx| this.link_ticket(window, cx)))
+                .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child("Link to ticket"))
                 .into_any_element(),
         };
-        let branches =
-            self.lands.as_ref().map(|lands| {
-                property_section("Branches", cx)
-                    .child(
-                        property_row(muted(IconName::GitBranch), cx)
-                            .id("review-branches-head")
-                            .child(CopyFeedback::chip(&self.copy, "review-props-head".into(), lands.head.clone(), cx)),
-                    )
-                    .child(
-                        property_row(muted(IconName::GitMerge), cx)
-                            .id("review-branches-base")
-                            .child(CopyFeedback::chip(&self.copy, "review-props-base".into(), lands.base.clone(), cx)),
-                    )
-            });
-        let detail = |id: &'static str, glyph, text: String| {
-            property_row(muted(glyph), cx)
-                .id(id)
-                .role(gpui::Role::ListItem)
-                .aria_label(SharedString::from(text.clone()))
-                .text_color(theme.muted_foreground)
-                .child(div().min_w_0().truncate().child(SharedString::from(text)))
-        };
+        let chat = self.thread.clone().map(|(thread, title)| {
+            fact("Chat", cx)
+                .child(mark_slot(muted(IconName::Chats)))
+                .id("review-from-thread")
+                .role(gpui::Role::Link)
+                .aria_label(SharedString::from(format!("Chat {title}")))
+                .hover_card(Link::Thread(thread.clone()))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.secondary))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenThread(thread.clone()))))
+                .child(div().min_w_0().truncate().child(SharedString::from(title)))
+        });
+        // Beside the tabs where there's room: once on the page either way.
+        let branches = self.lands.as_ref().filter(|_| !Self::branches_in_bar(window, cx)).map(|lands| {
+            let branch = |name, glyph, id: &'static str, branch: &str| {
+                let chip = CopyFeedback::chip(&self.copy, id.into(), branch.to_owned(), cx);
+                fact(name, cx).child(mark_slot(muted(glyph))).child(chip)
+            };
+            [
+                branch("Branch", IconName::GitBranch, "review-props-head", &lands.head),
+                branch("Into", IconName::GitMerge, "review-props-base", &lands.base),
+            ]
+        });
+        let ago = ar_store::threads::ago(now, review.created);
+        let opened = fact("Opened", cx)
+            .child(mark_slot(muted(IconName::CalendarPlus)))
+            .id("review-opened")
+            .role(gpui::Role::ListItem)
+            .aria_label(SharedString::from(format!("Opened {ago}")))
+            .child(div().min_w_0().truncate().child(SharedString::from(ago)));
+        let (glyph, color) = state_mark(review, cx);
+        let state = SharedString::from(review.state_label());
+        let status = fact("Status", cx)
+            .child(mark_slot(icon(glyph, IconSize::Md).text_color(color)))
+            .id("review-status")
+            .role(gpui::Role::Status)
+            .aria_label(state.clone())
+            .tooltip({
+                let state = state.clone();
+                move |window, cx| Tooltip::new(state.clone()).build(window, cx)
+            })
+            .child(div().min_w_0().truncate().child(state));
         let host = review.remote.as_ref().map(|remote| host_row("review-host", remote, Some(&review.key()), cx));
         facts(cx)
             .child(
                 property_section("Properties", cx)
                     .children(host)
-                    .child(fact("Status", cx).child(status_chip(review, cx)))
+                    .child(status)
                     .child(author_row)
-                    .child(ticket),
+                    .child(ticket)
+                    .children(chat)
+                    .children(branches.into_iter().flatten())
+                    .child(opened),
             )
             .child(self.render_reviewers(review, cx))
-            .children(branches)
-            .child(
-                property_section("Details", cx)
-                    .child(detail(
-                        "review-opened",
-                        IconName::CalendarPlus,
-                        format!("Opened {}", ar_store::threads::ago(now, review.created)),
-                    ))
-                    .children(
-                        self.thread
-                            .as_ref()
-                            .map(|(_, title)| detail("review-from-thread", IconName::Chats, format!("From {title}"))),
-                    ),
-            )
     }
 
     /// Whom the review waits on: the one its work is for, then those added, each with its answer
@@ -3269,10 +3028,20 @@ impl PullRequestScreen {
         let (id, reviews) = (self.id, self.reviews.clone());
         let add = (self.open(cx) && !candidates.is_empty()).then(|| {
             Button::new("review-add-reviewer")
-                .icon(icon(IconName::UserPlus, IconSize::Sm))
-                .label("Add reviewer")
                 .ghost()
-                .small()
+                .w_full()
+                .h_8()
+                .px(space::S)
+                .accessibility_label("Add reviewer")
+                .child(
+                    h_flex()
+                        .size_full()
+                        .gap(space::S)
+                        .text(Text::Sm, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(mark_slot(icon(IconName::UserPlus, IconSize::Md)))
+                        .child("Add reviewer…"),
+                )
                 .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
                     for (party, name) in &candidates {
                         let (party, reviews) = (party.clone(), reviews.clone());
@@ -3284,7 +3053,7 @@ impl PullRequestScreen {
                     menu
                 })
         });
-        property_section("Reviewers", cx).children(rows).children(add.map(|add| h_flex().child(add))).into_any_element()
+        property_section("Reviewers", cx).children(rows).children(add).into_any_element()
     }
 
     /// The Overview's stream, oldest first ([`stream`]): commits and what
@@ -3612,12 +3381,9 @@ impl PullRequestScreen {
                     .overflow_hidden()
                     .child(
                         h_flex()
-                            .px_3()
-                            .py_2()
+                            .px(space::M)
+                            .pt(space::S)
                             .gap_1p5()
-                            .bg(theme.secondary)
-                            .border_b_1()
-                            .border_color(theme.border)
                             .when(!name.is_empty(), |this| {
                                 this.child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
                             })
@@ -3633,7 +3399,7 @@ impl PullRequestScreen {
                             .when(edited.is_some(), |this| this.child(edited_tag(cx)))
                             .children(tools),
                     )
-                    .child(div().px_3().py_2().child(match rewriting {
+                    .child(div().px(space::M).pt(space::XS).pb(space::M).child(match rewriting {
                         Some(input) => comment_editor(id, input, &view, cx).into_any_element(),
                         None => review_text(SharedString::from(format!("{id}-text")), text, shown, &view, cx),
                     })),
@@ -3756,7 +3522,7 @@ impl Render for PullRequestScreen {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(unseen(div().flex_none().h_full().child(self.render_file_list(cx))))
+                        .child(unseen(div().flex_none().h_full().child(self.render_file_list(window, cx))))
                         .child(
                             div()
                                 .relative()
@@ -3804,7 +3570,7 @@ impl Render for PullRequestScreen {
             .bg(theme.background)
             .text(Text::Sm, cx)
             .children(self.render_title(cx))
-            .child(self.render_tabs(window, cx))
+            .child(self.render_toolbar(window, cx))
             .child(div().flex_1().min_h_0().child(content))
     }
 }
@@ -3947,9 +3713,7 @@ fn face(actor: &Actor, size: IconSize, cx: &App) -> AnyElement {
 
 /// A titled part of the overview.
 fn section(title: &'static str, cx: &App) -> gpui::Div {
-    v_flex().gap_2().child(
-        div().text(Text::Xs, cx).font_weight(FontWeight::MEDIUM).text_color(cx.theme().muted_foreground).child(title),
-    )
+    v_flex().gap_2().child(div().typeset(Type::Label, cx).text_color(cx.theme().muted_foreground).child(title))
 }
 
 fn open_review_link(url: &str, view: &WeakEntity<PullRequestScreen>, window: &mut Window, cx: &mut App) {
@@ -4584,15 +4348,6 @@ mod tests {
         assert_eq!(reader_place(&old, Some("c"), &list(&["a"])).as_deref(), Some("a"));
         assert_eq!(reader_place(&old, Some("c"), &[]), None);
         assert_eq!(reader_place(&old, None, &old), None);
-    }
-
-    #[test]
-    fn the_filter_keeps_the_paths_with_the_text() {
-        let changed = [change("src/ui/Review.rs", ChangeKind::Modified), change("README.md", ChangeKind::Modified)];
-        let shown = |query| filter_files(&changed, query).into_iter().map(|f| f.path.as_str()).collect::<Vec<_>>();
-        assert_eq!(shown("review"), ["src/ui/Review.rs"]);
-        assert_eq!(shown("  "), ["src/ui/Review.rs", "README.md"]);
-        assert_eq!(shown("nothing").len(), 0);
     }
 
     #[test]

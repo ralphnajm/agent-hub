@@ -38,7 +38,7 @@ notext PR-1, current page
 # The ticket's key opens the ticket page.
 click 567 395                 # AH-1
 text Open pull request
-notext Filter files
+notext Changed files
 # Beside the chat it has the menu of its own page. It isn't a bot's: its thread is in the page.
 click Ticket options
 text Delete

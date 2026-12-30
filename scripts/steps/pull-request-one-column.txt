@@ -8,7 +8,7 @@ text Approve
 click Pull requests
 click PR-1 Keep books on a shelf
 click Files
-text Filter files
+text Changed files
 textcount 2 fn main() {
 textcount 1 # Demo
 # The diff viewer prepares its highlights off the UI thread; nothing tells when they're in.

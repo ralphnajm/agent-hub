@@ -19,4 +19,4 @@ wait 800                      # the tooltip shows after a rest, with nothing new
 shot hover
 click 795 151
 click Files
-text Filter files
+text Changed files

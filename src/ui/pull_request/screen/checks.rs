@@ -12,7 +12,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 
 use super::{PullRequestScreen, ScreenTab};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, Type};
 use ar_tasks::PullRequest;
 use ar_tasks::PullRequestHost;
 use ar_tasks::pull_request::PullRequestChecks;
@@ -156,8 +156,7 @@ impl PullRequestScreen {
                 .child(
                     div()
                         .flex_1()
-                        .text(Text::Xs, cx)
-                        .font_weight(FontWeight::MEDIUM)
+                        .typeset(Type::Label, cx)
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(format!("Checks · {summary}"))),
                 )

@@ -12,7 +12,7 @@ notext Find in changes
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
-text Filter files
+text Changed files
 text Demo line 5
 # The diff viewer prepares its highlights off the UI thread; nothing tells when they're in.
 wait 1000
@@ -63,7 +63,7 @@ type nowhere at all
 text 0 matches
 key Escape
 notext Find in changes
-text Filter files
+text Changed files
 # A new commit while the bar is open: what's found is of the changes as they are now.
 key ctrl+f
 type a line more
@@ -75,4 +75,4 @@ shot updated
 key Escape
 notext Find in changes
 key Escape
-notext Filter files
+notext Changed files

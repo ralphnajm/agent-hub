@@ -17,7 +17,7 @@ notext Merge PR-1 into main?
 text Approve
 entity review id=r1 status=open request.answer=null
 click Overview
-key Tab Tab Tab Return
+key Tab Tab Return
 text Merge PR-1 into main?
 entity review id=r1 status=open request.answer=null
 # Cancel has the keyboard, so a second Enter merges nothing; Merge is the next one.
@@ -25,7 +25,7 @@ key Return
 notext Merge PR-1 into main?
 entity review id=r1 status=open request.answer=null
 click Overview
-key Tab Tab Tab Return
+key Tab Tab Return
 text Merge PR-1 into main?
 key Tab Return
 text Asked for the merge of PR-1

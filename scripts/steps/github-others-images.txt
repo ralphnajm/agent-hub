@@ -36,7 +36,7 @@ settled
 shot lightbox
 key Escape
 click Files
-text Filter files
+text Changed files
 settled
 shot files
 # A wide image of ours in a pending line comment and a pending reply shrinks to the card too.

@@ -8,7 +8,8 @@ $state/fake-github.ops.
   fake-github-push.py STATE ROOT < curl-config        answers the operation in the request
   fake-github-push.py STATE ROOT pull FIXTURE         the pull request's fixture, with what was sent
 
-Switches, files under STATE: github-merge-refuse (a merge is refused), github-own-refuse
+Switches, files under STATE: github-merge-refuse (a merge is refused), github-merge-hold
+(a merge isn't answered while it's there, for up to 20 s), github-own-refuse
 (approving or requesting changes is refused as on one's own pull request), github-no-squash
 (the repository doesn't allow squashing).
 """
@@ -173,6 +174,9 @@ def answer(op, variables, data, config):
         data["closed"] = True
         return {"data": {"closePullRequest": {"pullRequest": {"id": "PR_demo_17", "state": "CLOSED"}}}}
     if op == "Merge":
+        held = time.monotonic() + 20
+        while os.path.exists(os.path.join(state_dir, "github-merge-hold")) and time.monotonic() < held:
+            time.sleep(0.1)
         if os.path.exists(os.path.join(state_dir, "github-merge-refuse")):
             return {"data": {"mergePullRequest": None}, "errors": [{"type": "UNPROCESSABLE", "message": "Base branch policy prohibits the merge."}]}
         data["merged"] = True

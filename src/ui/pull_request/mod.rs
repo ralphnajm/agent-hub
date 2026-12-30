@@ -800,21 +800,24 @@ impl WorkspaceView {
     }
 }
 
-/// Where `review` stands, as a chip. Only a review waiting on the
-/// operator stands out; one whose author is at work on requested changes,
-/// and those that are over, are quiet.
-pub(crate) fn status_chip(review: &PullRequest, cx: &App) -> impl IntoElement + use<> {
+/// The icon and color of where `review` stands, beside its words.
+pub(super) fn state_mark(review: &PullRequest, cx: &App) -> (IconName, Hsla) {
     let theme = cx.theme();
-    let state = review.state();
-    let waits_on_you = review.awaits_operator();
-    let glyph = match state {
+    let glyph = match review.state() {
         PullRequestState::Draft | PullRequestState::Open | PullRequestState::WaitingOnReviewer => IconName::Eye,
         PullRequestState::ChangesRequested => IconName::Chat,
         PullRequestState::Approved | PullRequestState::Chose(_) => IconName::CircleCheck,
         PullRequestState::Merged => IconName::GitMerge,
         PullRequestState::Closed => IconName::CircleX,
     };
-    let color: Hsla = if waits_on_you { theme.primary } else { theme.muted_foreground };
+    (glyph, if review.awaits_operator() { theme.primary } else { theme.muted_foreground })
+}
+
+/// Where `review` stands, as a chip. Only a review waiting on the
+/// operator stands out; one whose author is at work on requested changes,
+/// and those that are over, are quiet.
+pub(crate) fn status_chip(review: &PullRequest, cx: &App) -> impl IntoElement + use<> {
+    let (glyph, color) = state_mark(review, cx);
     let label: SharedString = review.state_label().into();
     h_flex()
         .id(SharedString::from(format!("review-state-{}", review.id)))

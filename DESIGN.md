@@ -286,8 +286,14 @@ icon stands only where no particular bot is meant.
   row says what Enter does ("Run with Claude Opus 5.6"), then the providers; models, **Older models** and efforts are each
   a step behind a row, with a back row on top. A model is named by its own name, never as a default, and it's no property
   of the ticket: what ran is one muted line under the agent's state, once it has.
-- **Pull request page**: its title over the tabs, on each of them, in up to two lines. What the properties beside
-  it show isn't in the toolbar too, and the viewed count is only in Files. Side by side, a file that's only added or
+- **Pull request page**: its title, in up to two lines, over one bar of 44px that is the same on Overview and
+  Files and never wraps: the tabs, the totals and the branches ("main ← work") on the left, Merge and the answer at
+  the right edge. What only Files uses, the viewed count and the diff's layout, is over its list of files. As the main
+  area narrows, the branches go to the properties under 800px, as **Branch** and **Into**. Under 720px the totals go
+  over the list of files, and all but the one decision to make goes into a "…" menu left of it: the answer, or Merge once it's
+  approved on GitHub, in the same place and as wide. Nothing in the bar moves while an answer or a merge runs: a button
+  keeps its width as its label changes. **Link to ticket** is the value of an empty Ticket property, and in the menu while the
+  properties are hidden. A comment's writer, time and text share one surface. Side by side, a file that's only added or
   only removed is one column over the whole width. Merge asks first ("Merge PR-12 into main?"), with the keyboard on
   Cancel. A reviewer is a name, with their answer once they gave one.
 - **Pull request rows**: the title, then its key, time, repo and ticket. The state shows only where the list's heading

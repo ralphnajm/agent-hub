@@ -34,7 +34,7 @@ sh sleep 4
 settled
 shot sent
 click Files
-text Filter files
+text Changed files
 settled
 shot files
 # A line comment and a reply to a thread wait for the review they go with.

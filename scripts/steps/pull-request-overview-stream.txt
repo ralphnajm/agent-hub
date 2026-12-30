@@ -63,7 +63,7 @@ shot commented
 # The thread's card opens in place, and Show in Files goes to its line.
 click Thread on README.md:3: Is this line too long?
 click Show in Files
-text Filter files
+text Changed files
 text Thread on README.md:3
 shot thread-in-files
 click Overview
@@ -84,7 +84,7 @@ settled 460 620 735 101
 click last Pull request PR-1   # in the merge reply
 text PR-1, current page
 click Files
-text Filter files
+text Changed files
 click Overview
 text You approved
 text You commented: Agreed, ship it.

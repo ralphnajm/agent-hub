@@ -16,7 +16,7 @@ item OK: Look at Review r1
 click 600 395
 text PR-1, current page
 click Files
-text Filter files
+text Changed files
 click Overview
 textmatch Hub asked you to review · [0-9a-f]{7}
 enabled Merge

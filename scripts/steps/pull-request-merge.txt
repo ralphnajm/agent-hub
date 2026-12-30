@@ -35,7 +35,7 @@ click Open pull request
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
-text Filter files
+text Changed files
 text Merge
 shot files
 click Merge
@@ -56,7 +56,7 @@ shot merged
 # The merged review still opens, and its timeline says how it went.
 click Open pull request
 click Files
-text Filter files
+text Changed files
 text Collapse README.md
 click Overview
 text You asked for the merge, without a review

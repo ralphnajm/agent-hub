@@ -538,7 +538,6 @@ impl WorkPanel {
                 let (act, view) = (offer.act, view.clone());
                 let glyph = icon(act_icon(act), IconSize::Sm);
                 let label = match (act, &closes) {
-                    (Act::Update, _) => "Update branch".into(),
                     (Act::Close, Some(closes)) => SharedString::from(closes.clone()),
                     _ => act.label().into(),
                 };

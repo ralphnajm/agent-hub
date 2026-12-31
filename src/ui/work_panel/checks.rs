@@ -81,7 +81,7 @@ impl WorkPanel {
         if runs.is_empty() && errors.is_empty() {
             let empty = empty_state(IconName::ListChecks, "No checks", "", None, cx);
             let empty = div().id("work-no-checks").role(gpui::Role::Status).aria_label("No checks").child(empty);
-            return empty.h(px(200.)).into_any_element();
+            return empty.h(super::EMPTY).into_any_element();
         }
         let danger = cx.theme().danger;
         let errors = errors.into_iter().map(|error| {

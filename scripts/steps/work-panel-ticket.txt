@@ -1,0 +1,132 @@
+# The work panel on a ticket's page: a ticket without work has its properties alone, one whose agent has a branch says so
+# with Create PR, and one with a pull request says where that stands, with Fix or Review, which opens it on its files.
+# Its tabs are Details, Changes and Checks. Nothing is approved or merged from a ticket. With the panel hidden the title
+# bar has it, with the ticket's own menu in the same one.
+# setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"test ! -f BROKEN || { echo expected 19.99, got 20.00; exit 1; }"}]}' > .agent-hub/checks.json && git add -A && git commit -qm "Add the checks"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Say more about the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+click Tickets
+click AH-1 Say more about the demo
+text Leave a comment…
+# No work: no bar and no tabs, also with something changed on the repo's own branch, which may be anyone's.
+sh cd "$REPO" && printf '\nMore about the demo.\n' >> README.md && touch BROKEN
+notext Changes
+notext Checks
+notext Create PR
+text Ticket options
+settled
+shot nothing
+# Committed on a branch, with one more file.
+sh scripts/commit-work.sh "$REPO" "Say more" work && cd "$REPO" && mkdir -p notes && echo one > notes/later.txt
+within 30 text No pull request for work
+fits Details | Changes | Checks
+fits No pull request for work | Create PR
+enabled Run
+settled
+shot branch
+click Changes
+text README.md, modified
+text notes/later.txt, added, not committed
+text Say more
+notext Status: In development
+settled
+shot branch-changes
+click Checks
+text No checks
+# The keys of the properties show them.
+key p
+text Status: In development
+text Urgent
+key Escape
+click Changes
+# A file opens as it is in the agent's folder, and Escape goes back.
+click README.md, modified
+text README.md, current page
+text Diff
+key Escape
+text Leave a comment…
+text notes/later.txt, added, not committed
+# Create PR asks the ticket's agent.
+click Create PR
+text Asked the agent for a pull request
+item Open a pull request for the work on work. Commit what isn't committed yet, then call pull_request_open with main as the target
+sh cd "$REPO" && rm -r notes
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Say more about the demo","summary":"The README says what the demo is for."}' "Pull request PR-1 is open for the operator on AH-1"
+# Its checks fail: Fix asks the agent.
+within 60 text Checks failed: check unit failed
+text PR-1
+notext Create PR
+click Checks failed
+click unit, failed
+text Check log
+settled
+shot failed
+click More actions
+text Run checks
+text Close
+notext Merge
+notext Merge anyway
+notext Approve
+notext Delete
+key Escape
+click Fix
+text Asked the agent to fix PR-1
+item Pull request PR-1: its checks failed: check unit failed. Read them with pull_request_get and fix what's wrong.
+# The agent (here the steps) does: ready, with Review.
+sh cd "$REPO" && git rm -q BROKEN && printf 'fn main() {\n    println!("the demo");\n}\n' > src/main.rs && git commit -qam "Fix the check"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Say more about the demo","summary":"Fixed."}' "is updated"
+within 60 text Ready for you
+notext Merge
+click Details
+fits Ready for you | PR-1 | Review | More actions
+textcount 1 Open pull request
+settled
+shot ready
+click Changes
+text README.md, modified
+text src/main.rs, modified
+text Fix the check
+settled
+shot ready-changes
+# A file opens in the pull request, at its place there.
+click src/main.rs, modified
+text PR-1, current page
+text Changed files
+settled
+shot file
+key Escape
+text Leave a comment…
+# Hidden, the title bar has it, and one menu.
+click Hide ticket properties
+fits Ready for you | PR-1 | Review | More actions | Show ticket properties
+notext Ticket options
+notext Open pull request
+settled
+shot hidden
+click More actions
+text Close PR-1
+text Delete
+settled
+shot hidden-menu
+key Escape
+click Show ticket properties
+text Ticket options
+# The key opens the pull request, and Review its files.
+click PR-1
+text PR-1, current page
+text Edit title
+key Escape
+text Leave a comment…
+click Review
+text Changed files
+click Merge
+within 30 entity review id=r1 status=closed request.merged.subject="Merge the work of work"
+within 30 text AH-1, current page
+text Merged
+notext Review
+settled
+shot merged

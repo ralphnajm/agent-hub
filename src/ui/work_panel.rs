@@ -4,8 +4,14 @@
 //! hidden, the bar's state, button and menu are in the title bar ([`WorkPanel::compact`]).
 //!
 //! In a chat it's about the work in the folder of the chat, whose pull request it finds. It draws only the bar there,
-//! and what Checks shows: the tabs are the files panel's (`ui::files`). Nothing is approved or merged from a chat, so
-//! **Review** opens the pull request in place of what does.
+//! and what Checks shows: the tabs are the files panel's (`ui::files`).
+//!
+//! On a ticket it's about the ticket's pull request, or before that the branch in the folder of its agent, and has
+//! Changes between its other tabs. The ticket's page gives it both ([`WorkPanel::follow_ticket`]) and shows it only once
+//! there's work.
+//!
+//! Nothing is approved or merged but on the pull request's own page, so elsewhere **Review** opens that in place of what
+//! does.
 
 mod checks;
 
@@ -14,7 +20,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -28,7 +34,8 @@ use super::question::Question;
 use crate::pull_requests::PullRequests;
 use crate::runner::ThreadRunner;
 use crate::ui::assets::host_icon;
-use crate::ui::files::Folder;
+use crate::ui::change_list::{ChangeList, no_changes, totals};
+use crate::ui::files::{Folder, line_counts};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::pages::{open_page, open_review};
 use crate::ui::parts::{Tab, Tabs};
@@ -36,12 +43,12 @@ use crate::ui::person_card::with_card;
 use crate::ui::sizes::{IconSize, SizeExt as _, Type, space};
 use crate::ui::trail;
 use crate::ui::work_circle::{Look, work_circle};
-use ar_agents::delivery::{MessageCard, Origin};
+use ar_store::ui_state::PageStep;
 use ar_tasks::hosted::github_edits;
 use ar_tasks::model::Verdict;
 use ar_tasks::pull_request_checks::ChecksAction;
-use ar_tasks::work::{self, Act, ChatWork, Offer, Seen, State, Work};
-use ar_tasks::{Host, Party, PullRequest, PullRequestHost, PullRequestId, ThreadRef};
+use ar_tasks::work::{self, Act, ChatWork, Offer, Seen, State, TicketWork, Work};
+use ar_tasks::{Host, Party, PullRequest, PullRequestHost, PullRequestId, Task, ThreadRef};
 
 /// The bar and the row of tabs, as high as a page's title and its toolbar beside them.
 const BAR: Pixels = px(44.);
@@ -49,16 +56,17 @@ const BAR: Pixels = px(44.);
 const COMPACT_BUTTON: Pixels = px(108.);
 /// Where a reason in the menu goes on to the next line.
 const REASON_WIDTH: Pixels = px(240.);
+/// The height of a tab with nothing in it.
+const EMPTY: Pixels = px(200.);
 /// How strongly the state's color covers the bar.
 const TINT: f32 = 0.14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PanelTab {
     Details,
+    Changes,
     Checks,
 }
-
-const TABS: [PanelTab; 2] = [PanelTab::Details, PanelTab::Checks];
 
 /// What the page puts under Details.
 type Details = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -66,18 +74,49 @@ type Details = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 /// What such a row does.
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Rows at the end of the menu that its page brings whole.
+type MenuEnd = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
 /// Where the panel is.
 enum On {
     /// The pull request's own page.
-    Page {
-        details: Details,
-        tab: PanelTab,
-        /// What has the keys on the page, which a tab picked gives them back to.
-        page: FocusHandle,
-        /// The keyboard on the tabs.
-        tabs: FocusHandle,
-    },
+    Page(Tabbed),
+    Ticket(Tabbed, Ticket),
     Chat(Chat),
+}
+
+/// The tabs of a page that shows them here.
+struct Tabbed {
+    details: Details,
+    tab: PanelTab,
+    /// What has the keys on the page, which a tab picked gives them back to.
+    page: FocusHandle,
+    /// The keyboard on the tabs.
+    focus: FocusHandle,
+}
+
+impl Tabbed {
+    fn new(
+        page: FocusHandle,
+        details: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+        cx: &mut Context<WorkPanel>,
+    ) -> Self {
+        Self { details: Rc::new(details), tab: PanelTab::Details, page, focus: cx.focus_handle() }
+    }
+}
+
+/// The ticket whose work it's about, as its page last said ([`WorkPanel::follow_ticket`]).
+#[derive(Default)]
+struct Ticket {
+    /// The agent's work in its folder, while no pull request asks about it.
+    branch: Option<TicketBranch>,
+    folder: Option<(Entity<Folder>, Subscription)>,
+}
+
+struct TicketBranch {
+    thread: ThreadRef,
+    /// Whether the agent is at work, if it can be asked for something.
+    agent: Option<bool>,
 }
 
 /// The chat whose work it's about.
@@ -112,9 +151,12 @@ impl Chat {
         let folder = self.folder.read(cx);
         let there = ChatWork { thread: &self.thread(cx), info: &folder.info, changes: &folder.changes }.is_there();
         let started = !self.runner.read(cx).transcript.items.is_empty();
-        let branch = folder.info.branch.as_deref().unwrap_or("detached HEAD");
-        (there && started).then(|| work::branch(branch, self.agent(cx)))
+        (there && started).then(|| work::branch(branch_name(folder), self.agent(cx)))
     }
+}
+
+fn branch_name(folder: &Folder) -> &str {
+    folder.info.branch.as_deref().unwrap_or("detached HEAD")
 }
 
 /// A row of the menu that's only about the page the panel is on.
@@ -128,18 +170,20 @@ pub struct Extra {
 }
 
 pub struct WorkPanel {
-    /// The pull request it's about; none for a chat's work that has none.
+    /// The pull request it's about; none for work that has none.
     id: Option<PullRequestId>,
     reviews: Entity<PullRequests>,
     on: On,
     /// The page's own rows of the menu.
     pub extras: Vec<Extra>,
+    /// The page's own menu, which goes on after those.
+    pub menu_end: Option<MenuEnd>,
     /// It's under the page's text rather than beside it, with its bar in the title bar.
     pub stacked: bool,
     /// The checks whose logs are open, by name, and what those say.
     open: HashSet<String>,
     logs: HashMap<String, SharedString>,
-    reading: Task<()>,
+    reading: gpui::Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -187,8 +231,19 @@ impl WorkPanel {
         details: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let on = On::Page { details: Rc::new(details), tab: PanelTab::Details, page, tabs: cx.focus_handle() };
+        let on = On::Page(Tabbed::new(page, details, cx));
         Self::on(on, Some(id), reviews, cx)
+    }
+
+    /// The panel of a ticket, whose page draws its `details` and says what its work is.
+    pub fn on_ticket(
+        reviews: Entity<PullRequests>,
+        page: FocusHandle,
+        details: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let on = On::Ticket(Tabbed::new(page, details, cx), Ticket::default());
+        Self::on(on, None, reviews, cx)
     }
 
     /// The panel of the work `runner`'s chat does in `folder`.
@@ -214,10 +269,11 @@ impl WorkPanel {
             reviews,
             on,
             extras: Vec::new(),
+            menu_end: None,
             stacked: false,
             open: HashSet::new(),
             logs: HashMap::new(),
-            reading: Task::ready(()),
+            reading: gpui::Task::ready(()),
             _subscriptions: vec![watch],
         }
     }
@@ -230,29 +286,88 @@ impl WorkPanel {
         }
     }
 
+    /// The folder the agent of its ticket works in, if there's one.
+    pub fn set_ticket_folder(&mut self, folder: Option<Entity<Folder>>, cx: &mut Context<Self>) {
+        if let On::Ticket(_, ticket) = &mut self.on {
+            ticket.folder = folder.map(|folder| {
+                let follow = cx.observe(&folder, |_, _, cx| cx.notify());
+                (folder, follow)
+            });
+            cx.notify();
+        }
+    }
+
+    /// Works out what the work of `ticket` is, before it's drawn: `own` is its latest pull request, and `thread` its
+    /// agent's, with whether that's at work if it can be asked for something. Returns whether there's any.
+    pub fn follow_ticket(
+        &mut self,
+        ticket: &Task,
+        own: Option<PullRequestId>,
+        thread: Option<(ThreadRef, Option<bool>)>,
+        cx: &App,
+    ) -> bool {
+        let On::Ticket(_, at) = &mut self.on else { return false };
+        let folder = at.folder.as_ref().map(|(folder, _)| folder.read(cx));
+        let here = folder.zip(thread.as_ref()).map(|(folder, (thread, _))| ChatWork {
+            thread,
+            info: &folder.info,
+            changes: &folder.changes,
+        });
+        let work = self.reviews.read(cx).of_ticket(ticket, own, here);
+        at.branch =
+            thread.filter(|_| work == Some(TicketWork::Branch)).map(|(thread, agent)| TicketBranch { thread, agent });
+        let id = match work {
+            Some(TicketWork::PullRequest(id)) => Some(id),
+            Some(TicketWork::Branch) | None => None,
+        };
+        self.set_id(id);
+        work.is_some()
+    }
+
+    /// Shows its first tab, which has the page's own properties.
+    pub fn show_details(&mut self, cx: &mut Context<Self>) {
+        if let On::Page(tabbed) | On::Ticket(tabbed, _) = &mut self.on {
+            tabbed.tab = PanelTab::Details;
+            cx.notify();
+        }
+    }
+
+    fn set_id(&mut self, id: Option<PullRequestId>) {
+        if id != self.id {
+            self.id = id;
+            self.open.clear();
+            self.logs.clear();
+        }
+    }
+
     /// Looks for the pull request of the chat's work again, as what it's found by may have changed.
     fn find(&mut self, cx: &mut Context<Self>) {
         if let On::Chat(chat) = &self.on {
             let folder = chat.folder.read(cx);
             let of = ChatWork { thread: &chat.thread(cx), info: &folder.info, changes: &folder.changes };
             let id = self.reviews.read(cx).of_chat(of);
-            if id != self.id {
-                self.id = id;
-                self.open.clear();
-                self.logs.clear();
-            }
+            self.set_id(id);
         }
         cx.notify();
     }
 
     fn work(&self, cx: &App) -> Option<Work> {
         let reviews = self.reviews.read(cx);
-        let On::Chat(chat) = &self.on else { return reviews.work(self.id?, cx) };
-        let Some(id) = self.id else { return chat.alone(cx) };
-        let mut seen = reviews.seen(id, cx)?;
-        // Where nothing says whose work it is, it's this chat's.
-        seen.agent = seen.agent.or_else(|| chat.agent(cx));
-        Some(work::work(&seen).in_chat())
+        match (&self.on, self.id) {
+            (On::Page(_), id) => reviews.work(id?, cx),
+            (On::Ticket(..), Some(id)) => Some(reviews.work(id, cx)?.off_page()),
+            (On::Ticket(_, ticket), None) => {
+                let (folder, at) = (ticket.folder.as_ref()?.0.read(cx), ticket.branch.as_ref()?);
+                Some(work::branch(branch_name(folder), at.agent))
+            }
+            (On::Chat(chat), None) => chat.alone(cx),
+            (On::Chat(chat), Some(id)) => {
+                let mut seen = reviews.seen(id, cx)?;
+                // Where nothing says whose work it is, it's this chat's.
+                seen.agent = seen.agent.or_else(|| chat.agent(cx));
+                Some(work::work(&seen).off_page())
+            }
+        }
     }
 
     fn review<'a>(&self, cx: &'a App) -> Option<&'a PullRequest> {
@@ -263,8 +378,9 @@ impl WorkPanel {
         self.reviews.read(cx).seen(self.id?, cx)
     }
 
-    fn in_a_chat(&self) -> bool {
-        matches!(self.on, On::Chat(_))
+    /// Whether it's on the pull request's own page.
+    fn on_its_page(&self) -> bool {
+        matches!(self.on, On::Page(_))
     }
 
     /// The state in words. One that's ready but can't be answered yet says why instead.
@@ -282,10 +398,10 @@ impl WorkPanel {
         author.filter(|author| !author.is_operator()).into_iter().collect()
     }
 
-    /// What the work is called in a chat, whose path doesn't say it: its pull request's key, which opens it, or else
-    /// the branch it's on.
+    /// What the work is called where the path doesn't say it, in a chat or on a ticket: its pull request's key, which
+    /// opens it, or else the branch it's on.
     fn render_name(&self, work: &Work, color: Hsla, cx: &App) -> Option<AnyElement> {
-        if !self.in_a_chat() {
+        if self.on_its_page() {
             return None;
         }
         let name = div().min_w_0().truncate().typeset(Type::Label, cx).text_color(color);
@@ -374,7 +490,7 @@ impl WorkPanel {
     fn tip(&self, act: Act, work: &Work, cx: &App) -> String {
         let hosted = self.hosted(cx);
         // The page's own shortcut.
-        let keys = if self.in_a_chat() { "" } else { ": Ctrl+Enter" };
+        let keys = if self.on_its_page() { ": Ctrl+Enter" } else { "" };
         match act {
             Act::Merge if hosted => "Squash and merge on GitHub, where the repo allows it".into(),
             Act::Merge => format!("Approve and merge{keys}"),
@@ -402,19 +518,26 @@ impl WorkPanel {
     /// The "…" menu, or its place while there's nothing in it.
     fn render_menu(&self, work: &Work, cx: &mut Context<Self>) -> AnyElement {
         let url = self.review(cx).and_then(|review| review.remote.as_ref()?.url.clone());
-        let (more, extras) = (work.more.clone(), self.extras.clone());
+        let (more, extras, end) = (work.more.clone(), self.extras.clone(), self.menu_end.clone());
         let slot = div().flex_none().size_7();
-        if more.is_empty() && extras.is_empty() && url.is_none() {
+        // Among the page's own rows it says what it closes.
+        let closes = end.as_ref().and_then(|_| Some(format!("Close {}", self.review(cx)?.key())));
+        let own = !more.is_empty() || !extras.is_empty() || url.is_some();
+        if !own && end.is_none() {
             return slot.into_any_element();
         }
         let view = cx.weak_entity();
-        let menu = move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+        let menu = move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             let (close, rest): (Vec<_>, Vec<_>) = more.iter().cloned().partition(|offer| offer.act == Act::Close);
             let row = |offer: Offer, cx: &App| {
                 let (act, view) = (offer.act, view.clone());
                 let glyph = icon(act_icon(act), IconSize::Sm);
-                let label = if act == Act::Update { "Update branch" } else { act.label() };
-                let item = menu_row(label.into(), glyph, offer.off.map(SharedString::from), cx);
+                let label = match (act, &closes) {
+                    (Act::Update, _) => "Update branch".into(),
+                    (Act::Close, Some(closes)) => SharedString::from(closes.clone()),
+                    _ => act.label().into(),
+                };
+                let item = menu_row(label, glyph, offer.off.map(SharedString::from), cx);
                 let item = if act == Act::Close { item.danger() } else { item };
                 item.on_click(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.run(act, window, cx));
@@ -432,7 +555,9 @@ impl WorkPanel {
                 let item = menu_row("GitHub".into(), host_icon(Host::Github).size(IconSize::Sm.px()), None, cx);
                 menu = menu.item(item.on_click(move |_, _, cx| cx.open_url(&url)));
             }
-            close.into_iter().fold(menu, |menu, offer| menu.item(row(offer, cx)))
+            let menu = close.into_iter().fold(menu, |menu, offer| menu.item(row(offer, cx)));
+            let Some(end) = &end else { return menu };
+            end(if own { menu.separator() } else { menu }, window, cx)
         };
         let button = Button::new("work-more")
             .icon(icon(IconName::Ellipsis, IconSize::Md))
@@ -447,7 +572,7 @@ impl WorkPanel {
     /// The bar's state, button and menu, for the title bar.
     pub fn compact(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let work = self.work(cx)?;
-        // Of a chat's branch the message box says the name.
+        // A branch has no room for its name there: the state's words have it, and a chat's message box.
         let named = self.id.is_some();
         Some(
             h_flex()
@@ -483,23 +608,79 @@ impl WorkPanel {
             .child(self.render_menu(work, cx))
     }
 
-    /// The page's tabs, with `shown` picked and the keyboard on `focus`.
-    fn render_tabs(&self, shown: PanelTab, focus: FocusHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let tabs = vec![Tab::icon("work-tab-details", "Details", IconName::Info), self.checks_tab(cx)];
+    /// The page's tabs, over what the one shown has.
+    fn render_tabs(&self, tabbed: &Tabbed, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = tabbed.tab;
+        let changes = self.changes(cx);
+        let mut tabs = vec![(PanelTab::Details, Tab::icon("work-tab-details", "Details", IconName::Info))];
+        if matches!(self.on, On::Ticket(..)) {
+            let count = changes.as_ref().map(|changes| changes.files().len()).filter(|count| *count > 0);
+            let tab = Tab::icon("work-tab-changes", "Changes", IconName::PlusMinus).count(count);
+            tabs.push((PanelTab::Changes, tab));
+        }
+        tabs.push((PanelTab::Checks, self.checks_tab(cx)));
+        let (kinds, tabs): (Vec<PanelTab>, Vec<Tab>) = tabs.into_iter().unzip();
         let view = cx.weak_entity();
-        let selected = TABS.iter().position(|tab| *tab == shown).unwrap_or_default();
-        let tabs = Tabs::new("work-tabs", focus, tabs, selected, move |index, window, cx| {
+        let selected = kinds.iter().position(|tab| *tab == shown).unwrap_or_default();
+        let tabs = Tabs::new("work-tabs", tabbed.focus.clone(), tabs, selected, move |index, window, cx| {
             let _ = view.update(cx, |this, cx| {
-                if let On::Page { tab, page, .. } = &mut this.on {
-                    *tab = TABS[index];
-                    page.focus(window, cx);
+                if let On::Page(tabbed) | On::Ticket(tabbed, _) = &mut this.on {
+                    tabbed.tab = kinds[index];
+                    tabbed.page.focus(window, cx);
                 }
                 cx.notify();
             });
         });
-        // What's done to the tab shown ends its row.
-        let actions = (shown == PanelTab::Checks).then(|| self.render_run_again(cx)).flatten();
-        h_flex().flex_none().h(BAR).px(space::S).gap(space::S).child(tabs).child(div().flex_1()).children(actions)
+        // What's done to the tab shown, or its sum, ends its row.
+        let end = match shown {
+            PanelTab::Details => None,
+            PanelTab::Changes => changes.map(|changes| {
+                let (added, removed) = totals(changes.files());
+                line_counts(added, removed, cx).into_any_element()
+            }),
+            PanelTab::Checks => self.render_run_again(cx).map(IntoElement::into_any_element),
+        };
+        let pad = if shown == PanelTab::Changes { space::L } else { space::S };
+        h_flex().flex_none().h(BAR).pl(space::S).pr(pad).gap(space::S).child(tabs).child(div().flex_1()).children(end)
+    }
+
+    /// What the ticket's work changed: what its pull request shows, or what's in its agent's folder. None until
+    /// that's read.
+    fn changes(&self, cx: &App) -> Option<ChangeList> {
+        let On::Ticket(_, ticket) = &self.on else { return None };
+        if let Some(id) = self.id {
+            return self.reviews.read(cx).git(id).map(ChangeList::of_pull_request);
+        }
+        let changes = &ticket.folder.as_ref()?.0.read(cx).changes;
+        Some(ChangeList::of_folder(changes.work_files(), changes))
+    }
+
+    fn render_changes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(changes) = self.changes(cx) else { return gpui::Empty.into_any_element() };
+        let view = cx.weak_entity();
+        let pick = move |path: &str, window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| this.open_change(path, window, cx));
+        };
+        match changes.render(pick, window, cx) {
+            Some(list) => list.px(space::S).pb(space::S).into_any_element(),
+            None => no_changes(None, cx).h(EMPTY).into_any_element(),
+        }
+    }
+
+    /// Opens the changed file at `path`: in the pull request, or as it is in the agent's folder.
+    fn open_change(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let On::Ticket(_, ticket) = &self.on else { return };
+        if let Some(id) = self.id {
+            open_review(id, Some(path.to_owned()), window, cx);
+        } else if let Some(((folder, _), at)) = ticket.folder.as_ref().zip(ticket.branch.as_ref()) {
+            let absolute = folder.read(cx).path().join(path);
+            if super::attachments::is_image(&absolute) && absolute.is_file() {
+                super::lightbox::open_file(&absolute, &[], window, cx);
+            } else {
+                let file = PageStep::File { chat: trail::chat_ref(&at.thread), path: path.to_owned() };
+                open_page(file, window, cx);
+            }
+        }
     }
 
     /// Does `act`, if it's still offered.
@@ -523,7 +704,7 @@ impl WorkPanel {
             // Someone else's code, and what the gate stops, are asked about.
             Act::Merge | Act::MergeAnyway => self.ask_to_merge(act == Act::MergeAnyway, window, cx),
             Act::Approve => self.answer(Verdict::Approved, cx),
-            Act::Review => open_review(id, window, cx),
+            Act::Review => open_review(id, None, window, cx),
             Act::SendBack => {
                 // GitHub takes no request for changes from its author, and a private one goes nowhere.
                 let comments = self.only_private(cx) || (hosted && yours);
@@ -539,7 +720,8 @@ impl WorkPanel {
             Act::Fix | Act::Update | Act::Retry | Act::CreatePullRequest => {
                 let chat = match &self.on {
                     On::Chat(chat) => Some(chat.thread(cx)),
-                    On::Page { .. } => None,
+                    // It always says whose it is, or that it's nobody's.
+                    On::Page(_) | On::Ticket(..) => None,
                 };
                 self.reviews.update(cx, |_, cx| PullRequests::ask(id, act, chat, cx));
                 let to = match act {
@@ -573,13 +755,18 @@ impl WorkPanel {
         }
     }
 
-    /// Has the chat's agent open a pull request for its work.
+    /// Has the agent open a pull request for its work.
     fn ask_for_one(&self, cx: &mut Context<Self>) {
-        let On::Chat(chat) = &self.on else { return };
-        let text = work::create_message(&chat.folder.read(cx).info);
-        let card = MessageCard { title: "Create a pull request".into(), text: text.clone(), source: None };
-        chat.runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::App, vec![card], cx));
-        say(Outcome::success("Asked the agent for a pull request"), cx);
+        let (thread, folder) = match &self.on {
+            On::Page(_) => return,
+            On::Chat(chat) => (chat.thread(cx), &chat.folder),
+            On::Ticket(_, ticket) => {
+                let Some(((folder, _), at)) = ticket.folder.as_ref().zip(ticket.branch.as_ref()) else { return };
+                (at.thread.clone(), folder)
+            }
+        };
+        let text = work::create_message(&folder.read(cx).info);
+        self.reviews.update(cx, |_, cx| PullRequests::ask_for_one(thread, text, cx));
     }
 
     fn answer(&self, verdict: Verdict, cx: &mut Context<Self>) {
@@ -644,15 +831,15 @@ impl Render for WorkPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = self.work(cx).filter(|_| !self.stacked).map(|work| self.render_bar(&work, cx));
         let panel = v_flex().id("work-panel").role(gpui::Role::Group).aria_label("Work").w_full();
-        let On::Page { details, tab, tabs, .. } = &self.on else {
+        let (On::Page(tabbed) | On::Ticket(tabbed, _)) = &self.on else {
             return bar.map_or_else(|| gpui::Empty.into_any_element(), |bar| panel.child(bar).into_any_element());
         };
-        let (details, tab, tabs) = (details.clone(), *tab, tabs.clone());
-        let content = match tab {
-            PanelTab::Details => details(window, cx),
+        let content = match tabbed.tab {
+            PanelTab::Details => (tabbed.details)(window, cx),
+            PanelTab::Changes => self.render_changes(window, cx),
             PanelTab::Checks => self.render_checks(cx),
         };
-        let tabs = self.render_tabs(tab, tabs, cx);
+        let tabs = self.render_tabs(tabbed, cx);
         if self.stacked {
             return panel.child(tabs).child(content).into_any_element();
         }

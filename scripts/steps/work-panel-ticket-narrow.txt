@@ -1,0 +1,64 @@
+# In a window of 900 px a ticket's work panel keeps its bar and its tabs whole, and hidden, the title bar has the state,
+# the button and the menu, in the dark theme and the light one.
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=700); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more" send-refunds-in-the-customers-language && printf 'fn main() { println!("changed"); }\n' > "$REPO/src/main.rs"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Send refunds in the language of the customer who asked" "" idle
+# env: AR_TEST_THREAD=19e0000000a-1-0
+text Message Hub
+sh python3 scripts/mcp-call.py "Send refunds in the language of the customer who asked" task_create '{"title":"Send refunds in the language of the customer"}'
+sh python3 scripts/mcp-call.py "Send refunds in the language of the customer who asked" task_attach '{"id":"t1","executing":true}' in_development
+# The board has no room for its column here.
+click Tickets
+key ctrl+p
+key Tab Tab
+type AH-1
+settled
+key Return
+text Leave a comment…
+fits No pull request for send-refunds-in-the-customers-language | Create PR
+fits Details | Changes | Checks
+click Changes
+settled
+shot branch
+sh python3 scripts/mcp-call.py "Send refunds in the language of the customer who asked" settings_set '{"id":"appearance.theme","value":"light"}' 'Changed Appearance'
+settled
+shot branch-light
+click Hide ticket properties
+fits No pull request for send-refunds-in-the-customers-language | Create PR | More actions | Show ticket properties
+settled
+shot branch-hidden-light
+sh python3 scripts/mcp-call.py "Send refunds in the language of the customer who asked" pull_request_open '{"target":"main","title":"Send refunds in the customer'"'"'s language","summary":"In theirs."}' "Pull request PR-1 is open for the operator"
+within 30 text Ready for you
+fits PR-1 | Review | More actions | Show ticket properties
+settled
+shot ready-hidden-light
+click Show ticket properties
+click Details
+settled
+shot ready-light
+sh python3 scripts/mcp-call.py "Send refunds in the language of the customer who asked" settings_set '{"id":"appearance.theme","value":"dark"}' 'Changed Appearance'
+settled
+shot ready
+click Hide ticket properties
+settled
+shot ready-hidden
+# Beside the inbox the page is one column: the tabs are between the text and the activity, and the bar in the title bar.
+sh python3 scripts/mcp-call.py "Send refunds in the language of the customer who asked" task_comment '{"id":"t1","text":"Which languages do we have, @you?"}'
+click Inbox, 1 unread
+settled
+click AH-1 Send refunds in the language of the customer
+text AH-1, current page
+notext Show ticket properties
+fits Ready for you | PR-1 | Review | More actions
+# It opens at the comment: Enter goes into the page, and a property's key to the properties.
+key Return
+key s
+text Change status…
+settled
+shot inbox-status
+key Escape
+fits Details | Changes | Checks
+click Changes
+text README.md, modified
+settled
+shot inbox

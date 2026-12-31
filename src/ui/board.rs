@@ -166,6 +166,10 @@ impl Board {
 /// A ticket page's state, kept while it's in a path (`pages.rs`).
 #[derive(Default)]
 pub struct TaskPage {
+    /// Where its work stands, over its properties, its changes and its checks; none on a deleted ticket.
+    pub panel: Option<Entity<super::work_panel::WorkPanel>>,
+    /// The folder of that work, as it was last looked for.
+    pub work_folder: Option<std::path::PathBuf>,
     /// Its comment box; none on a deleted ticket.
     pub comment: Option<Entity<gpui_component::input::TextareaState>>,
     pub comment_edit: Option<(u64, Entity<gpui_component::input::TextareaState>)>,

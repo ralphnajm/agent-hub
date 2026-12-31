@@ -60,7 +60,7 @@ bounds, and nothing else does: a click never brings blue. Checked is said with a
 
 Text on the accent is `primary.foreground` (`#1b1e23` dark, white light). Meaning colors are for icons, small text and thin borders;
 never for large fills, with one exception: the work panel's bar takes its state's color at 14% while something stands
-in the way or it's the user's turn, and **Merge**, **Approve** or a chat's **Review** is then solid green
+in the way or it's the user's turn, and **Merge**, **Approve** or a chat's or ticket's **Review** is then solid green
 (`button.success`), the only button that is.
 
 The lanes of a repo's commit graph take the theme's `chart.1` to `chart.5` in turn: data colors, which
@@ -259,8 +259,9 @@ icon stands only where no particular bot is meant.
   state, the title and the time, those before it folded under it; everything else about it is in its hover card. Then the
   status with Run, how the work is going, and what it ran on. A fact that isn't set isn't there: **Add property**, the
   last row, has the rest and opens the picker in place. Only the assignee and the repo show unset, as work waits for
-  them. With the column hidden, the pull request is a line under the title. In one column the properties come between
-  the subtasks and the activity. Delete is in the "…" menu, and the key is copied in the path.
+  them. Once the ticket has work, a branch or a pull request, they're the first tab of its **work panel**; without any
+  the column has no bar and no tabs. In one column the properties, or the panel's tabs, come between the subtasks and the
+  activity. Delete is in the "…" menu, and the key is copied in the path.
 - **Ticket activity**: a line is who, what and when, with the day and time on hover. What one action wrote is one line:
   "started it" opens onto the rest, and a pull request's line says it moved the ticket. The newest outcome is a card like
   a comment, by whoever recorded it.
@@ -372,6 +373,11 @@ icon stands only where no particular bot is meant.
     **Create PR**. Nothing is approved or merged here: in place of those is **Review**, which opens the pull request on
     its files. Before the first message, and while nothing changed, there's no bar and the tabs are at the top. Hidden,
     its state, key, button and menu are in the title bar.
+  - **On a ticket** it's the properties column: **Details**, which has them, **Changes** with a count, whose totals end the
+    tabs' row, and **Checks**. Its bar is a chat's: the key or the branch, **Create PR**, and **Review** in place of what
+    approves or merges. A file in Changes opens in the pull request, or before there's one as it is in the agent's
+    folder. **Run**, in Details, starts the agent. In the title bar the "…" menu is the ticket's too, under a line, and
+    says what it closes: **Close PR-12**, then **Delete**.
   - **Changes** lists all the work since the branch left its base, rows of 32px: a file, one with a plus or one with a
     minus in the color of the change, its name and folder, a 6px warning dot while it isn't committed, and its lines in
     two columns that line up. Under a hairline are the commits on their line, with their age. The totals end the tabs'

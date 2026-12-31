@@ -32,6 +32,7 @@ use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_agents::delivery::{MessageCard, Origin};
 use ar_tasks::PullRequestHost;
 use ar_tasks::model::{PullRequestItem, PullRequestState};
 use ar_tasks::pull_request::PullRequestNews;
@@ -638,6 +639,15 @@ impl WorkspaceView {
                 if let Some((text, thread)) = asked {
                     self.deliver_review(&thread, *id, text, cx);
                 }
+            }
+            PullRequestEvent::AskForOne { thread, text } => {
+                let Some(runner) = self.load_runner(&thread.repo, &thread.id, cx) else {
+                    say(Outcome::error("The agent's chat isn't there any more"), cx);
+                    return;
+                };
+                let card = MessageCard { title: "Create a pull request".into(), text: text.clone(), source: None };
+                runner.update(cx, |runner, cx| runner.deliver_cards(text.clone(), Origin::App, vec![card], cx));
+                say(Outcome::success("Asked the agent for a pull request"), cx);
             }
             PullRequestEvent::OverrideGate { id } => {
                 let op = Op::OverrideGate { id: *id, note: String::new(), head: String::new(), reasons: Vec::new() };

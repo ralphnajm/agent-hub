@@ -1,16 +1,18 @@
 //! A task's page, in the main area as in Linear: its title and description
 //! (edited in place), subtasks, threads and activity with a comment box, and
 //! a column of its properties, each a chip that opens a picker, led by the way
-//! to it on its host. The title bar holds the path to it, the ticket's menu and
+//! to it on its host. Once it has work, the column is its work panel
+//! (`ui::work_panel`), whose first tab they are. The title bar holds the path to it, the ticket's menu and
 //! the properties pane toggle.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -43,8 +45,9 @@ use crate::ui::parts::{
 };
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, show_pane, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text, Type, space};
+use crate::ui::work_panel::WorkPanel;
 use ar_data::app_usage::How;
-use ar_store::threads::relative_time;
+use ar_store::threads::{ThreadState, relative_time};
 use ar_store::ui_state::{PageStep, Pane};
 use ar_tasks::data::HistoryEntry;
 use ar_tasks::history::Change;
@@ -57,6 +60,21 @@ use ar_tasks::{
 
 /// The page's text column, at most this wide.
 const TEXT_WIDTH: f32 = 760.;
+
+/// The panel of a ticket's work, and where the page has it.
+struct TicketPanel {
+    view: Entity<WorkPanel>,
+    place: PanelPlace,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelPlace {
+    Beside,
+    /// Under the text, with its bar in the title bar.
+    Below,
+    /// Hidden, with its bar in the title bar.
+    Away,
+}
 
 /// What the page goes to comment `n` of the ticket's history by.
 pub(super) fn comment_anchor(n: u64) -> String {
@@ -317,7 +335,7 @@ impl WorkspaceView {
     }
 
     /// The comment box of task `id`, with its unsent draft.
-    pub(super) fn comment_box(id: TaskId, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<TextareaState> {
+    pub(super) fn comment_box(id: TaskId, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
         let draft = places::store().read(|state| state.board_drafts.comments.get(&id.0).cloned()).unwrap_or_default();
         let dirs = Editor::Comment(id).dirs(&FileStore::app());
         let comment = cx.new(|cx| {
@@ -462,6 +480,9 @@ impl WorkspaceView {
         } else {
             show_pane(Pane::TaskProperties);
         }
+        if let Some(panel) = self.page(id).and_then(|page| page.panel.clone()) {
+            panel.update(cx, WorkPanel::show_details);
+        }
         if field == Field::Run {
             self.press_run(id, How::Shortcut, window, cx);
         } else {
@@ -470,9 +491,90 @@ impl WorkspaceView {
         true
     }
 
+    /// The panel of ticket `id`'s work, whose first tab is the ticket's properties.
+    pub(super) fn new_ticket_panel(&mut self, id: TaskId, cx: &mut Context<Self>) -> Entity<WorkPanel> {
+        let (view, reviews) = (cx.weak_entity(), self.reviews.clone());
+        let details = move |_: &mut Window, cx: &mut App| {
+            let drawn = view.update(cx, |this, cx| {
+                let task = this.tasks.tasks().get(id).cloned()?;
+                Some(this.render_properties(&task, cx).into_any_element())
+            });
+            drawn.ok().flatten().unwrap_or_else(|| gpui::Empty.into_any_element())
+        };
+        let page = self.board.focus_handle(cx).clone();
+        cx.new(|cx| WorkPanel::on_ticket(reviews, page, details, cx))
+    }
+
+    /// The folder the agent of `task` works in, while the ticket is open.
+    fn work_folder(&self, task: &Task, cx: &App) -> Option<PathBuf> {
+        let thread = task.threads.executing.as_ref().filter(|_| task.is_open())?;
+        if let Some(runner) = self.runners.get(&thread.id) {
+            return Some(runner.read(cx).folder().read(cx).path().to_path_buf());
+        }
+        let meta = self.workspace.thread(&thread.repo, &thread.id)?;
+        Some(meta.workspace.clone().unwrap_or_else(|| thread.repo.clone()))
+    }
+
+    /// Has the panel of ticket `id` follow the folder its agent works in now. A worktree that's gone has no work.
+    pub(super) fn follow_work_folder(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        let at = self.tasks.tasks().get(id).and_then(|task| self.work_folder(task, cx));
+        let Some(page) = self.page_mut(id).filter(|page| page.work_folder != at) else { return };
+        page.work_folder.clone_from(&at);
+        let Some(panel) = page.panel.clone() else { return };
+        let folder = at.filter(|at| at.is_dir()).map(|at| self.folder(&at, cx));
+        panel.update(cx, |panel, cx| panel.set_ticket_folder(folder, cx));
+    }
+
+    /// The panel of `task`'s work as it's about to be drawn: none while the ticket has no work.
+    fn ticket_panel(&mut self, task: &Task, window: &Window, cx: &mut Context<Self>) -> Option<TicketPanel> {
+        let id = task.id;
+        let page = self.page(id)?;
+        let view = page.panel.clone()?;
+        if page.work_folder != self.work_folder(task, cx) {
+            // Not in the middle of drawing.
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| this.follow_work_folder(id, cx));
+            });
+        }
+        let own = self.tasks.tasks().review_of(id).map(|review| review.id);
+        let thread = task.threads.executing.clone().map(|thread| {
+            let agent = self.agent_at_work(&thread, cx);
+            (thread, agent)
+        });
+        let place = if self.one_column(window, cx) {
+            PanelPlace::Below
+        } else if pane_visible(Pane::TaskProperties) {
+            PanelPlace::Beside
+        } else {
+            PanelPlace::Away
+        };
+        let menu = Self::task_menu(id, false, true, cx.weak_entity());
+        let there = view.update(cx, |panel, cx| {
+            panel.stacked = place == PanelPlace::Below;
+            // In the title bar its menu is the ticket's too.
+            panel.menu_end = (place != PanelPlace::Beside).then(|| Rc::new(menu) as _);
+            panel.follow_ticket(task, own, thread, cx)
+        });
+        there.then_some(TicketPanel { view, place })
+    }
+
+    /// Whether the agent of `thread` is at work: none where the operator can't ask it for something, as it works for a
+    /// bot or is done.
+    fn agent_at_work(&self, thread: &ThreadRef, cx: &App) -> Option<bool> {
+        let meta = self.workspace.thread(&thread.repo, &thread.id)?;
+        if self.threads_bot(thread, cx).is_some() || meta.finished_at.is_some() {
+            return None;
+        }
+        Some(match self.runners.get(&thread.id).map(|runner| runner.read(cx)) {
+            Some(runner) => runner.is_busy() || runner.in_background(),
+            None => matches!(meta.state, ThreadState::Running | ThreadState::Retrying) || meta.background,
+        })
+    }
+
     /// What the top bar has on the right for ticket `id`.
-    pub(super) fn ticket_actions(&self, id: TaskId, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(task) = self.tasks.tasks().get_including_deleted(id) else { return Vec::new() };
+    pub(super) fn ticket_actions(&mut self, id: TaskId, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(task) = self.tasks.tasks().get_including_deleted(id).cloned() else { return Vec::new() };
         if task.deleted {
             let restore = Button::new("restore-deleted-task")
                 .label("Restore")
@@ -490,7 +592,10 @@ impl WorkspaceView {
         }
         let properties = (!self.one_column(window, cx))
             .then(|| pane_toggle(Pane::TaskProperties, Side::Right, "ticket properties").into_any_element());
-        std::iter::once(Self::task_menu_button(id, cx.weak_entity()).into_any_element()).chain(properties).collect()
+        let panel = self.ticket_panel(&task, window, cx).filter(|panel| panel.place != PanelPlace::Beside);
+        let work = panel.and_then(|panel| panel.view.update(cx, WorkPanel::compact));
+        let first = work.unwrap_or_else(|| Self::task_menu_button(id, cx.weak_entity()).into_any_element());
+        std::iter::once(first).chain(properties).collect()
     }
 
     /// Ticket `id`'s page, with its keys.
@@ -620,9 +725,7 @@ impl WorkspaceView {
         });
         let activity = self.render_activity(&task, window, cx);
         let one_column = self.one_column(window, cx);
-        // The properties have it, where they show.
-        let hidden = !one_column && !pane_visible(Pane::TaskProperties);
-        let review = if hidden { self.pull_request_line(&task, cx) } else { None };
+        let panel = self.ticket_panel(&task, window, cx).map(|panel| panel.view);
         let files = self.render_attachments(&task, cx);
         // Without files, Attach files sits beside Add subtask.
         let attach = files.is_none().then(|| Self::attach_files_button(task.id, cx));
@@ -644,7 +747,7 @@ impl WorkspaceView {
                     .child("Subtask of")
                     .child(SharedString::from(format!("{other} {}", parent.title)))
             }))
-            .child(v_flex().gap_3().child(title).children(self.waiting_mark(&task, cx)).children(review).child(purpose))
+            .child(v_flex().gap_3().child(title).children(self.waiting_mark(&task, cx)).child(purpose))
             .children(files)
             .children(self.documents_section(&task, cx))
             .child(
@@ -711,8 +814,12 @@ impl WorkspaceView {
             keep.column(&scroll, column)
         };
         if one_column {
-            let properties = self.render_properties(&task, cx).w_full().max_w(px(TEXT_WIDTH)).mx_auto().px(space::L);
-            let properties = keep.anchor("properties", properties.pb(space::S));
+            let properties = match panel {
+                // Its rows start where the text does.
+                Some(panel) => div().px(space::S).child(panel),
+                None => self.render_properties(&task, cx).px(space::L).pb(space::S),
+            };
+            let properties = keep.anchor("properties", properties.w_full().max_w(px(TEXT_WIDTH)).mx_auto());
             let content = v_flex().w_full().child(text).child(properties).child(activity);
             return Some(column(content.into_any_element()).into_any_element());
         }
@@ -727,11 +834,14 @@ impl WorkspaceView {
                 .items_start()
                 .child(div().flex_1().min_w_0().h_full().child(column(text.into_any_element())))
                 .when(pane_visible(Pane::TaskProperties), |row| {
-                    row.child(
-                        property_column("task-properties", split.width, cx)
+                    let column = property_column("task-properties", split.width, cx);
+                    row.child(match panel {
+                        Some(panel) => column.child(panel).into_any_element(),
+                        None => column
                             .child(self.render_properties(&task, cx).min_h_full())
-                            .overflow_y_scrollbar(),
-                    )
+                            .overflow_y_scrollbar()
+                            .into_any_element(),
+                    })
                     .child(split.handle(window, cx, None))
                 })
                 .into_any_element(),

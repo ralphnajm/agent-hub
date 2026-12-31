@@ -6,6 +6,7 @@ use ar_data::{Action, Hub, Refused, Tx};
 use ar_store::threads::ThreadMeta;
 
 use super::*;
+use crate::TaskId;
 use crate::hosted::github_edits::Waiting;
 use crate::model::{
     MergeCommit, PinState, PullRequestEvent, PullRequestSnapshot, ReviewAnswer, ReviewRequest, Verdict,
@@ -170,9 +171,9 @@ fn the_menu_has_the_other_ways_on_and_says_why_one_is_off() {
 }
 
 #[test]
-fn a_chat_has_review_in_place_of_what_answers_it() {
+fn off_its_page_review_is_in_place_of_what_answers_it() {
     let chat = |seen: &Seen| {
-        let work = work(seen).in_chat();
+        let work = work(seen).off_page();
         (work.next.as_ref().map_or_else(String::new, said), work.more.iter().map(said).collect::<Vec<_>>())
     };
     let shown = |next: &str, more: &[&str]| (next.to_owned(), more.iter().map(|act| (*act).to_owned()).collect());
@@ -184,7 +185,7 @@ fn a_chat_has_review_in_place_of_what_answers_it() {
     // Held back from an answer, it still opens, and isn't lit.
     let held = Seen { held: Some("Pinning the diff…".into()), ..yours() };
     assert_eq!(chat(&held), shown("Review", &["Close"]));
-    assert_eq!(work(&held).in_chat().held.as_deref(), Some("Pinning the diff…"));
+    assert_eq!(work(&held).off_page().held.as_deref(), Some("Pinning the diff…"));
     // What the agent is asked for, and what's written, stay.
     let failed = Seen { checks: Checks::Failed(Vec::new()), reruns: Some(false), behind: 2, ..yours() };
     assert_eq!(chat(&failed), shown("Fix", &["Run checks", "Update", "Close"]));
@@ -268,6 +269,55 @@ fn a_chats_pull_request_is_its_threads_or_its_branchs_until_something_new_is_the
     assert_eq!(found(std::slice::from_ref(&ada), "a", &folder(Some("fix"), Some(("x", 5)), true)), None);
     ada.created_by = Actor::Operator;
     assert_eq!(found(&[ada], "a", &folder(Some("fix"), Some(("x", 5)), true)), Some(1));
+}
+
+#[test]
+fn a_tickets_work_is_its_pull_request_or_its_agents_branch() {
+    let ticket = |id: u64, status: &str| -> Task {
+        let by = serde_json::json!({"type": "app"});
+        let of = serde_json::json!({"id": format!("t{id}"), "title": "Fix login", "status": status, "created_by": by,
+            "created": 1, "updated": 1});
+        serde_json::from_value(of).unwrap()
+    };
+    let thread = thread("a");
+    let of =
+        |ticket: &Task, own: Option<&PullRequest>, here: Option<&(WorkspaceInfo, Changes)>, all: &[PullRequest]| {
+            let here = here.map(|(info, changes)| ChatWork { thread: &thread, info, changes });
+            of_ticket(ticket, own, here, all.iter())
+        };
+    let (open, done) = (ticket(1, "in_development"), ticket(1, "done"));
+    let fix = folder(Some("fix"), Some(("h1", 5)), false);
+    // Nothing yet: no folder, nothing in it, or what anyone may have left in the repo's own checkout.
+    assert_eq!(of(&open, None, None, &[]), None);
+    assert_eq!(of(&open, None, Some(&folder(Some("fix"), None, false)), &[]), None);
+    let mut on_main = folder(Some("main"), None, true);
+    assert_eq!(of(&open, None, Some(&on_main), &[]), None);
+    on_main.0.worktree_of = Some("/other".into());
+    assert_eq!(of(&open, None, Some(&on_main), &[]), Some(TicketWork::Branch), "a worktree is its agent's own");
+    // A branch, while the ticket is open.
+    assert_eq!(of(&open, None, Some(&fix), &[]), Some(TicketWork::Branch));
+    assert_eq!(of(&done, None, Some(&fix), &[]), None);
+    // Its pull request, wherever its agent is now.
+    let mut own = local(vec![Party::operator()]);
+    own.on = PullRequestOn::Ticket { ticket: TaskId(1) };
+    let its = Some(TicketWork::PullRequest(own.id));
+    let all = std::slice::from_ref(&own);
+    assert_eq!(of(&open, Some(&own), None, all), its);
+    assert_eq!(of(&open, Some(&own), Some(&folder(Some("next"), Some(("n1", 9)), false)), all), its);
+    // The branch of another ticket's isn't this one's work, and one linked to none is.
+    assert_eq!(of(&ticket(2, "in_development"), None, Some(&fix), all), None);
+    let unlinked = PullRequest { on: PullRequestOn::Unlinked, ..own.clone() };
+    assert_eq!(of(&open, None, Some(&fix), std::slice::from_ref(&unlinked)), its);
+    // Merged, it stays until something new is there, and for good once the ticket is done.
+    let mut merged = own.clone();
+    merged.status = PullRequestStatus::Closed;
+    merged.request.merged = Some(MergeCommit { commit: "c".into(), subject: "s".into(), at: 10 });
+    let newer = folder(Some("fix"), Some(("h2", 11)), false);
+    let all = std::slice::from_ref(&merged);
+    assert_eq!(of(&open, Some(&merged), Some(&fix), all), its);
+    assert_eq!(of(&open, Some(&merged), Some(&newer), all), Some(TicketWork::Branch));
+    assert_eq!(of(&done, Some(&merged), Some(&newer), all), its);
+    assert_eq!(of(&ticket(2, "in_development"), None, Some(&fix), all), None, "left on a merged branch");
 }
 
 #[test]

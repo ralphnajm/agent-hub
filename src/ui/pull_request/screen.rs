@@ -1044,9 +1044,12 @@ impl PullRequestScreen {
                 // is shown from the file the reader was at.
                 let before = this.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok());
                 let unchanged = before.is_some_and(|loaded| loaded.patch == diff.patch && loaded.commit == one_commit);
-                let place = before
-                    .filter(|loaded| loaded.commit == one_commit)
-                    .and_then(|loaded| reader_place(&loaded.files, this.selected.as_deref(), &files));
+                let place = match before {
+                    Some(loaded) if loaded.commit != one_commit => None,
+                    Some(loaded) => reader_place(&loaded.files, this.selected.as_deref(), &files),
+                    // Opened on a file.
+                    None => this.selected.clone().filter(|path| files.iter().any(|file| file.path == *path)),
+                };
                 if this.selected.as_ref().is_none_or(|path| !files.iter().any(|file| file.path == *path)) {
                     this.selected = files.first().map(|file| file.path.clone());
                 }

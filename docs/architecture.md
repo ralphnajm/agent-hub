@@ -809,10 +809,20 @@ pull request, as it does every ticket.
   folder's branch and what's there (`work::pull_request_of`), and stored nowhere: the one the thread asked for or did
   the work of, else the one of the branch checked out, an open one first. One that's over counts until something is
   changed or committed after it, and the thread's own doesn't while the folder has work on another branch. Someone else's
-  on GitHub is matched by its commit too, as a fork's branch may have the same name. `Work::in_chat` puts Review in place
+  on GitHub is matched by its commit too, as a fork's branch may have the same name. `Work::off_page` puts Review in place
   of what approves or merges. With none, `work::branch` offers Create PR, a message to the chat's agent
-  (`work::create_message`); not in a bot's thread, before the first message or once the chat is done. What Fix and
+  (`work::create_message`, delivered by `PullRequestEvent::AskForOne`); not in a bot's thread, before the first message or once the chat is done. What Fix and
   Update ask goes to the agent that did the work, or to the chat's where nothing says whose it is.
+- **The work panel on a ticket** is the same view again (`WorkPanel::on_ticket`), whose Details tab is what the ticket's
+  page draws ([`src/ui/task_detail.rs`](../src/ui/task_detail.rs)). What the ticket's work is comes from
+  `work::of_ticket`: its latest pull request, or the branch in the folder its executing thread works in while the ticket
+  is open and something is there. One that's over gives way to what's committed or changed after it. As agents may share
+  a checkout, a folder counts only as a worktree or on a branch of its own, and a branch that another ticket's pull
+  request has is that one's; an unlinked pull request of the branch is this ticket's. Without work the page shows its
+  properties alone. The page says all this to the panel each time it draws (`WorkPanel::follow_ticket`), and holds the
+  folder, looked for again when the thread moves. Changes lists what the git connector read of the pull request, else
+  the folder's `Changes::work_files`, with the chat's list ([`src/ui/change_list.rs`](../src/ui/change_list.rs)). Create PR
+  isn't there where the thread works for a bot, which opens them itself.
 - **What a chat's Changes lists** is `Changes::work_files` ([`ar_repo::files`](../crates/ar-repo/src/files.rs)): the
   working tree against where the branch left its base, read by the git connector with what isn't committed. The diffs are
   kept with it up to 20,000 changed lines; past that a file opens whole. Agents and Repos still get only what isn't

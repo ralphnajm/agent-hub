@@ -85,14 +85,19 @@ pub(crate) fn open_page(step: PageStep, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// Opens pull request `id` from the content area on its files, where it's answered.
-pub(crate) fn open_review(id: PullRequestId, window: &mut Window, cx: &mut App) {
+/// Opens pull request `id` from the content area on its files, where it's answered: at `file`, or the first.
+pub(crate) fn open_review(id: PullRequestId, file: Option<String>, window: &mut Window, cx: &mut App) {
     let Some(workspace) = super::hover_card::workspace(cx) else { return };
     window.defer(cx, move |window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.open_page(trail::pull_request(id), window, cx);
             if let Some(screen) = workspace.reviews_page.screen(id).cloned() {
-                screen.update(cx, |screen, cx| screen.show_files(window, cx));
+                screen.update(cx, |screen, cx| {
+                    screen.show_files(window, cx);
+                    if let Some(file) = file {
+                        screen.select(&file, cx);
+                    }
+                });
             }
         });
     });
@@ -422,7 +427,9 @@ impl WorkspaceView {
                 if !self.pages.tickets.contains_key(&id) {
                     let deleted = self.tasks.tasks().get(id).is_none();
                     let comment = (!deleted).then(|| Self::comment_box(id, window, cx));
-                    self.pages.tickets.insert(id, TaskPage { comment, ..TaskPage::default() });
+                    let panel = (!deleted).then(|| self.new_ticket_panel(id, cx));
+                    self.pages.tickets.insert(id, TaskPage { panel, comment, ..TaskPage::default() });
+                    self.follow_work_folder(id, cx);
                     self.refresh_hosted(id, cx);
                 }
                 true
@@ -546,7 +553,7 @@ impl WorkspaceView {
     }
 
     /// What the top bar has on the right for the page on screen.
-    pub(super) fn page_actions(&self, step: &PageStep, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn page_actions(&mut self, step: &PageStep, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match step {
             PageStep::Ticket { id } => self.ticket_actions(TaskId(*id), window, cx),
             PageStep::Post { .. } => Vec::new(),

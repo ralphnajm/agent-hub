@@ -29,7 +29,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt
 use crate::data::Live;
 
 use crate::ui::app_panel::AppPanel;
-use crate::ui::avatar::Who;
+use crate::ui::change_list::{ChangeList, no_changes, totals};
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::parts::{Selectable as _, SidebarRow, Tab as Choice, Tabs, heading_button, text_width};
@@ -47,7 +47,6 @@ use ar_repo::git::Repo;
 use ar_repo::watcher::{self, WatchHandle};
 use ar_store::git_data::{self, GitAction, GitState};
 use ar_store::processes::Status;
-use ar_store::threads::relative_time;
 use ar_store::ui_state::Pane;
 use ar_syntax::Language;
 use ar_syntax::rows::{self as syntax_row, RowHighlights, cached_rows, highlight_rows};
@@ -392,8 +391,6 @@ impl Layout {
 const SPLIT_WIDTH: f32 = 960.;
 /// What a chat's tabs take of their row, with the button at its end.
 const TABS_ROOM: Pixels = px(232.);
-/// The dot of a file that isn't committed, and of a commit.
-const DOT: Pixels = px(6.);
 /// The height of a line of the file view.
 const ROW_HEIGHT: f32 = 22.;
 
@@ -488,43 +485,6 @@ struct OpenFile {
     has_changes: bool,
     /// The line to bring into view once shown.
     line: Option<u32>,
-}
-
-/// How wide the lines added and removed are in a list of files, so that they line up: as the widest of each.
-#[derive(Clone, Copy)]
-struct Columns {
-    added: Pixels,
-    removed: Pixels,
-}
-
-impl Columns {
-    fn of_all(files: &[FileChange], window: &Window, cx: &App) -> Self {
-        let widest = |most: Option<u32>, sign: &str| {
-            let most = most.filter(|most| *most > 0);
-            most.map_or(px(0.), |most| text_width(&format!("{sign}{most}").into(), Type::Meta, window, cx))
-        };
-        Self {
-            added: widest(files.iter().map(|file| file.additions).max(), "+"),
-            removed: widest(files.iter().map(|file| file.deletions).max(), "-"),
-        }
-    }
-
-    /// The place of a file's added or removed lines, empty where there are none.
-    fn cell(width: Pixels, count: u32, sign: &str, color: Hsla, cx: &App) -> gpui::Div {
-        let cell = div().flex_none().w(width).text_right().typeset(Type::Meta, cx).text_color(color);
-        cell.when(count > 0, |cell| cell.child(SharedString::from(format!("{sign}{count}"))))
-    }
-
-    fn render(self, file: &FileChange, cx: &App) -> impl IntoElement + use<> {
-        let (theme, none) = (cx.theme(), px(0.));
-        let added = Self::cell(self.added, file.additions, "+", theme.success, cx);
-        let removed = Self::cell(self.removed, file.deletions, "-", theme.danger, cx);
-        h_flex()
-            .flex_none()
-            .gap(space::S)
-            .children((self.added > none).then_some(added))
-            .children((self.removed > none).then_some(removed))
-    }
 }
 
 /// What a [`FilesPanel`] tells whoever shows it.
@@ -905,113 +865,18 @@ impl FilesPanel {
         if self.histories { changes.diff(path) } else { changes.work_diff(path) }
     }
 
-    /// The commits since the base branch, newest first, on the line they make.
-    fn render_commits(&self, cx: &App) -> Option<AnyElement> {
-        let theme = cx.theme();
-        let commits = &self.folder.read(cx).changes.commits;
-        let (last, now) = (commits.len().checked_sub(1)?, crate::clock::now());
-        let rows = commits.iter().enumerate().map(|(index, commit)| {
-            let subject = SharedString::from(commit.subject.clone());
-            let name = crate::ui::avatar::name(Who::commit(&commit.author, &commit.email), cx);
-            let tip = SharedString::from(format!("{subject}\n{name} · {}", commit.short_id()));
-            let line = |shown: bool| div().w(px(1.)).flex_1().when(shown, |line| line.bg(theme.primary));
-            h_flex()
-                .id(("work-commit", index))
-                .role(gpui::Role::ListItem)
-                .aria_label(subject.clone())
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .h(RowHeight::Heading.px(cx))
-                .px(space::S)
-                .gap(space::S)
-                .child(
-                    v_flex()
-                        .flex_none()
-                        .w(IconSize::Md.px())
-                        .h_full()
-                        .items_center()
-                        .child(line(index > 0))
-                        .child(div().flex_none().size(DOT).rounded_full().bg(theme.primary))
-                        .child(line(index < last)),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(subject))
-                .child(
-                    div()
-                        .flex_none()
-                        .typeset(Type::Meta, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(relative_time(now, commit.time))),
-                )
-        });
-        let column = v_flex().id("work-commits").role(gpui::Role::List).aria_label("Commits").children(rows);
-        Some(column.into_any_element())
-    }
-
-    /// A changed file: what became of it by its icon, its name and folder, a dot while it isn't committed, and its
-    /// lines.
-    fn render_change(&self, index: usize, file: &FileChange, lines: Columns, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let (dir, name) = split_path(&file.path);
-        let uncommitted = self.folder.read(cx).changes.is_uncommitted(&file.path);
-        let label = format!("{}, {}", file.path, file.kind.label().to_lowercase());
-        let label = if uncommitted { format!("{label}, not committed") } else { label };
-        let glyph = match file.kind {
-            ChangeKind::Added => IconName::FilePlus,
-            ChangeKind::Deleted => IconName::FileMinus,
-            ChangeKind::Modified | ChangeKind::Renamed => IconName::File,
-        };
-        let path = file.path.clone();
-        let dot = div().id(("uncommitted", index)).flex_none().size(DOT).when(uncommitted, |dot| {
-            dot.rounded_full().bg(theme.warning).tooltip(|window, cx| Tooltip::new("Not committed").build(window, cx))
-        });
-        h_flex()
-            .id(("change", index))
-            .role(gpui::Role::Button)
-            .aria_label(SharedString::from(label))
-            .h(RowHeight::Heading.px(cx))
-            .px(space::S)
-            .gap(space::S)
-            .rounded(theme.radius)
-            .cursor_pointer()
-            .selectable(self.open_path() == Some(file.path.as_str()), cx)
-            .on_click(cx.listener(move |this, _, window, cx| this.pick_file(&path, window, cx)))
-            .child(icon(glyph, IconSize::Md).flex_none().text_color(kind_color(file.kind, cx)))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(space::S)
-                    .child(div().flex_shrink_0().max_w_full().truncate().child(SharedString::from(name)))
-                    .child(
-                        div().min_w_0().truncate().text_color(theme.muted_foreground).child(SharedString::from(dir)),
-                    ),
-            )
-            .child(dot)
-            .child(lines.render(file, cx))
-            .into_any_element()
-    }
-
     fn render_changes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let files = self.files(cx).to_vec();
-        let commits = self.render_commits(cx);
-        if files.is_empty() && commits.is_none() {
-            let branch = self.folder.read(cx).info.branch.clone();
-            let empty = empty_state(IconName::PlusMinus, "No changes", None, branch, cx);
-            let said = div().id("no-changes").role(gpui::Role::Status).aria_label("No changes");
-            return said.size_full().child(empty).into_any_element();
+        let folder = self.folder.read(cx);
+        let mut list = ChangeList::of_folder(self.files(cx), &folder.changes);
+        list.open = self.open_path().map(str::to_owned);
+        let view = cx.weak_entity();
+        let pick = move |path: &str, window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| this.pick_file(path, window, cx));
+        };
+        match list.render(pick, window, cx) {
+            Some(list) => list.size_full().overflow_y_scroll().into_any_element(),
+            None => no_changes(self.folder.read(cx).info.branch.clone(), cx).size_full().into_any_element(),
         }
-        let line = !files.is_empty() && commits.is_some();
-        let border = cx.theme().border;
-        let lines = Columns::of_all(&files, window, cx);
-        let rows: Vec<_> =
-            files.iter().enumerate().map(|(index, file)| self.render_change(index, file, lines, cx)).collect();
-        v_flex()
-            .id("changes")
-            .size_full()
-            .overflow_y_scroll()
-            .children(rows)
-            .when(line, |list| list.child(div().flex_none().h(px(1.)).mx(space::S).my(space::M).bg(border)))
-            .children(commits)
-            .into_any_element()
     }
 
     fn render_files(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1382,8 +1247,7 @@ impl FilesPanel {
             _ => {}
         }
         let totals = (shown == Tab::Changes).then(|| {
-            let add = |(a, d), file: &FileChange| (a + file.additions, d + file.deletions);
-            let (additions, deletions) = self.files(cx).iter().fold((0, 0), add);
+            let (additions, deletions) = totals(self.files(cx));
             let words = SharedString::from(format!("+{additions} -{deletions}"));
             // They give way first: the tabs stay whole.
             let fits = Split::chat_panel(window, cx).width - TABS_ROOM >= text_width(&words, Type::Meta, window, cx);

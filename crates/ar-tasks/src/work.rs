@@ -92,7 +92,7 @@ pub enum Act {
     MergeAnyway,
     /// Approves someone else's, or what has nothing to merge.
     Approve,
-    /// Opens the pull request on its files, where it's answered: what a chat has in place of the three above.
+    /// Opens the pull request on its files, where it's answered: what a chat and a ticket have in place of the three above.
     Review,
     /// Merges it again.
     Retry,
@@ -152,10 +152,10 @@ pub struct Work {
 }
 
 impl Work {
-    /// The same in a chat, where nothing is approved or merged: that takes having seen its files, so the button opens
-    /// them.
+    /// The same anywhere but on the pull request's own page, such as in a chat or on a ticket. Nothing is approved or
+    /// merged there: that takes having seen its files, so the button opens them.
     #[must_use]
-    pub fn in_chat(mut self) -> Self {
+    pub fn off_page(mut self) -> Self {
         let answers = |act: Act| matches!(act, Act::Merge | Act::MergeAnyway | Act::Approve);
         if self.next.as_ref().is_some_and(|next| answers(next.act)) {
             self.next = Some(Offer::on(Act::Review));
@@ -378,7 +378,7 @@ pub fn branch(branch: &str, agent: Option<bool>) -> Work {
     }
 }
 
-/// What a chat works on.
+/// What a chat, or a ticket's agent, works on.
 #[derive(Debug, Clone, Copy)]
 pub struct ChatWork<'a> {
     pub thread: &'a ThreadRef,
@@ -441,6 +441,38 @@ pub fn pull_request_of<'a>(
         fits.then_some((open, own, here, id))
     });
     found.max().map(|(.., id)| id)
+}
+
+/// What a ticket's work is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketWork {
+    PullRequest(PullRequestId),
+    /// What's on the branch in the folder of its agent, which no pull request asks about.
+    Branch,
+}
+
+/// The work of `ticket`, if it has any: `own`, its latest pull request, until that's over and its agent has something
+/// new in the folder it works in (`here`), then that. A folder may be left on a branch some other work was done on, as
+/// when agents share a checkout, so one that a pull request among `reviews` has is that pull request's.
+pub fn of_ticket<'a>(
+    ticket: &Task,
+    own: Option<&PullRequest>,
+    here: Option<ChatWork<'_>>,
+    reviews: impl Iterator<Item = &'a PullRequest>,
+) -> Option<TicketWork> {
+    let own_work = own.map(|own| TicketWork::PullRequest(own.id));
+    // What's uncommitted in a repo's own checkout, on its base branch, may be anyone's.
+    let apart = |here: &ChatWork<'_>| here.branch().is_some() || here.info.worktree_of.is_some();
+    let Some(here) = here.filter(|here| ticket.is_open() && here.is_there() && apart(here)) else { return own_work };
+    if own.is_some_and(|own| own.is_open() || here.ended_with(own)) {
+        return own_work;
+    }
+    let of_branch = reviews.filter(|review| here.is_on(review) && (review.is_open() || here.ended_with(review)));
+    match of_branch.max_by_key(|review| (review.is_open(), review.id)) {
+        None => Some(TicketWork::Branch),
+        Some(review) if review.ticket().is_none_or(|of| of == ticket.id) => Some(TicketWork::PullRequest(review.id)),
+        Some(_) => own_work,
+    }
 }
 
 /// What a chat's agent is told to have a pull request opened for its work.

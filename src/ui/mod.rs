@@ -13,6 +13,7 @@ mod bot_settings;
 mod bot_work;
 mod bots;
 mod breadcrumbs;
+mod change_list;
 mod chat;
 mod commands;
 mod continue_with;

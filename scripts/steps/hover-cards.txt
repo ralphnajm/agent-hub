@@ -70,7 +70,7 @@ shot page-parent
 click 776 84
 text Open pull request
 notext Ticket AH-1 Check the greeting · In review
-move 1150 112                 # the pull request, in the properties
+move 1150 208                 # the pull request, in the properties
 text Pull request PR-1 Check the greeting · Review requested
 shot page-review
 # Escape closes the card, and only it: the page stays.
@@ -82,7 +82,7 @@ text Ticket AH-2 Write the card tests · To do
 shot page-subtask
 move 1000 700
 notext Ticket AH-2 Write the card tests · To do
-move 1150 382                 # its chat, in the properties
+move 1150 478                 # its chat, in the properties
 text Chat Show the links · Idle
 shot page-thread
 # The pull request's properties link its thread and its ticket.

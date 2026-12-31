@@ -28,8 +28,10 @@ use ar_tasks::model::{LineComment, PullRequestFile, ReviewAnswer, ReviewReply, R
 use ar_tasks::pull_request_checks::{self, Book};
 use ar_tasks::pull_request_git::{self, PullRequestGit};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
-use ar_tasks::work::{self, Act, Agent, ChatWork, Facts, Seen, Work};
-use ar_tasks::{FileStore, Party, PullRequest, PullRequestId, PullRequestOn, PullRequestRef, TaskId, Tasks, ThreadRef};
+use ar_tasks::work::{self, Act, Agent, ChatWork, Facts, Seen, TicketWork, Work};
+use ar_tasks::{
+    FileStore, Party, PullRequest, PullRequestId, PullRequestOn, PullRequestRef, Task, TaskId, Tasks, ThreadRef,
+};
 
 /// What the operator did on a review.
 #[derive(Debug, Clone)]
@@ -47,6 +49,8 @@ pub enum PullRequestEvent {
     /// Asked the agent that did the work for something: to fix, update or merge it. That's the one of `chat`, where
     /// it was asked from, when nothing says whose the work is.
     Ask { id: PullRequestId, act: Act, chat: Option<ThreadRef> },
+    /// Asked the agent of `thread` for a pull request of its work, as `text` says.
+    AskForOne { thread: ThreadRef, text: String },
     /// Lets the review through the merge gate at its head anyway.
     OverrideGate { id: PullRequestId },
     /// Rewrote one of the operator's posted comments, or (without text) deleted it.
@@ -227,6 +231,16 @@ impl PullRequests {
     /// The review of a chat's work.
     pub fn of_chat(&self, chat: ChatWork<'_>) -> Option<PullRequestId> {
         work::pull_request_of(self.reviews.values(), chat, |id| self.agent(id).map(|agent| &agent.thread))
+    }
+
+    /// What the work of `ticket` is, whose agent is at the work `here`.
+    pub fn of_ticket(
+        &self,
+        ticket: &Task,
+        own: Option<PullRequestId>,
+        here: Option<ChatWork<'_>>,
+    ) -> Option<TicketWork> {
+        work::of_ticket(ticket, own.and_then(|own| self.get(own)), here, self.reviews.values())
     }
 
     /// What of review `id` waits to go out to GitHub.
@@ -521,6 +535,11 @@ impl PullRequests {
     /// Asks the agent that did the work of review `id` for `act`, or that of the `chat` it's asked from.
     pub fn ask(id: PullRequestId, act: Act, chat: Option<ThreadRef>, cx: &mut Context<Self>) {
         cx.emit(PullRequestEvent::Ask { id, act, chat });
+    }
+
+    /// Asks the agent of `thread` for a pull request of its work, as `text` says.
+    pub fn ask_for_one(thread: ThreadRef, text: String, cx: &mut Context<Self>) {
+        cx.emit(PullRequestEvent::AskForOne { thread, text });
     }
 
     pub fn submitted(&mut self, id: PullRequestId, cx: &mut Context<Self>) {

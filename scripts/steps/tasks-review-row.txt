@@ -1,6 +1,6 @@
 # A ticket's pull request leads its properties, one line alike in every state: its state in its icon,
 # its title and when something last happened to it, with the rest in its card. One it had before is
-# folded under it. With the properties hidden, the line is under the ticket's title.
+# folded under it. They're the first tab of its work panel, which the title bar has while it's hidden.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Change the greeting"
 click 835 444
 type review the demo
@@ -25,16 +25,17 @@ textcount 1 Open pull request
 textcount 1 Waiting on you
 notext Review requested
 shot waiting
-move 1150 112                 # its line
+move 1150 208                 # its line
 text Pull request PR-1 Check the greeting · Review requested
 shot waiting-hover
 move 640 700
 # The activity has it too, once, with the move it brought.
 textcount 1 opened PR-1: Check the greeting
 notext moved it to In review
-# Hidden with the properties, it's under the title.
+# Hidden with the properties, the title bar has its key, which opens it.
 click Hide ticket properties
-textcount 1 Open pull request
+notext Open pull request
+text PR-1
 settled
 shot hidden
 click Show ticket properties
@@ -48,7 +49,7 @@ within 30 entity task id=t1 status=done
 entity review id=r1 status=closed request.answer.verdict.type=approved
 # Back on the ticket, the same row says it's merged, once.
 textcount 1 Open pull request
-textcount 1 Merged
+textcount 2 Merged
 notext Waiting on you
 notext Approved
 shot merged

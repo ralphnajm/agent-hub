@@ -74,13 +74,6 @@ impl WorkspaceView {
         Some(section.child(fold).children(earlier).into_any_element())
     }
 
-    /// The ticket's pull request in a line under its title, for a page whose column is hidden.
-    pub(super) fn pull_request_line(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let review = self.tasks.tasks().review_of(task.id)?;
-        let row = Self::pull_request_row(review, now(), cx);
-        Some(div().mx(-space::S).typeset(Type::Body, cx).child(row).into_any_element())
-    }
-
     /// A pull request as a line that opens it: its state in its icon, its title, and when something
     /// last happened to it. The rest, and the whole title, is in its hover card.
     fn pull_request_row(review: &PullRequest, now: i64, cx: &mut Context<Self>) -> AnyElement {

@@ -465,12 +465,20 @@ mod tests {
         }
     }
 
+    /// Held by a test that starts processes: each has a hub that counts from p1, and what runs is known by that id in the
+    /// whole test program, so another's p2 would keep its own from starting.
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn runs(pid: &str) -> bool {
         Path::new("/proc").join(pid).join("cmdline").exists()
     }
 
     #[test]
     fn an_app_starts_after_its_first_command_and_stopping_it_ends_all_it_started() {
+        let _alone = alone();
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("shop");
         std::fs::create_dir(&folder).unwrap();
@@ -532,6 +540,7 @@ mod tests {
 
     #[test]
     fn someone_elses_commits_run_only_once_the_user_agreed_to_them_whatever_asked() {
+        let _alone = alone();
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("shop");
         std::fs::create_dir(&folder).unwrap();

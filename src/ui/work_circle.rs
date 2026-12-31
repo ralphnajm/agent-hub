@@ -56,13 +56,13 @@ pub fn work_circle(id: impl Into<ElementId>, size: IconSize, look: Look) -> Work
 const FRAME: Duration = Duration::from_millis(33);
 
 /// How long the outline takes from a circle to a shape and back.
-const BREATH: f32 = 2.4;
+const BREATH: f32 = 1.6;
 
 /// How long it takes to settle into an icon.
 const SETTLE: Duration = Duration::from_millis(200);
 
 /// How fast the shapes turn, in radians a second.
-const TURN: f32 = 0.45;
+const TURN: f32 = 0.7;
 
 /// The shapes it takes in turn, an oval, a rounded triangle and a rounded square: how many bulges
 /// each has, and how far they reach as a share of the radius.

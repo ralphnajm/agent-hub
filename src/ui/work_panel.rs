@@ -62,8 +62,6 @@ const REASON_WIDTH: Pixels = px(240.);
 const EMPTY: Pixels = px(200.);
 /// The height of the app under a page's text.
 const APP: Pixels = px(360.);
-/// How strongly the state's color covers the bar.
-const TINT: f32 = 0.14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PanelTab {
@@ -194,24 +192,24 @@ pub struct WorkPanel {
     _subscriptions: Vec<Subscription>,
 }
 
-/// How a state looks: its icon and color, and whether the bar takes that color.
-fn look(state: &State, cx: &App) -> (IconName, Hsla, bool) {
+/// How a state looks: its icon and color.
+fn look(state: &State, cx: &App) -> (IconName, Hsla) {
     let theme = cx.theme();
     match state {
-        State::Merged => (IconName::GitMerge, theme.success, false),
-        State::Closed => (IconName::CircleX, theme.muted_foreground, false),
-        State::Merging => (IconName::CircleHalf, theme.primary, false),
-        State::MergeFailed(_) => (IconName::TriangleAlert, theme.danger, true),
-        State::Unsent(_) => (IconName::Chat, theme.foreground, false),
-        State::Draft => (IconName::GitPullRequest, theme.muted_foreground, false),
-        State::Conflict(_) => (IconName::TriangleAlert, theme.warning, true),
-        State::ChecksFailed(_) => (IconName::GitPullRequest, theme.danger, true),
-        State::ChangesRequested => (IconName::SentBack, theme.warning, false),
-        State::ChecksRunning(_) => (IconName::GitPullRequest, theme.warning, false),
-        State::Behind(_) => (IconName::ArrowDown, theme.warning, false),
-        State::Waiting(_) => (IconName::Clock, theme.muted_foreground, false),
-        State::Ready => (IconName::GitPullRequest, theme.success, true),
-        State::NoPullRequest(_) => (IconName::GitBranch, theme.foreground, false),
+        State::Merged => (IconName::GitMerge, theme.success),
+        State::Closed => (IconName::CircleX, theme.muted_foreground),
+        State::Merging => (IconName::CircleHalf, theme.primary),
+        State::MergeFailed(_) => (IconName::TriangleAlert, theme.danger),
+        State::Unsent(_) => (IconName::Chat, theme.foreground),
+        State::Draft => (IconName::GitPullRequest, theme.muted_foreground),
+        State::Conflict(_) => (IconName::TriangleAlert, theme.warning),
+        State::ChecksFailed(_) => (IconName::GitPullRequest, theme.danger),
+        State::ChangesRequested => (IconName::SentBack, theme.warning),
+        State::ChecksRunning(_) => (IconName::GitPullRequest, theme.warning),
+        State::Behind(_) => (IconName::ArrowDown, theme.warning),
+        State::Waiting(_) => (IconName::Clock, theme.muted_foreground),
+        State::Ready => (IconName::GitPullRequest, theme.success),
+        State::NoPullRequest(_) => (IconName::GitBranch, theme.foreground),
     }
 }
 
@@ -407,17 +405,17 @@ impl WorkPanel {
 
     /// What the work is called where the path doesn't say it, in a chat or on a ticket: its pull request's key, which
     /// opens it, or else the branch it's on.
-    fn render_name(&self, work: &Work, color: Hsla, cx: &App) -> Option<AnyElement> {
+    fn render_name(&self, work: &Work, cx: &App) -> Option<AnyElement> {
         if self.on_its_page() {
             return None;
         }
-        let name = div().min_w_0().truncate().typeset(Type::Label, cx).text_color(color);
+        let name = div().min_w_0().truncate().typeset(Type::Label, cx).text_color(cx.theme().foreground);
         let Some(review) = self.review(cx) else {
             let State::NoPullRequest(branch) = &work.state else { return None };
             return Some(name.child(SharedString::from(branch.clone())).into_any_element());
         };
         let (id, key, title) = (review.id, SharedString::from(review.key()), SharedString::from(review.title.clone()));
-        let hovered = cx.theme().foreground;
+        let hovered = cx.theme().primary;
         let name = name
             .id("work-pull-request")
             .role(gpui::Role::Link)
@@ -434,7 +432,7 @@ impl WorkPanel {
     /// The state's icon, what the work is called where that's `named`, how many where it counts something, and the
     /// faces.
     fn render_state(&self, work: &Work, named: bool, cx: &App) -> impl IntoElement + use<> {
-        let (glyph, color, _) = look(&work.state, cx);
+        let (glyph, color) = look(&work.state, cx);
         let color = if work.held.is_some() { cx.theme().muted_foreground } else { color };
         let words = SharedString::from(self.words(work, cx));
         let count = match work.state {
@@ -451,7 +449,7 @@ impl WorkPanel {
         };
         let count = count
             .map(|count| div().typeset(Type::Label, cx).text_color(color).child(SharedString::from(count.to_string())));
-        let name = named.then(|| self.render_name(work, color, cx)).flatten();
+        let name = named.then(|| self.render_name(work, cx)).flatten();
         // Beside its icon, or after the name.
         let (beside, after) = if name.is_some() { (None, count) } else { (count, None) };
         h_flex()
@@ -478,14 +476,14 @@ impl WorkPanel {
         let Offer { act, off } = work.next.clone()?;
         let merging = work.state == State::Merging && act == Act::Merge;
         let tip = off.clone().unwrap_or_else(|| self.tip(act, work, cx));
-        let solid = work.state == State::Ready && work.held.is_none();
+        let yours = work.state == State::Ready && work.held.is_none();
         Some(
             Button::new("work-next")
                 .icon(icon(act_icon(act), IconSize::Sm))
                 .label(act.label())
                 .small()
                 .h_7()
-                .map(|button| if solid { button.success() } else { button.secondary() })
+                .map(|button| if yours { button.primary() } else { button.secondary() })
                 .when(merging, |button| button.loading(true).accessibility_label("Merging…"))
                 .disabled(off.is_some())
                 .tooltip(tip)
@@ -596,10 +594,6 @@ impl WorkPanel {
     }
 
     fn render_bar(&self, work: &Work, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (_, color, tinted) = look(&work.state, cx);
-        // Ready, but not to be answered yet: nothing is lit.
-        let tinted = tinted && work.held.is_none();
-        let border = cx.theme().border;
         h_flex()
             .id("work-bar")
             .flex_none()
@@ -608,8 +602,7 @@ impl WorkPanel {
             .pr(space::S)
             .gap(space::S)
             .border_b_1()
-            .border_color(if tinted { border.blend(color.opacity(TINT * 2.)) } else { border })
-            .when(tinted, |bar| bar.bg(color.opacity(TINT)))
+            .border_color(cx.theme().border)
             .child(h_flex().flex_1().min_w_0().child(self.render_state(work, true, cx)))
             .children(self.render_next(work, cx))
             .child(self.render_menu(work, cx))

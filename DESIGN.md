@@ -59,9 +59,8 @@ bounds, and nothing else does: a click never brings blue. Checked is said with a
 | Danger | `#d07277` | `#c9404f` | failed, removed lines, destructive actions |
 
 Text on the accent is `primary.foreground` (`#1b1e23` dark, white light). Meaning colors are for icons, small text and thin borders;
-never for large fills, with one exception: the work panel's bar takes its state's color at 14% while something stands
-in the way or it's the user's turn, and **Merge**, **Approve** or a chat's or ticket's **Review** is then solid green
-(`button.success`), the only button that is.
+never for fills: the work panel's bar has no color but its state's icon and count, and its button is the accent when
+it's the user's turn (**Merge**, **Approve**, **Review**).
 
 The lanes of a repo's commit graph take the theme's `chart.1` to `chart.5` in turn: data colors, which
 tell one line from the next and carry no status. Nothing else in the chrome uses them.
@@ -179,8 +178,8 @@ icon stands only where no particular bot is meant.
 - **Streaming text never re-wraps.** Its width and what's above it are the same from the first word to the last.
 - **Lists keep their order** while anything in them is working; only the user's actions and a finished turn move a row.
 - **The working circle** (`ui::work_circle`) shows that an agent works, in place of spinners: the status circle, as
-  large and as thick as the status icons, in the accent. Its outline slowly turns into an oval, a rounded triangle or a
-  rounded square and settles back to a circle, 2.4s each. It moves alike for all work, and the word beside it, where
+  large and as thick as the status icons, in the accent. Its outline turns into an oval, a rounded triangle or a
+  rounded square and settles back to a circle, 1.6s each. It moves alike for all work, and the word beside it, where
   there is one, says what the agent does ("Searching", "Editing"). Waiting for the user is the still circle in the
   warning color. When work ends, it settles in 200ms into the icon of where it stands, in the same place and size.
   With Animations off it's the still half-filled circle, the sign for work under way. It moves at 30 frames a second,

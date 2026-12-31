@@ -30,7 +30,7 @@ impl Action for AddBot {
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let old = dir.path().join("old");
-    let home = old.join("bots/hubie");
+    let home = old.join("bots").join("hubie");
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("instructions.md"), "Look after it").unwrap();
     let attached = old.join(THREADS).join(repo_key(&home)).join("t.scratch/attachments");
@@ -82,7 +82,7 @@ fn a_backup_takes_the_place_of_the_empty_data_wherever_the_app_stops() {
     settle_in(&hub, &manifest, &data).unwrap();
     assert!(put_in(&data).unwrap().is_none());
     let thread = hub.read(|read| read.get::<StoredThread>("t")).unwrap().unwrap();
-    let key = repo_key(&data.join("bots/hubie"));
+    let key = repo_key(&data.join("bots").join("hubie"));
     assert_eq!((thread.meta.state, &thread.repo_key), (ThreadState::Paused, &key));
     assert_eq!(fs::read_to_string(data.join("bots/hubie/instructions.md")).unwrap(), "Look after it");
     let attached = data.join(THREADS).join(key).join("t.scratch/attachments/a.png");

@@ -151,13 +151,14 @@ fn a_bot_is_found_in_another_data_folder_with_its_automations_off() {
     let to = "/home/grace/agent \"hub\"";
     let keys = hub.read(|read| restored::moved_keys(read, FROM, Path::new(to))).unwrap();
     hub.apply(&Actor::App, &settle(to)).unwrap();
-    let key = |folder: &str| repo_key(&Path::new(to).join(folder));
-    assert_eq!(read::<StoredThread>(&hub, "of-bot").repo_key, key("bots/hubie"));
-    assert_eq!(read::<StoredThread>(&hub, "loose").repo_key, key("no-repo"));
+    let no_repo = repo_key(&Path::new(to).join("no-repo"));
+    let home = repo_key(&Path::new(to).join("bots").join("hubie"));
+    assert_eq!(read::<StoredThread>(&hub, "of-bot").repo_key, home);
+    assert_eq!(read::<StoredThread>(&hub, "loose").repo_key, no_repo);
     assert_eq!(read::<StoredThread>(&hub, "of-repo").repo_key, repo_key(Path::new("/work")));
     let draft = hub.read(|read| thread_data::draft(read, &Path::new(to).join("no-repo"), None)).unwrap();
     assert_eq!(draft.unwrap().text, "half a thought");
-    assert_eq!(keys.iter().map(|(_, new)| new.clone()).collect::<Vec<_>>(), [key("no-repo"), key("bots/hubie")]);
+    assert_eq!(keys.iter().map(|(_, new)| new.clone()).collect::<Vec<_>>(), [no_repo, home]);
     let said: Vec<(usize, Said)> = hub.read(|read| read.seq_range("loose", 0..2)).unwrap();
     assert_eq!(said[0].1.0["images"][0], format!("{to}{MAIN_SEPARATOR}threads/k/loose.scratch/attachments/a.png"));
     assert_eq!(said[1].1.0["text"], format!("Not {FROM}-old/a.png"), "another folder's path");

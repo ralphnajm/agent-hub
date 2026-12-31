@@ -127,6 +127,7 @@ notes of its GitHub release.
 - One word for each thing: "chat" and "ticket" wherever some places said thread, conversation or task, and "ago" in every sentence with a time.
 - A long title wraps in New ticket instead of scrolling out of its box.
 - New ticket has the repo once, at the top, where you now pick it. It's gone from the row of properties.
+- A local ticket can be assigned to you and your bots, no longer to people from Linear, who can't see it.
 - Picking a commit in Repos keeps the last one on screen until the new one is read, instead of growing its header a moment later, and opening a repo no longer flashes "Reading…".
 - Setup shows its progress as dots, and a project without updates and a repo without a commit picked say so in the middle.
 - Upcoming says less: an automation is its name and when it runs next, such as "Tomorrow 09:00 · repeats". Click it for what it does, its schedule in words and how many runs it has left. Its past runs and their output are no longer there; a bot is still told when its script fails.

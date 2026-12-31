@@ -732,7 +732,7 @@ impl WorkspaceView {
         shown
     }
 
-    /// No assignee, you, the other people and the bots.
+    /// No assignee, you, a Linear ticket's other people and the bots.
     fn assignee_choices(&self, current: &Assignee, linear: bool, cx: &App) -> Vec<Choice> {
         let theme = cx.theme();
         let mut choices = vec![
@@ -745,17 +745,13 @@ impl WorkspaceView {
             .count(self.open_count(&Assignee::Unassigned)),
         ];
         // On a Linear ticket the teammates are who has it there; the bots are kept here, as its delegate.
-        let parties = if linear {
-            self.tasks
-                .people()
-                .iter()
-                .filter(|person| person.can_be_picked() && person.account(ar_tasks::Host::Linear).is_some())
-                .map(ar_tasks::people::Person::party)
-                .chain(self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() }))
-                .collect()
-        } else {
-            self.people_and_bots()
-        };
+        // A local ticket is seen only here, so of the people it's yours alone.
+        let people = self.tasks.people().iter().filter(|person| {
+            person.can_be_picked()
+                && if linear { person.account(ar_tasks::Host::Linear).is_some() } else { person.is_operator() }
+        });
+        let bots = self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() });
+        let parties: Vec<Party> = people.map(ar_tasks::people::Person::party).chain(bots).collect();
         for party in parties {
             let assignee = Assignee::from(party.clone());
             let choice = Choice::new(

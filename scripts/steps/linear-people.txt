@@ -47,5 +47,21 @@ notext Linus Torvalds
 notext Codey
 shot watchers
 key Escape
+# A local ticket is for you and the bots alone: Grace can't see it.
+key n
+text Ticket title
+click Assignee
+text No assignee
+notext Grace Hopper
+shot local-picker
+key Escape
+# In Linear she can have it.
+click Create in: Local
+click Linear · WW Workgenius
+click Assignee
+text Grace Hopper
+key Escape
+key Escape
+notext Ticket title
 # Pulling again doesn't fetch the picture again.
 sh test "$(grep -c '^https://example.test/grace.png$' "$XDG/state/fake-curl.log")" = 1

@@ -43,7 +43,7 @@ use gpui_component::diff::{
 use gpui_component::input::{Input, InputContent, InputEvent, InputState, TextareaState};
 use gpui_component::menu::DropdownMenu as _;
 use gpui_component::scroll::Scrollbar;
-use gpui_component::text::TextView;
+use gpui_component::text::{MarkdownExtensions, TextView};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -3688,8 +3688,10 @@ fn review_text(
             Block::Text(text) => {
                 let view = view.clone();
                 let hosted = HostSources::of(cx);
+                let mentions = crate::ui::mentions::MentionPlugin { id: block_id.clone().into() };
                 blocks.child(
                     TextView::markdown(block_id, SharedString::from(text))
+                        .markdown_extensions(MarkdownExtensions::default().parser_revision(1).plugin(mentions))
                         .selectable(true)
                         .image_source(move |uri| {
                             hosted.source(uri.as_ref()).unwrap_or_else(|| gpui::ImageSource::from(uri.clone()))

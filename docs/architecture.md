@@ -1001,7 +1001,8 @@ pull request, as it does every ticket.
   its durable queue or notice batch before sending. Reviewer tool comments reach the
   author after 20 quiet seconds, with a two-minute cap. A bot hears when a pull request is ready
   or updated, and hears the note when added. Conversation comments also reach the pull request's
-  other participants and watchers. Author replies still reach reviewers. What the operator hears of
+  other participants and watchers. Author replies still reach reviewers. Whoever asked the operator something
+  hears the reply, and a bot hears what mentions it (`spoken_to`), whoever's the pull request is. What the operator hears of
   any of it is in their [inbox](#the-inbox).
 
 Pull requests were tasks (a subtask of kind `review`, and before that one follow-up task a round).
@@ -1988,8 +1989,21 @@ the app shows it. Nothing else says what's new: the lists of what waits (Waiting
   on a ticket they watch, by the rules `sync` notifies by (`party_watchers`, `status_notice`). One action makes one
   entry: the most pressing.
 - **Pull requests** (`inbox/pull_requests.rs`), compared as their events are (`new_items`): a review newly asked of
-  them, or asked again; answers on those they opened or review; comments, for whoever `sync` tells of them. A
+  them, or asked again; a comment or answer written here that mentions them, whoever's the pull request is (on GitHub
+  `@you` is someone's account, so what's written there never does); answers on those they opened or review; comments,
+  for whoever `sync` tells of them. A
   request is the pull request's entry and not its ticket's too; once it's merged, the ticket's Done is the entry.
+- **The reply goes back** to whoever asked ([`asked`](../crates/ar-tasks/src/asked.rs)). A bot's or an agent's comment
+  that mentions the operator asks them, and the operator's next word in the same place is the reply: on the ticket, on the
+  pull request's conversation (where a review answers too) or in the thread. Nothing is stored for it: who asked is
+  read off the ticket's history (`Applied::askers`) or the pull request since the operator's last word there.
+  `sync` tells them, but for those who hear it anyway as the owner, the worker, a watcher, the author or by a mention, so
+  each hears it once. An agent whose work went on in another thread isn't told, and a chat of the operator's never gets
+  such messages. What they decide of a plan, and their comment while it waits, reach its planner as they always did.
+- **Following along.** A comment of the operator's makes them a watcher of the ticket, and `watch_for_user` on
+  `task_create` and `task_update` does for work they asked a bot for; only they take themselves off, under Watching on
+  the ticket. On a Linear ticket both are kept here only (`Task::watches_here`): Linear isn't told and a pull leaves
+  it, until Linear has them among its subscribers itself.
 - **From hosts.** An import makes none (`Tx::unobserved`, `put_unobserved`), nor does a comment or answer more than 7
   days old (`inbox::NEWS_FOR`). That's longer than the 24 hours of automations' events, which start work: what was said
   while the app was closed for a weekend still shows. A pull request first seen later, after its repo's first listing,
@@ -2095,7 +2109,8 @@ Like a join, both run under `Tx::quietly` in one transaction. The user does it o
   and its finished work waits on them in review.
 - **Watchers**: any number of parties. They hear its status changes and the comments others
   make: the operator in their inbox, a bot as notices in its thread. The operator watches the
-  work they make or are given, and the ticket page's sidebar shows the watchers under Watching,
+  work they make, are given or comment on, and what a bot has them watch (`watch_for_user`), and the ticket page's
+  sidebar shows the watchers under Watching,
   with a picker to add and remove people and bots (`Op::SetWatcher`). A bot's `watch: true`
   adds it (`Op::SetWatch`).
 - **Threads watching** (`watching_threads`): task threads coordinating work that asked to hear
@@ -2194,7 +2209,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `integration_list`, `integration_get`, `integration_update` | Read the connections of Linear and GitHub (whether on, account, `authorized_by`, status, last sync, error, Linear's teams with each team's status map in both directions, GitHub's pull request scope and each repo's `repo_sync`), built from named fields so no key or token can be in an answer; and do what the Manage dialog does: `set_team`, `set_state_in`, `set_state_out`, `set_pull_requests`, `set_repo`, `sync_now`, `disconnect`. The actions go through `Hub::apply` as the caller's actor (`ConnectionAction` accepts agents and bots for these, never `TokenSaved` or `Refresh`), so the Settings page and dialog update live; `sync_now` and `disconnect` go through `crate::integrations` (the keyring and the GitHub CLI's use are the app's). A service that isn't on is the user's to enable: the error says to enter the key in Settings › Integrations. Every role. A change made through either pair of tools (`src/ui/app_tools.rs`) shows as an outcome in the status bar naming who ("Hubie changed the Linear status map") and goes in the log with the thread and the setting's id or the action, never a value. |
 | `project_update_post`, `project_update_edit`, `project_update_list`, `project_update_delete` | Post, change, list (newest first) or delete a project's written updates, each with a health (`on_track`, `at_risk`, `off_track`); the latest update's health is the project's, which `project_list` and `project_get` show (`project_get` with the update). Any role may edit or delete any update. See [Projects](#projects). |
 | `project_list`, `project_get`, `project_create`, `project_update` | List projects (a line each, with their ticket counts and health), read one with its tickets and latest update, make one, or change one's fields or archive it. A project is named by its name or id (`P-3`); `task_create`, `task_update` and `task_list` take it as `project` (`null` on update takes the ticket out of it). See [Projects](#projects). |
-| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. They name a repo by its folder in `repo`. `task_create` takes `host: "linear"` with a `team` to create the ticket in Linear; on a Linear ticket `task_assign` to a bot makes it the ticket's delegate (Linear keeps the operator as the assignee). On a Linear ticket (worked directly, like any ticket) a local ticket can be a subtask; blockers between two Linear tickets and a person's watching go to Linear, and what Linear can't hold stays here. Any role can move a ticket across repos, reopen it or mark it done. An agent’s new task defaults to its own repo. A bot’s new task has no repo unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
+| `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. They name a repo by its folder in `repo`. `task_create` takes `host: "linear"` with a `team` to create the ticket in Linear; on a Linear ticket `task_assign` to a bot makes it the ticket's delegate (Linear keeps the operator as the assignee). On a Linear ticket (worked directly, like any ticket) a local ticket can be a subtask; blockers between two Linear tickets and a person's watching go to Linear, and what Linear can't hold stays here. Any role can move a ticket across repos, reopen it or mark it done. An agent’s new task defaults to its own repo. A bot’s new task has no repo unless it names one. `watch: true` subscribes the calling bot or task thread, and `watch_for_user: true` has the operator watch it. The deprecated `review` on `task_create` adds that party as a watcher. |
 | `task_plan` | Reads a task's [Plan](#plans) (its current version, or the one asked for, with the list of versions), writes a new version (`plan`; approved when its assignee or the operator writes it, proposed otherwise: a ticket's planner writes its versions this way), or approves or sends back the proposed version (`decision`, with a `note`), which only its owner (assignee, or the operator) may: approving a plan being made moves the ticket to To do, and sending it back returns it to Planning with the note for its planner. `task_create` takes `plan` too. |
 | `task_add_file` | Copies a file (a path, relative to the caller's repo) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
@@ -2346,7 +2361,8 @@ ticket in the operator's Waiting on me, while bots get the comment as a notice.
 Mentions are stored in the comment as Markdown links with the `ar-mention:`
 scheme, naming the party by id (`[@Hubie](ar-mention:bot/hubie)`), so renaming
 a bot keeps them; agents read and write them as `@hubie` and `@operator` (or
-`@you`), resolved against the people and bots by `ar_tasks::mentions`.
+`@you`), resolved against the people and bots by `ar_tasks::mentions`. On a pull request the action itself
+resolves them, in what stays here only (`asked::resolve`): what goes to GitHub goes as it was written.
 
 Dependencies are relations, not a status: the icon on cards and list rows
 follows `blocked_by` links to open tickets, and the Blocked sidebar filter

@@ -38,8 +38,9 @@ pub fn note(description: bool, others: bool) -> Option<&'static str> {
 }
 
 /// What `by` said, after the words that name them: on the same line, or quoted from the next one, after `indent`.
+/// Its mentions read as agents write them.
 pub fn said(by: &Actor, text: &str, indent: &str) -> String {
-    let text = text.trim();
+    let text = &crate::mentions::plain(text.trim());
     if is_outside(by) {
         format!("\n{}", quote(text, indent))
     } else {

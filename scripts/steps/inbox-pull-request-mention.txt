@@ -1,0 +1,45 @@
+# A mention on a pull request, in its conversation or on a line, is an entry that opens at the comment, and the
+# operator's reply there reaches whoever asked, though it's another bot's pull request.
+# env: AR_TEST_START=inbox
+# setup: for bot in hubie:Hubie:b genie:Genie:c; do IFS=: read -r id name n <<< "$bot"; mkdir -p "$XDG/data/agent-hub/bots/$id/memory"; printf '{"version":3,"id":"%s","name":"%s","agent":"hub","access":"all","thread":"19d0000000%s-1-0","created":0}' "$id" "$name" "$n" > "$XDG/data/agent-hub/bots/$id/bot.json"; printf 'Plan.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/$id" "19d0000000$n-1-0" "$name chat"; done
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click Conversations
+click Genie
+text Message Genie
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" pull_request_open "{\"repo\": \"$REPO\", \"branch\": \"work\", \"target\": \"main\", \"title\": \"Say more about the demo\", \"summary\": \"The README says what the demo is for.\"}" "Pull request PR-1"
+entity inbox_entry subject=pull_request:r1 what.type=review_requested
+sh python3 scripts/mcp-call.py "Genie chat" pull_request_comment '{"pull_request": "PR-1", "text": "Should it name the customers too, @you? @hubie left them out."}' "Commented on pull request PR-1"
+log Desktop notification: PR-1: Say more about the demo: Genie mentioned you: Should it name the customers too, @You?
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'pull_request:%' => 1
+click Inbox, 1 unread
+click PR-1 Say more about the demo, unread
+text PR-1, current page
+# The mentions show as the parties they name.
+text @Hubie
+entity inbox_entry subject=pull_request:r1 unread=false n=2 what.type=mentioned
+settled
+shot mention
+click Leave a comment…
+type No names, please.
+click Comment
+text You commented: No names, please.
+within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000c-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%The operator commented on pull request PR-1 (Say more about the demo): No names, please.%' => 1
+entity inbox_entry subject=pull_request:r1 unread=false n=2
+# On a line, with something else open. Genie's words in its own chat are that chat's entry.
+entity inbox_entry what.type=replied by.id=genie unread=true
+click Conversations
+text Message Hubie
+sh python3 scripts/mcp-call.py "Genie chat" pull_request_comment '{"pull_request": "PR-1", "path": "README.md", "line": 5, "text": "Is this line enough, @you?"}'
+log Desktop notification: PR-1: Say more about the demo: Genie mentioned you: Is this line enough, @You?
+click Inbox, 2 unread
+text PR-1, current page
+text Resolve
+settled
+shot line
+click Reply
+type It is.
+key ctrl+Return
+within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000c-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%In thread 1 (README.md:5): It is.%' => 1
+entity inbox_entry subject=pull_request:r1 unread=false n=3

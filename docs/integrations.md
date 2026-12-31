@@ -435,7 +435,7 @@ version it was written from (`Op::Update::base`).
 | Workflow state | `status`, through the team's `StateMap` | Below |
 | Assignee | `assignee`: the person whose `accounts.linear.id` matches | Section 5 |
 | Delegate (Linear's agent field) | Not synced | Our `delegate` is local (section 5) |
-| Subscribers | `watchers` | People with a Linear account; a person without one and a bot stay local, and a pull keeps them. A person watching here is sent as `issueSubscribe` (the issue's assignee and the operator's own new tickets are subscribed by Linear already) |
+| Subscribers | `watchers` | People with a Linear account; a person without one and a bot stay local, and a pull keeps them. A person watching here is sent as `issueSubscribe` (the issue's assignee and the operator's own new tickets are subscribed by Linear already). That the operator watches by commenting here, or for a bot (`watch_for_user`), stays here (`watches_here`). |
 | Creator | `created_by` | A new `Actor::Person { id }`; today's actors are all ours |
 | Priority | `priority`: 1 urgent, 2 high, 3 normal, 4 low, 0 (none) normal | Never pushed unless edited here, so "none" survives a round trip |
 | Labels | `labels: Vec<LabelId>` on the ticket; a `label` entity (name, colour, `remote`) | New. Local tickets get labels too |

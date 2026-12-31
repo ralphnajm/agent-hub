@@ -821,7 +821,7 @@ fn store_ticket(
     if host == Host::Linear {
         // What Linear can't hold stays (a relation with a local ticket, a bot, a person without an
         // account there), and what waits to be sent is the ticket's own word.
-        task.watchers = linear_relations::merged_watchers(&tx.read(), id, &task.watchers, subscribers)?;
+        linear_relations::merge_watchers(&tx.read(), &mut task, subscribers)?;
         task.blocked_by = linear_relations::merged_blockers(&tx.read(), conn, id, &task.blocked_by, blocked_by)?;
     } else {
         // The people who watch there; the bots that watch here stay.
@@ -898,6 +898,7 @@ fn new_task(id: TaskId, created_by: Actor, ticket: &PulledTicket) -> Task {
         priority: Priority::Normal,
         created_by,
         watchers: Vec::new(),
+        watches_here: false,
         watching_threads: Vec::new(),
         parent: None,
         blocked_by: Vec::new(),

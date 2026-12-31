@@ -1,0 +1,58 @@
+# The conversation about a ticket stays on it: the operator's reply reaches a bot that asked there, though it
+# neither owns nor watches the ticket, and their comment makes them watch it, so the owner's answer is an entry
+# without a mention, until they stop on the ticket. Work a bot is asked for reaches them the same way as it's done.
+# env: AR_TEST_START=inbox
+# setup: for bot in hubie:Hubie:b genie:Genie:c; do IFS=: read -r id name n <<< "$bot"; mkdir -p "$XDG/data/agent-hub/bots/$id/memory"; printf '{"version":3,"id":"%s","name":"%s","agent":"hub","access":"all","thread":"19d0000000%s-1-0","created":0}' "$id" "$name" "$n" > "$XDG/data/agent-hub/bots/$id/bot.json"; printf 'Plan.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/$id" "19d0000000$n-1-0" "$name chat"; done
+click Conversations
+click Genie
+text Message Genie
+click Hubie
+text Message Hubie
+click Inbox
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Export the board as CSV", "purpose": "One row per ticket, subtasks after their parent.", "assignee": "bot:hubie"}' AH-1
+sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t1", "text": "Started on the columns."}'
+# Genie asks on Hubie's ticket.
+sh python3 scripts/mcp-call.py "Genie chat" task_comment '{"id": "t1", "text": "Commas or semicolons, @you? The invoices go to Germany."}'
+log Desktop notification: AH-1: Export the board as CSV: Genie mentioned you: Commas or semicolons, @You?
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'ticket:%' => 1
+click AH-1 Export the board as CSV, unread
+text AH-1, current page
+notext Watched by You
+click Leave a comment…
+type Semicolons, please.
+key ctrl+Return
+# The reply is no news to who wrote it, reaches Genie and the owner once each, and makes them watch it.
+within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000c-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%The operator replied to what you asked on AH-1 (Export the board as CSV): Semicolons, please.%' => 1
+within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%Comment on AH-1 from the operator: Semicolons, please.%' => 1
+sql SELECT count(*) FROM sequences WHERE json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%Semicolons, please.%' => 2
+entity inbox_entry subject=ticket:t1 unread=false n=1
+text Watched by You
+settled
+shot watching
+# Hubie answers without a mention. What the bots say of it in their own chats are entries of those.
+entity inbox_entry what.type=replied by.id=genie unread=true
+entity inbox_entry what.type=replied by.id=hubie
+click Conversations
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t1", "text": "Done, with dates in ISO 8601."}'
+log Desktop notification: AH-1: Export the board as CSV: Hubie: Done, with dates in ISO 8601.
+click Inbox, 2 unread
+click AH-1 Export the board as CSV
+entity inbox_entry subject=ticket:t1 unread=false n=2 what.type=commented
+# They stop on the ticket, and hear no more of it.
+click Watched by You
+click You
+key Escape
+entity task id=t1 watchers=[]
+sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t1", "text": "And the header row."}'
+# Work they asked a bot for is news once it's done, and only that.
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Login link by email", "assignee": "bot:hubie", "watch_for_user": true}' AH-2
+sh python3 scripts/mcp-call.py "Hubie chat" task_complete '{"id": "t2", "outcome": "The link works once, for ten minutes."}'
+text AH-2 Login link by email, unread
+entity inbox_entry subject=ticket:t1 unread=false n=2
+click AH-2 Login link by email, unread
+text AH-2, current page
+text Watched by You
+settled
+shot done

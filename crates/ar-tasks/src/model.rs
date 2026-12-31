@@ -157,6 +157,10 @@ pub struct Task {
     /// comments others make. Shown on its page as Watching.
     #[serde(default, deserialize_with = "parties")]
     pub watchers: Vec<Party>,
+    /// The operator watches it here only, on a hosted ticket: by commenting on it, or because a bot
+    /// asked for them to hear of it. Its host isn't told, and doesn't take it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watches_here: bool,
     /// Task threads coordinating work that asked to hear about it, as
     /// watchers do: an internal subscription, not shown.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -229,6 +233,15 @@ impl Task {
             // Created here and not yet on its host: no key to show until the host answers.
             Some(remote) => remote.key.clone().unwrap_or_else(|| remote.host.label().to_owned()),
             None => self.id.to_string(),
+        }
+    }
+
+    /// Adds `party` to its watchers, unless they're there. That the operator watches a hosted one is
+    /// kept to here ([`Self::watches_here`]).
+    pub(crate) fn add_watcher_here(&mut self, party: Party) {
+        if !self.watchers.contains(&party) {
+            self.watches_here |= self.remote.is_some() && party.is_operator();
+            self.watchers.push(party);
         }
     }
 

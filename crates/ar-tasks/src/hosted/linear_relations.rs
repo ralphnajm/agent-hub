@@ -11,10 +11,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+use super::github_edits::sent_to_host;
 use super::linear_edits::{LINEAR, decode, linear_account, linear_accounts, require_connection};
 use crate::Tasks;
 use crate::connection::Connection;
 use crate::data::invalid;
+use crate::history::{Change, Entry};
 use crate::model::{OPERATOR, Party, Task, TaskId};
 use crate::remote::Host;
 
@@ -124,9 +126,27 @@ pub(crate) fn queue(tx: &mut Tx<'_>, before: Option<&Task>, task: &Task, tasks: 
         .map(|person| (*person, true))
         .chain(before_people.difference(&now_people).map(|person| (*person, false)))
     {
+        if person == OPERATOR {
+            // That they watch it here only isn't Linear's to know, nor that they stop.
+            let here = if value { Some(task) } else { before }.filter(|task| task.watches_here);
+            if here.is_some_and(|_| value) || here.is_some() && !watches_there(&tx.read(), task)? {
+                continue;
+            }
+        }
         queue_subscriber(tx, task, &issue, person, value)?;
     }
     Ok(())
+}
+
+/// Whether Linear knows that the operator watches `task`, though a pull hasn't said so: it has whoever comments on
+/// an issue there, or makes one, watch it by itself.
+fn watches_there(read: &Reader<'_>, task: &Task) -> Result<bool, Refused> {
+    let unseen = task.remote.as_ref().is_some_and(|remote| remote.remote_updated.is_none());
+    let wrote_there = |entry: &Entry| match &entry.change {
+        Change::Comment { private: false, for_operator, .. } => sent_to_host(&entry.actor, *for_operator),
+        _ => false,
+    };
+    Ok(unseen || crate::data::history(read, task.id).map_err(invalid)?.iter().any(wrote_there))
 }
 
 fn queue_relation(
@@ -249,19 +269,32 @@ pub(super) fn merged_blockers(
     Ok(merged)
 }
 
-/// The people watching `task` after a pull: bots and people without a Linear account stay, then
-/// Linear's subscribers, with what waits in the outbox as the last word on each person.
-pub(super) fn merged_watchers(
-    read: &Reader<'_>,
-    task: TaskId,
-    current: &[Party],
-    subscribers: Vec<Party>,
-) -> Result<Vec<Party>, Refused> {
+/// Sets who watches `task` after a pull: bots, people without a Linear account and the operator when they
+/// watch it here only stay, then Linear's `subscribers`, with what waits in the outbox as the last word on each.
+pub(super) fn merge_watchers(read: &Reader<'_>, task: &mut Task, subscribers: Vec<Party>) -> Result<(), Refused> {
+    let mut pending: Vec<(Party, bool)> = Vec::new();
+    for row in read.unsent(LINEAR).map_err(invalid)? {
+        if !matches!(row.effect.kind.as_str(), "issue.subscribe" | "issue.unsubscribe") {
+            continue;
+        }
+        let edit: SubscriberEdit = decode(row.effect.payload)?;
+        if edit.task == task.id {
+            let party = Party::Person { id: edit.person };
+            pending.retain(|(person, _)| *person != party);
+            pending.push((party, edit.value));
+        }
+    }
+    let operator = Party::operator();
+    // Once Linear has them watch it too, it's Linear's word. One it's still to be told to drop isn't.
+    let dropping = pending.iter().any(|(person, value)| *person == operator && !value);
+    task.watches_here &= dropping || !subscribers.contains(&operator);
     let mut merged: Vec<Party> = Vec::new();
-    for party in current {
+    for party in &task.watchers {
         let local = match party {
             Party::Bot { .. } => true,
-            Party::Person { id } => linear_account(read, id).map_err(invalid)?.is_none(),
+            Party::Person { id } => {
+                task.watches_here && party.is_operator() || linear_account(read, id).map_err(invalid)?.is_none()
+            }
         };
         if local && !merged.contains(party) {
             merged.push(party.clone());
@@ -272,28 +305,15 @@ pub(super) fn merged_watchers(
             merged.push(party);
         }
     }
-    let mut pending: Vec<(String, bool)> = Vec::new();
-    for row in read.unsent(LINEAR).map_err(invalid)? {
-        if !matches!(row.effect.kind.as_str(), "issue.subscribe" | "issue.unsubscribe") {
-            continue;
-        }
-        let edit: SubscriberEdit = decode(row.effect.payload)?;
-        if edit.task == task {
-            pending.retain(|(person, _)| *person != edit.person);
-            pending.push((edit.person, edit.value));
+    for (party, value) in pending {
+        if !value {
+            merged.retain(|other| *other != party || task.watches_here && party.is_operator());
+        } else if !merged.contains(&party) {
+            merged.push(party);
         }
     }
-    for (person, value) in pending {
-        let party = Party::Person { id: person };
-        if value {
-            if !merged.contains(&party) {
-                merged.push(party);
-            }
-        } else {
-            merged.retain(|other| *other != party);
-        }
-    }
-    Ok(merged)
+    task.watchers = merged;
+    Ok(())
 }
 
 /// Puts back a discarded edit's membership on the ticket. Returns whether it changed.

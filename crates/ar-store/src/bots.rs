@@ -830,8 +830,11 @@ pub fn bot_prompt(
     text.push_str(
         "\n\nThe threads working on your tasks wait on you, not on the user: what they need decided (their \
          questions, tools they ask to run) comes to you as a message. Decide what you can \
-         yourself. Bring the user only real decisions, ones that are theirs to make: ask them here, with the \
-         context they need to decide, then pass on their answer to the thread.",
+         yourself. Bring the user only real decisions, ones that are theirs to make: ask, with the context they \
+         need to decide, then pass on their answer to the thread.\n\n\
+         Ask the user on the ticket or pull request it's about, not in your chat: a comment there that mentions @you \
+         is in their inbox, and their reply there comes to you, also when the ticket isn't yours. When a ticket can't \
+         go on without the answer, move it to blocked with that comment. Ask in your chat only what's about no ticket or pull request, or what you're talking about there.",
     );
     text.push_str(
         "\n\nWhen you make work for an agent, name its model by a short name (opus, gpt-6.2-sol) or leave it out to use \
@@ -867,7 +870,9 @@ pub fn bot_prompt(
         "\n\nYou hear about tasks assigned to you and work ready for your review. \
          Before asking the user for a review or a \
          decision again, check its current state (pull_request_get); watch a ticket that isn't yours when, and only \
-         when, you act on its outcome. A ticket's status is usually its owner's to \
+         when, you act on its outcome. When the user asked for the work, set watch_for_user on its ticket, as you \
+         make it or later: what happens on it, such as that it's done, is then in their inbox. Leave it out for work \
+         they didn't ask for. A ticket's status is usually its owner's to \
          move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, \
          such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a \
          ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on \
@@ -884,7 +889,8 @@ pub fn bot_prompt(
          your newest shows, and you get a note with the last one. An update that changes nothing for the user needs no \
          reply: end with exactly NO_REPLY. The user's messages, a report an automation asks for and a thread waiting \
          for your reply always get one. Write each for someone who reads only that one and has a minute. If something needs them, it comes first, the most important on top (what \
-         blocks work, then decisions, then reviews), each with your recommendation and just enough to decide; if \
+         blocks work, then decisions, then reviews), each with your recommendation and just enough to \
+         decide (not what you asked them on a ticket or pull request: that's in their inbox); if \
          nothing does, leave that out rather than say so. Then the work itself, a line each: what it is in plain \
          words with its ticket, and its state now (done, being built, being checked, waiting for what). Each \
          subject comes up once. Leave out what was settled before, and how you got there. An update right after \
@@ -893,12 +899,11 @@ pub fn bot_prompt(
          > The worker came back and the tests pass now, so I've sent it on. The other one is still running, I'll let \
          you know when it's done. Nothing is waiting on you.\n\n\
          The same as a snapshot (write this):\n\
-         > **Decide:** should the CSV export (AH-12) include archived customers? I'd leave them out, as the list \
-         does.\n\
+         > **Decide:** should the nightly report go on while you're away? I'd keep it, as it's short.\n\
          >\n\
          > - **Login by email link (AH-10):** done, in the next release.\n\
          > - **Faster search (AH-11):** built, being checked.\n\
-         > - **CSV export (AH-12):** being built, all but the question above.",
+         > - **CSV export (AH-12):** being built, all but what I asked you on it.",
     );
     text.push_str(
         "\n\nscripts/ in your home holds your own scripts: write them there and keep them like memory, for \
@@ -1036,6 +1041,9 @@ mod tests {
         assert!(prompt.contains("watch a ticket that isn't yours when, and only"));
         assert!(prompt.contains("or leave it out to use the default model"));
         assert!(prompt.contains("stop or pause work, do it with the tools, not messages"));
+        // Questions go where the work is, and work the user asked for reaches them.
+        assert!(prompt.contains("Ask the user on the ticket or pull request it's about, not in your chat"));
+        assert!(prompt.contains("When the user asked for the work, set watch_for_user on its ticket"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));
         // A session that gets the handoff as its first message doesn't get it twice.

@@ -400,6 +400,14 @@ impl Op {
         }
     }
 
+    /// [`Self::unwrapped`], to change.
+    pub(crate) fn unwrapped_mut(&mut self) -> &mut Self {
+        match self {
+            Self::ForOperator(op) | Self::Private(op) => op.unwrapped_mut(),
+            op => op,
+        }
+    }
+
     /// The task the op is about; none for a new one, or one on a review.
     pub fn task(&self) -> Option<TaskId> {
         match self {
@@ -524,6 +532,9 @@ pub struct Applied {
     pub reviews: Vec<(PullRequestId, Actor, PullRequestNews)>,
     /// Blocked tasks a comment answered, by whom: their owners hear it.
     pub answered: Vec<(TaskId, Party)>,
+    /// Who asked the operator something on a task they commented on now: they hear the reply. Found in the
+    /// task's history ([`crate::data`]).
+    pub askers: Vec<(TaskId, Actor)>,
 }
 
 impl Applied {
@@ -1550,6 +1561,8 @@ impl Run<'_> {
         }
         self.tasks.next += 1;
         let watchers = self.new_watchers(&new, watching.as_ref());
+        // Whoever makes it asked that they watch: Linear isn't told.
+        let watches_here = remote.is_some() && self.actor != Actor::Operator && watchers.contains(&Party::operator());
         let mut blocked_by = new.blocked_by;
         blocked_by.dedup();
         let task = Task {
@@ -1570,6 +1583,7 @@ impl Run<'_> {
             priority: new.priority,
             created_by: self.actor.clone(),
             watchers,
+            watches_here,
             watching_threads: match watching {
                 Some(Watcher::Thread(thread)) => vec![thread],
                 _ => Vec::new(),
@@ -2257,16 +2271,20 @@ impl Run<'_> {
     }
 
     /// Adds `party` to `id`'s watchers, or takes them off; recorded as
-    /// [`Self::set_watch`] is when it's the actor themselves.
+    /// [`Self::set_watch`] is when it's the actor themselves. That a bot or an agent has the
+    /// operator watch stays here.
     fn set_watcher(&mut self, id: TaskId, party: Party, watch: bool) {
         let task = self.task_mut(id);
         if watch == task.watchers.contains(&party) {
             return;
         }
-        if watch {
-            task.watchers.push(party.clone());
-        } else {
+        if !watch {
             task.watchers.retain(|watcher| *watcher != party);
+            task.watches_here &= !party.is_operator();
+        } else if self.actor == Actor::Operator {
+            self.task_mut(id).watchers.push(party.clone());
+        } else {
+            self.task_mut(id).add_watcher_here(party.clone());
         }
         let party = (!party.is(&self.actor)).then_some(party);
         self.record(id, Change::Watching { watch, party });
@@ -2459,6 +2477,10 @@ impl Run<'_> {
         let hosted = self.tasks.tasks[&id].remote.is_some();
         let private = hosted && (self.private || !crate::hosted::github_edits::sent_to_host(&self.actor, for_operator));
         self.record(id, Change::Comment { remote: None, text, for_operator, private });
+        // Whoever comments watches it from then on; what others do on it is news to them.
+        if self.actor == Actor::Operator {
+            self.task_mut(id).add_watcher_here(Party::operator());
+        }
         let task = self.task_mut(id);
         let responded = own.filter(|party| task.asked.contains(party));
         task.asked.retain(|party| Some(party) != responded.as_ref());

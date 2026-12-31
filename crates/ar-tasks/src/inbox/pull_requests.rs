@@ -1,15 +1,17 @@
 //! What's news about a pull request, found by comparing it before and after as its events are
-//! ([`crate::events::pull_requests`]): that it waits on the operator's review, and what others answered or said.
+//! ([`crate::events::pull_requests`]): that it waits on the operator's review, that a comment written here mentions
+//! them, and what others answered or said.
 
 use ar_data::{Actor as DataActor, Entity as _, Refused, Touched, Tx};
 
 use super::{InboxEntry, NEWS_FOR, News, Place, Subject, What, is_there, seen, tell};
+use crate::asked::is_operators_answer;
 use crate::data::invalid;
 use crate::events::pull_requests::{Item, What as Said, in_round, new_items};
 use crate::model::{PullRequestState, Verdict};
 use crate::pull_request_edit::CommentRef;
 use crate::sync::comment_audience;
-use crate::{Actor, Host, Party, PullRequest, PullRequestHost, Task};
+use crate::{Actor, Host, Party, PullRequest, PullRequestHost, Task, mentions};
 
 /// Makes the entries of the pull requests among `touched`.
 pub(super) fn observe(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refused> {
@@ -43,6 +45,7 @@ pub(super) fn observe(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refuse
         };
         let pulled = matches!(tx.actor(), DataActor::Connector { name } if name == Host::Github.key());
         let news = requested(before.as_ref(), &after, &new, tx.now())
+            .or_else(|| mentioned(&after, &new))
             .or_else(|| answered(&after, &new))
             .or_else(|| commented(&after, ticket.as_ref(), &new, pulled));
         if let Some(news) = news {
@@ -56,11 +59,7 @@ pub(super) fn observe(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refuse
 fn is_own(review: &PullRequest, item: &Item<'_>) -> bool {
     match item.by {
         Actor::Operator => true,
-        Actor::Agent { .. } => {
-            review.host() == PullRequestHost::Local
-                && matches!(item.what, Said::Round(verdict) if *verdict != Verdict::Merge)
-        }
-        _ => false,
+        by => matches!(item.what, Said::Round(verdict) if is_operators_answer(review, by, verdict)),
     }
 }
 
@@ -113,6 +112,19 @@ fn said_with<'a, 'b>(update: &Item<'_>, new: &'b [Item<'a>]) -> Option<&'b Item<
 /// Whether `review` is the operator's to follow: they opened it, or review it.
 fn is_operators(review: &PullRequest) -> bool {
     review.created_by == Actor::Operator || review.has_reviewer(&Party::operator())
+}
+
+/// The last comment or answer that mentions the operator, whoever's the pull request is. Only one written here does:
+/// what's written on GitHub names accounts there, and GitHub tells of those itself.
+fn mentioned(review: &PullRequest, new: &[Item<'_>]) -> Option<News> {
+    let item = new
+        .iter()
+        .filter(|item| matches!(item.what, Said::Comment | Said::Line { .. } | Said::Round(_)))
+        .filter(|item| item.remote.is_none() && matches!(item.by, Actor::Bot { .. } | Actor::Agent { .. }))
+        .filter(|item| mentions::parties(item.text).contains(&Party::operator()))
+        .max_by_key(|item| item.at)?;
+    let (text, place) = said(review, item, new)?;
+    Some(news(review, What::Mentioned, item, text, place))
 }
 
 /// The last answer to it with a verdict.

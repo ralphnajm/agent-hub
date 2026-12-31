@@ -1,10 +1,10 @@
-//! Mentions in a ticket's comments: `@` and a party (the operator, or a bot)
+//! Mentions in the comments of tickets and pull requests: `@` and a party (the operator, or a bot)
 //! asks them to respond. A comment keeps each as a Markdown link to the
 //! party, `[@Hubie](ar-mention:bot/hubie)`, so it names them by id whatever
 //! they're called later: the app shows the party's name now, and agents
 //! read `@hubie` ([`plain`]). Whoever is mentioned hears of the comment and
 //! is [asked](crate::model::Task::asked) until they comment; a ticket
-//! [blocked](crate::model::Status::Blocked) waits on them.
+//! [blocked](crate::model::Status::Blocked) waits on them. The operator's reply goes to whoever asked (`crate::asked`).
 //!
 //! Agents and bots write mentions as plain text, `@hubie` or `@you`, which
 //! [`resolve`] turns into links from the parties there are.

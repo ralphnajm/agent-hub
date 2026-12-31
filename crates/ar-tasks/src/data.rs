@@ -441,6 +441,7 @@ fn applied_as(
         return Ok(Err(refused));
     }
     crate::participants::resolve_people(&mut op, tasks.former());
+    crate::asked::resolve(&tx.read(), &tasks, role, &mut op)?;
     // Files already uploaded stay linked by their address.
     uploaded_links(tx, &tasks, &mut op).map_err(invalid)?;
     // A ticket made for a host is checked against its connection, and takes its id there.
@@ -508,13 +509,14 @@ fn applied_as(
             .map(|stored| stored.meta))
     });
     // Refused by the rules, it wrote nothing.
-    let applied = match applied {
+    let mut applied = match applied {
         Ok(applied) => applied,
         Err(refused) => return Ok(Err(refused)),
     };
     if let Some((id, reasons)) = gate_breach {
         tasks.record_gate_breach(id, reasons, tx.now());
     }
+    applied.askers = askers(&tx.read(), &tasks, &applied)?;
     write(tx, role, &before, &mut tasks, &applied)?;
     // What the review shows is the git connector's to pin, once it's recorded.
     if let (Op::RequestReview { review: crate::NewPullRequest { pin: Some(pin), .. }, .. }, Some(review)) =
@@ -526,6 +528,21 @@ fn applied_as(
     crate::hosted::github_edits::queue(tx, &before, &tasks, &op, &role.actor())?;
     crate::routing_history::follow_task(tx, &before, &tasks, &applied, thread_agent)?;
     Ok(Ok((applied, tasks)))
+}
+
+/// Who asked what a comment of the operator's in `applied` replies to, by the history from before it.
+fn askers(read: &Reader<'_>, tasks: &Tasks, applied: &Applied) -> Result<Vec<(TaskId, crate::Actor)>, DataRefused> {
+    let mut found = Vec::new();
+    for id in applied.changed() {
+        let commented = applied.entries.iter().any(|(of, entry)| {
+            *of == id && entry.actor == crate::Actor::Operator && matches!(entry.change, Change::Comment { .. })
+        });
+        if let Some(task) = tasks.get(id).filter(|_| commented) {
+            let history = history(read, id).map_err(invalid)?;
+            found.extend(crate::asked::on_ticket(task, &history).into_iter().map(|by| (id, by)));
+        }
+    }
+    Ok(found)
 }
 
 /// Appends entries to a ticket's persistent history in its current transaction.

@@ -321,12 +321,33 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 let note = task.remote.as_ref().filter(|_| *private).map(|remote| private_note(remote.host));
                 let said = with_note(crate::mentions::plain(text), note, "\n\n");
                 let text = format!("Comment on {} from {}: {said}", task.known_key(), actor_name(&entry.actor));
+                // Whoever asked the operator hears the reply, if nothing else tells them.
+                let askers = || {
+                    let askers = applied.askers.iter().filter(|(of, _)| of == id && entry.actor == Actor::Operator);
+                    askers.map(|(_, by)| by)
+                };
                 if answered(applied, *id, &entry.actor) {
                     effects.extend(answer(task, &entry.actor, &said, by_executor));
-                    let told = [Some(owner(task)), Some(Actor::Operator)];
-                    let watching =
-                        party_watchers(task, &entry.actor).into_iter().filter(|to| !told.contains(&Some(to.clone())));
+                    let mut told = vec![owner(task), Actor::Operator];
+                    let working = if task.unblocks_to == Some(Status::Planning) {
+                        &task.threads.planner
+                    } else {
+                        &task.threads.executing
+                    };
+                    told.extend(working.as_ref().map(agent_of));
+                    for to in mentioned.iter().filter(|to| !told.contains(to)) {
+                        if let Actor::Bot { id } = to {
+                            let text = asked_notice(task, id, &entry.actor, &said);
+                            effects.push(Effect::BotComment { task: task.id, id: id.clone(), text });
+                        }
+                    }
+                    told.extend(mentioned);
+                    let watching: Vec<Actor> =
+                        party_watchers(task, &entry.actor).into_iter().filter(|to| !told.contains(to)).collect();
+                    told.extend(watching.iter().cloned());
                     tell(&mut effects, task.id, watching, &text, About::Comment);
+                    let asked = askers().filter(|by| !told.contains(by)).cloned();
+                    tell(&mut effects, task.id, asked, &reply_notice(task, &said, true), About::Comment);
                     continue;
                 }
                 let from_operator = entry.actor == Actor::Operator;
@@ -335,6 +356,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     from_operator || matches!(entry.actor, Actor::Bot { .. }) && task.works_for().is(&entry.actor);
                 // While its plan is being made, its planner hears them, not a worker.
                 let heard_by = if task.in_plan_flow() { task.threads.planner.clone() } else { executing };
+                let worker = heard_by.as_ref().filter(|_| from_owner).map(agent_of);
                 if let Some(thread) = heard_by.filter(|_| from_owner) {
                     effects.push(if task.status == Status::InReview {
                         let text = format!("{text}\n\n{}", in_review_hint(&task.known_key()));
@@ -350,8 +372,12 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     }
                 }
                 let recipients = if from_operator { recipients() } else { party_watchers(task, &entry.actor) };
+                let asked = askers()
+                    .filter(|by| !recipients.contains(by) && !mentioned.contains(by) && worker.as_ref() != Some(*by));
+                let asked: Vec<Actor> = asked.cloned().collect();
                 let recipients = recipients.into_iter().filter(|to| !mentioned.contains(to));
                 tell(&mut effects, task.id, recipients, &text, About::Comment);
+                tell(&mut effects, task.id, asked, &reply_notice(task, &said, false), About::Comment);
             }
             Change::Plan { version, event } => effects.extend(plan_effects(tasks, task, *version, event, &entry.actor)),
             _ => {}
@@ -532,7 +558,17 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
         let request = &review.request;
         match news {
             PullRequestNews::Answered { verdict, ask_to_merge } => {
-                effects.extend(outcome(tasks, review, &audience, actor, requester.as_ref(), verdict));
+                // Those it's for hear its words rather than only the verdict; whoever asked for it hears all of it.
+                let told: Vec<Actor> = to_requester.iter().map(agent_of).collect();
+                let lead = format!(
+                    "{} answered pull request {id} ({}): {}",
+                    capitalised(&actor_name(actor)),
+                    review.told_title(),
+                    verdict.label()
+                );
+                let (spoken, notices) = spoken_to(tasks, review, &audience, actor, news, &told, &lead);
+                effects.extend(notices);
+                effects.extend(outcome(tasks, review, &audience, actor, requester.as_ref(), verdict, &spoken));
                 if let Some(thread) = to_requester {
                     effects.push(Effect::ReviewRound {
                         review: *id,
@@ -551,16 +587,25 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
                 let lines = if *new { thread.excerpt_block("") } else { String::new() };
                 let note = review.host().remote().filter(|_| said.private).map(private_note);
                 let lines = with_note(lines, note, "\n\n");
+                let words = crate::mentions::plain(&said.text);
+                let told: Vec<Actor> =
+                    if from_author { reviewers.clone() } else { to_requester.iter().map(agent_of).collect() };
+                let lead = format!(
+                    "{} commented on pull request {id} ({})",
+                    capitalised(&actor_name(actor)),
+                    review.told_title()
+                );
+                let (_, notices) = spoken_to(tasks, review, &audience, actor, news, &told, &lead);
+                effects.extend(notices);
                 if from_author {
-                    let text = format!("{} replied in {name}: {}{lines}", capitalised(&actor_name(actor)), said.text);
+                    let text = format!("{} replied in {name}: {words}{lines}", capitalised(&actor_name(actor)));
                     for to in reviewers.iter().filter(|to| **to != Actor::Operator) {
                         effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text: text.clone() });
                     }
                 } else if let Some(thread) = to_requester {
                     let text = format!(
-                        "{} said in {name}: {}{lines}\n\nReply there, or resolve it, with pull_request_comment.",
-                        capitalised(&actor_name(actor)),
-                        said.text
+                        "{} said in {name}: {words}{lines}\n\nReply there, or resolve it, with pull_request_comment.",
+                        capitalised(&actor_name(actor))
                     );
                     effects.push(if *actor == Actor::Operator {
                         Effect::ReviewDeliver { review: *id, thread, text }
@@ -576,8 +621,10 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
                     continue;
                 };
                 let note = review.host().remote().filter(|_| *private).map(private_note);
-                let text = with_note(text.clone(), note, "\n\n");
-                effects.extend(commented(tasks, review, &audience, actor, to_requester, &text));
+                let text = with_note(crate::mentions::plain(text), note, "\n\n");
+                let said_to: Vec<Actor> =
+                    crate::asked::said(review, actor, news).iter().flat_map(crate::asked::Said::people).collect();
+                effects.extend(commented(tasks, review, &audience, actor, to_requester, &text, said_to));
             }
             // A bot asked to review hears of it; the operator's inbox has it.
             PullRequestNews::Opened => {
@@ -606,7 +653,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
             PullRequestNews::Updated => {
                 // What its author said of it is the comment right after it.
                 let summary = match &request.timeline.last().map(|event| &event.what) {
-                    Some(PullRequestChange::Comment { text, .. }) => Some(text.clone()),
+                    Some(PullRequestChange::Comment { text, .. }) => Some(crate::mentions::plain(text)),
                     _ => None,
                 };
                 let said = summary.map_or_default(|summary| format!(": {summary}"));
@@ -630,9 +677,10 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
 
 /// Who hears of `text`, which `actor` said on `review`'s conversation, as
 /// on a pull request: its author (the thread that asked, `requester`, as a
-/// message as its answers come), its reviewers, and its ticket's assignee,
-/// watchers and the threads watching it; never `actor`. The operator finds it
-/// in their inbox.
+/// message as its answers come), its reviewers, its ticket's assignee,
+/// watchers and the threads watching it, and those it's `said_to`: whoever asked
+/// what it replies to and the bots it mentions; never `actor`. The operator
+/// finds it in their inbox.
 fn commented(
     tasks: &Tasks,
     review: &crate::pull_request::PullRequest,
@@ -640,6 +688,7 @@ fn commented(
     actor: &Actor,
     requester: Option<ThreadRef>,
     text: &str,
+    said_to: Vec<Actor>,
 ) -> Vec<Effect> {
     let id = review.id;
     let said =
@@ -657,7 +706,8 @@ fn commented(
     let ticket = review.ticket().and_then(|ticket| tasks.get(ticket));
     let watching = ticket.map_or_default(|ticket| watchers(tasks, ticket, actor));
     let mut told: Vec<Actor> = author.into_iter().collect();
-    for to in comment_audience(review, ticket, actor).into_iter().chain(watching) {
+    let said_to = said_to.into_iter().filter(|to| !replaced(ticket, to));
+    for to in comment_audience(review, ticket, actor).into_iter().chain(watching).chain(said_to) {
         let hears = to != Actor::Operator && !audience.same(&to, actor);
         if hears && !told.iter().any(|other| audience.same(&to, other)) {
             told.push(to.clone());
@@ -665,6 +715,53 @@ fn commented(
         }
     }
     effects
+}
+
+/// Whether `to` is the agent of a thread `ticket`'s work went on from: the one on it now hears instead.
+fn replaced(ticket: Option<&Task>, to: &Actor) -> bool {
+    let Actor::Agent { thread } = to else { return false };
+    ticket.is_some_and(|task| task.threads.executing.is_some() && task.threads.attached.contains(thread))
+}
+
+/// Tells those what `actor` said on `review` with `news` is for, each the parts that are: whoever asked the operator
+/// what it replies to, and the bots it mentions ([`crate::asked`]). Not those `told` of it already. Returns them too.
+fn spoken_to(
+    tasks: &Tasks,
+    review: &crate::pull_request::PullRequest,
+    audience: &PullRequestAudience<'_>,
+    actor: &Actor,
+    news: &PullRequestNews,
+    told: &[Actor],
+    lead: &str,
+) -> (Vec<Actor>, Vec<Effect>) {
+    let said = crate::asked::said(review, actor, news);
+    let ticket = review.ticket().and_then(|ticket| tasks.get(ticket));
+    let host = review.host().remote();
+    let mut spoken: Vec<Actor> = Vec::new();
+    let mut effects = Vec::new();
+    for to in said.iter().flat_map(crate::asked::Said::people) {
+        let hears = !audience.same(&to, actor) && !replaced(ticket, &to);
+        if !hears || told.iter().chain(&spoken).any(|other| audience.same(&to, other)) {
+            continue;
+        }
+        let mut text = lead.to_owned();
+        let mut private = false;
+        for part in said.iter().filter(|part| part.is_for(&to)) {
+            private |= part.private;
+            if let Some(thread) = part.thread {
+                let _ = write!(text, "\n\nIn thread {} ({}):", thread.id, thread.place());
+            } else if !part.text.trim().is_empty() {
+                text.push_str("\n\n");
+            }
+            let said = crate::mentions::plain(part.text.trim());
+            let _ = write!(text, "{}{said}", if part.thread.is_some() { " " } else { "" });
+        }
+        text.push_str("\n\nAnswer there with pull_request_comment, if it needs an answer.");
+        let text = with_note(text, host.filter(|_| private).map(private_note), "\n\n");
+        effects.push(Effect::ReviewNotify { review: review.id, to: to.clone(), text });
+        spoken.push(to);
+    }
+    (spoken, effects)
 }
 
 /// The people and bots who hear of what `actor` says on `review`, on `ticket`: its reviewers, and its
@@ -681,8 +778,8 @@ pub(crate) fn comment_audience(
 
 /// Who hears that `actor` answered `review` with `verdict`, besides the
 /// thread that asked (`requester`, which hears it with what to do next): its
-/// ticket's bot assignee and watching bots and threads; never `actor`, and not
-/// the operator.
+/// ticket's bot assignee and watching bots and threads; never `actor`, nor those
+/// `spoken` to in it, and not the operator.
 fn outcome(
     tasks: &Tasks,
     review: &crate::pull_request::PullRequest,
@@ -690,6 +787,7 @@ fn outcome(
     actor: &Actor,
     requester: Option<&ThreadRef>,
     verdict: &Verdict,
+    spoken: &[Actor],
 ) -> Vec<Effect> {
     let Some(ticket) = review.ticket().and_then(|ticket| tasks.get(ticket)) else { return Vec::new() };
     let id = review.id;
@@ -703,6 +801,7 @@ fn outcome(
     let requester = requester.map(agent_of);
     let mut told = vec![actor.clone()];
     told.extend(requester);
+    told.extend(spoken.iter().cloned());
     watchers(tasks, ticket, actor)
         .into_iter()
         .filter(|to| {
@@ -792,6 +891,18 @@ fn asked_notice(task: &Task, bot: &str, actor: &Actor, said: &str) -> String {
             task.known_key()
         )
     }
+}
+
+/// What whoever asked the operator something on `task` hears of their reply `said`; `blocked` when that's what the
+/// task waited for, which is its owner's to move on.
+fn reply_notice(task: &Task, said: &str, blocked: bool) -> String {
+    let (key, title) = (task.known_key(), task.told_title());
+    let next = if blocked && owner(task) != Actor::Operator {
+        "Its owner heard it too, and moves it on.".to_owned()
+    } else {
+        format!("If you need more, ask on {key} with task_comment, mentioning @you.")
+    };
+    format!("The operator replied to what you asked on {key} ({title}): {said}\n\n{next}")
 }
 
 /// How the agent of a ticket in review goes on after the operator's comment.
@@ -1143,7 +1254,8 @@ pub fn answer_message(review: &crate::pull_request::PullRequest, behind: usize, 
         return format!("Pull request {id} has no answer yet");
     };
     let mut text = format!("Pull request {id}: {}", verdict.label());
-    if let Some(comment) = comment.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+    let comment = comment.as_deref().map(|comment| crate::mentions::plain(comment.trim()));
+    if let Some(comment) = comment.as_deref().filter(|comment| !comment.is_empty()) {
         if is_outside(by) {
             let _ = write!(text, "\n\n{} wrote:\n{}", capitalised(&actor_name(by)), quote(comment, ""));
         } else {

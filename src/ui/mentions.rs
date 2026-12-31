@@ -9,6 +9,9 @@
 //! Typing `#` in the comment box or the description offers the tickets and
 //! reviews instead, and what is picked is written as its id (`AH-12`,
 //! `CR-3`), plain text that shows as a link.
+//!
+//! A pull request's comments show the same chips; its boxes have no picker, and the names typed in
+//! them count as they're posted (`ar_tasks::asked`).
 
 use std::ops::Range;
 use std::sync::Arc;

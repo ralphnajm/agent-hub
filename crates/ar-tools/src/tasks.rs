@@ -401,6 +401,8 @@ pub enum Change {
     /// A comment to post on the ticket's host as the operator, at their request.
     CommentForOperator(String),
     Watch(bool),
+    /// The user watches it from now on.
+    WatchForUser,
     Complete(String),
 }
 
@@ -432,6 +434,7 @@ impl Change {
             Self::Comment(text) => Op::Comment { id, text },
             Self::CommentForOperator(text) => Op::CommentForOperator { id, text },
             Self::Watch(watch) => Op::SetWatch { id, watch },
+            Self::WatchForUser => Op::SetWatcher { id, party: Party::operator(), watch: true },
             Self::Complete(outcome) => Op::Complete { id, outcome },
         })
     }
@@ -1413,6 +1416,11 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
         }
         "task_create" => {
             let (assignee, agent) = assignment(&args)?;
+            // Deprecated: who the finished work went to now watches it.
+            let mut watchers: Vec<Party> = args.text("review").map(review).transpose()?.into_iter().flatten().collect();
+            if args.flag("watch_for_user") == Some(true) && !watchers.contains(&Party::operator()) {
+                watchers.push(Party::operator());
+            }
             let new = NewTask {
                 title: args.text("title").context("title is missing")?.to_owned(),
                 purpose: args.text("purpose").unwrap_or_default().to_owned(),
@@ -1426,8 +1434,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 priority: args.text("priority").map_or(Ok(Priority::Normal), priority)?,
                 parent: args.task("parent")?,
                 blocked_by: args.tasks("blocked_by")?,
-                // Deprecated: who the finished work went to now watches it.
-                watchers: args.text("review").map(review).transpose()?.into_iter().flatten().collect(),
+                watchers,
                 ready: args.flag("ready").unwrap_or(true),
                 watch: args.watch()?.unwrap_or(false),
                 plan: arguments.get("plan").and_then(Value::as_str).map(str::to_owned),
@@ -1479,6 +1486,8 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             changes.extend(args.tasks("add_blocked_by")?.into_iter().map(Change::Block));
             changes.extend(args.tasks("remove_blocked_by")?.into_iter().map(Change::Unblock));
             changes.extend(args.watch()?.map(Change::Watch));
+            // Only they stop watching: false changes nothing.
+            changes.extend(args.flag("watch_for_user").filter(|watch| *watch).map(|_| Change::WatchForUser));
             let comment = args.text("comment").map(str::to_owned);
             match arguments.get("status") {
                 Some(value) => changes.push(Change::Status { status: status(value)?, comment }),
@@ -2684,6 +2693,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks this task waits for, such as [\"AH-3\"]." },
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
                     "watch": { "type": "boolean", "default": false, "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe to status notices and comments (a task thread hears the operator's)." },
+                    "watch_for_user": { "type": "boolean", "default": false, "description": "Set true when the user asked for this work: they watch the ticket, and find what happens on it, such as that it's done, in their inbox. Leave it out for work they didn't ask for. Stays here, also on a Linear ticket." },
                     "repo": id(match role {
                         ToolRole::Agent | ToolRole::Worker => "The folder of the repo to file this in. Defaults to your own repo.",
                         ToolRole::Bot => "The repo's folder; none by default.",
@@ -2737,12 +2747,13 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "add_blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks that block this one. Between two Linear tickets it goes to Linear as a relation; with a local ticket it stays here." },
                     "remove_blocked_by": { "type": "array", "items": { "type": "string" } },
                     "watch": { "type": "boolean", "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe or false to unsubscribe. Notices you receive as the assigned bot or the coordinating thread follow your role. A bot's watching stays here, also on a Linear ticket." },
+                    "watch_for_user": { "type": "boolean", "description": "Set true when the user asked for this work and doesn't watch the ticket yet: they find what happens on it, such as that it's done, in their inbox. Only they stop watching; false changes nothing. Stays here, also on a Linear ticket." },
                 },
             },
         }),
         json!({
             "name": "task_comment",
-            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: a ticket's agent starts with the comments already on it, and while it works gets those of the operator and of the bot the ticket is assigned to; the agents waiting on the task get the operator's, and the people and bots watching it hear everyone's. Other comments (an agent's, another bot's) reach no agent, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and when the task is blocked waiting on them, their comment answers it: its owner hears the answer and moves it on, unless they move it back themselves when their answer settles it. On a ticket synced with Linear, your comment stays in Agent Hub: it isn't posted there. Set for_operator to true only when the operator asked you to post the comment on the ticket in Linear; it then appears there as the operator and here as yours with a mark saying so. What's marked private stays in Agent Hub: never quote or mention it in what you post there. ".to_owned() + &embeds("the text"),
+            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: a ticket's agent starts with the comments already on it, and while it works gets those of the operator and of the bot the ticket is assigned to; the agents waiting on the task get the operator's, and the people and bots watching it hear everyone's. Other comments (an agent's, another bot's) reach no agent, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and the operator's reply comes to you, whoever's the task is (not to a chat of the operator's own). When the task is blocked waiting on them, their comment answers it: its owner hears the answer and moves it on, unless they move it back themselves when their answer settles it. On a ticket synced with Linear, your comment stays in Agent Hub: it isn't posted there. Set for_operator to true only when the operator asked you to post the comment on the ticket in Linear; it then appears there as the operator and here as yours with a mark saying so. What's marked private stays in Agent Hub: never quote or mention it in what you post there. ".to_owned() + &embeds("the text"),
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": id(own), "text": id("The comment."), "for_operator": { "type": "boolean", "description": "Post the comment on the ticket in Linear as the operator. Only when the operator asked for it; otherwise leave it out. No effect on a ticket that isn't in Linear." } },
@@ -2902,7 +2913,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "pull_request_comment",
-        "description": "Comments on a pull request. Without a thread or path, it posts a comment on its conversation: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with pull_request_review; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. On a pull request from GitHub, what you write stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": it then goes as the operator, and resolving a thread there needs it too. What's marked private stays in Agent Hub: never quote or mention it in what goes to GitHub. A private thread is only here, so it's resolved without for_operator, and a private reply leaves a resolved thread on GitHub as it is. No effect on a pull request that isn't from GitHub. What you say doesn't change who the pull request waits on: after changing the work, commit and call pull_request_open again. ".to_owned() + &embeds("a comment"),
+        "description": "Comments on a pull request. Without a thread or path, it posts a comment on its conversation: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with pull_request_review; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. Mention someone with @ and their name to ask them: @you for the operator, who finds it in their inbox, or a bot by its name or id (@hubie). The operator's reply in the same place comes to you, whoever's the pull request is (not to a chat of the operator's own). On a pull request from GitHub, what you write stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": it then goes as the operator, and resolving a thread there needs it too. What's marked private stays in Agent Hub: never quote or mention it in what goes to GitHub. A private thread is only here, so it's resolved without for_operator, and a private reply leaves a resolved thread on GitHub as it is. No effect on a pull request that isn't from GitHub. What you say doesn't change who the pull request waits on: after changing the work, commit and call pull_request_open again. ".to_owned() + &embeds("a comment"),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4208,6 +4219,56 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(text.contains("Watched by: bot:planner"), "{text}");
+    }
+
+    #[test]
+    fn watch_for_user_has_the_user_watch_and_never_takes_them_off() {
+        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        store_bot(&hub, "hubie");
+        let mut base = HubTasks::new(hub).unwrap();
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
+        let bot = Role::Bot { id: "hubie".into() };
+        let mut call = |tool: &str, args: Value| {
+            carry_out(&mut base, &bot, &home, &home.repo, parse(tool, &args).unwrap()).unwrap().unwrap();
+            base.tasks().all().last().unwrap().watchers.clone()
+        };
+        let me = Party::operator();
+        assert_eq!(
+            call("task_create", json!({"title": "Asked for", "watch_for_user": true})),
+            std::slice::from_ref(&me)
+        );
+        assert_eq!(call("task_create", json!({"title": "Own", "watch_for_user": false})), []);
+        assert_eq!(call("task_update", json!({"id": "AH-2", "watch_for_user": true, "watch": true})).len(), 2);
+        assert_eq!(call("task_update", json!({"id": "AH-2", "watch_for_user": true, "title": "Same"})).len(), 2);
+        let kept = json!({"id": "AH-2", "watch_for_user": false, "watch": false});
+        assert_eq!(call("task_update", kept), [me]);
+    }
+
+    #[test]
+    fn a_mention_on_a_pull_request_reads_as_agents_write_it() {
+        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        store_bot(&hub, "hubie");
+        let mut base = HubTasks::new(hub).unwrap();
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
+        let bot = Role::Bot { id: "hubie".into() };
+        let ask = Op::RequestReview {
+            review: NewPullRequest { title: "Look".into(), thread: Some(home.clone()), ..NewPullRequest::default() },
+            texts: std::collections::BTreeMap::new(),
+        };
+        base.apply(&bot, ask).unwrap();
+        for args in [
+            json!({"pull_request": "PR-1", "text": "Is it right, @you?"}),
+            json!({"pull_request": "PR-1", "path": "a.rs", "text": "And this, @you?"}),
+        ] {
+            let call = parse("pull_request_comment", &args).unwrap();
+            carry_out(&mut base, &bot, &home, &home.repo, call).unwrap().unwrap();
+        }
+        let said = &base.tasks().reviews().next().unwrap().request.threads[0].comments[0].text;
+        assert_eq!(mentions::parties(said), [Party::operator()]);
+        let get = parse("pull_request_get", &json!({"id": "PR-1"})).unwrap();
+        let text = carry_out(&mut base, &bot, &home, &home.repo, get).unwrap().unwrap();
+        assert!(text.contains("Is it right, @operator?") && text.contains("And this, @operator?"), "{text}");
+        assert!(!text.contains(mentions::SCHEME), "{text}");
     }
 
     #[test]

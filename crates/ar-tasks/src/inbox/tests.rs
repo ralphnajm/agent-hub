@@ -759,6 +759,46 @@ fn a_pull_request_that_only_involves_them_or_is_imported_makes_none() {
     assert_eq!(bench.news(), ["pull_request:q3 reviewed: approved by grace"]);
 }
 
+/// Only what's written here mentions them: on GitHub, `@you` is someone's account.
+#[test]
+fn a_mention_on_githubs_pull_request_counts_when_its_written_here() {
+    let bench = Bench::new();
+    let mut pr = PulledPullRequest { reviewers: vec!["grace".into()], ..bench.pr() };
+    pr.comments = vec![bench.pr_said("c0", "ivan", 90, &you("@you @ada look"))];
+    bench.pull_pr(&pr);
+    assert_eq!(bench.news(), NONE, "neither opened nor reviewed by them");
+    let id = PullRequestId::hosted(1);
+    bench.apply(hubie(), comment_on(id, None, "@you, is that the one?"));
+    assert_eq!(bench.news(), ["pull_request:q1 Mentioned by hubie > @You, is that the one?"]);
+    assert!(bench.entry(&Subject::PullRequest(id)).private);
+    bench.apply(hubie(), comment_on(id, Some("a.rs"), "Or here, @you?"));
+    assert_eq!(bench.news(), ["pull_request:q1 Mentioned by hubie > Or here, @You?"]);
+    let unsent = || bench.hub.read(|read| read.unsent(Host::Github.key())).unwrap().len();
+    assert_eq!(unsent(), 0);
+    // What a pull brings leaves both where they are, and is no news.
+    pr.updated += 1;
+    pr.comments.push(bench.pr_said("c1", "ivan", 60, "Ready"));
+    bench.pull_pr(&pr);
+    assert_eq!(bench.news(), NONE);
+    // What goes to GitHub goes as it was written; the reply reaches Hubie here.
+    let applied = bench.apply(Role::Operator, comment_on(id, None, "That one, @hubie"));
+    let tasks = bench.hub.read(crate::data::load).unwrap();
+    let said = tasks.review(id).unwrap().request.timeline.iter().rev().find_map(|event| match &event.what {
+        crate::model::PullRequestChange::Comment { text, private, .. } => Some((text.clone(), *private)),
+        _ => None,
+    });
+    assert_eq!((said, unsent()), (Some(("That one, @hubie".into(), false)), 1));
+    let told = crate::sync::effects(&tasks, &applied);
+    let [crate::sync::Effect::ReviewNotify { to: Actor::Bot { id: to }, text, .. }] = &told[..] else {
+        panic!("{told:?}")
+    };
+    assert_eq!((to.as_str(), text.ends_with("That one, @hubie")), ("hubie", true), "{text}");
+    assert_eq!(bench.news(), NONE);
+    // Posted for them it's their own words.
+    bench.apply(hubie(), Op::ForOperator(Box::new(comment_on(id, None, "Thanks @you"))));
+    assert_eq!(bench.news(), NONE);
+}
+
 #[test]
 fn a_merge_on_github_is_its_tickets_news_unless_they_merged_it_here() {
     for here in [false, true] {

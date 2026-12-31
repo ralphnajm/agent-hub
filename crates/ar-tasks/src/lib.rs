@@ -12,6 +12,7 @@
 //! - [`query`]: finding tasks, the board, what waits on the operator.
 //! - [`history`]: what happened to a task.
 //! - [`mentions`]: the parties a comment mentions, asking them to respond.
+//! - `asked`: whom the operator's reply goes to, as who asked them something.
 //! - [`people`]: the people tasks are for and watched by.
 //! - [`git_authors`]: who makes commits, by the address in them.
 //! - [`plan`]: a ticket's Plan, a document kept in versions and approved by its assignee.
@@ -35,6 +36,7 @@
 //! - [`widgets`]: cards in agents' messages, bound to the tickets and reviews they name.
 //! - [`work`]: where a piece of work stands and what to do next, for the work panel.
 
+mod asked;
 pub mod connection;
 pub mod data;
 pub mod documents;

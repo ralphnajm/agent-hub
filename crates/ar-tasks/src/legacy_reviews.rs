@@ -549,6 +549,7 @@ fn on(
         priority: crate::model::Priority::Normal,
         created_by: row.created_by.clone(),
         watchers: vec![Party::operator()],
+        watches_here: false,
         watching_threads: Vec::new(),
         parent: None,
         blocked_by: Vec::new(),

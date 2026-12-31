@@ -13,6 +13,7 @@ use ar_store::automation_pending::{awaited, raise};
 use super::{Known, NEWS_FOR, party, review_keys, who};
 use crate::PullRequestHost;
 use crate::data::invalid;
+use crate::mentions::plain;
 use crate::model::{PullRequestChange, PullRequestState, Verdict};
 use crate::pull_request::PullRequest;
 use crate::remote::RemoteId;
@@ -262,7 +263,7 @@ impl Known<'_> {
         let event = |name: &str, item: &Item<'_>, text: String, comment: &str| Event {
             text: with_note(text, host.filter(|_| item.private).map(private_note), " "),
             private: item.private,
-            comment: Some(comment.trim().to_owned()).filter(|comment| !comment.is_empty()),
+            comment: Some(plain(comment.trim())).filter(|comment| !comment.is_empty()),
             ..self.review(name, item.at, Some(item.by), review)
         };
         let mut events = Vec::new();

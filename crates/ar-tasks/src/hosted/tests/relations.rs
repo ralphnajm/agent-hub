@@ -213,3 +213,72 @@ fn an_issue_a_second_account_holds_stays_with_it_and_unwatching_goes_to_each() {
     let both = ["u-grace", "u-grace-old"].map(|account| ("issue.unsubscribe".to_owned(), json!(account)));
     assert_eq!(sent(watch(false)), both);
 }
+
+/// What `role` does and the kinds it leaves for Linear.
+fn sends(hub: &Hub, role: Role, op: Op) -> Vec<String> {
+    let applied = hub.apply(&crate::data::actor(&role), &TaskAction::new(role, op)).unwrap();
+    applied.effects.into_iter().filter(|effect| effect.connector == "linear").map(|effect| effect.kind).collect()
+}
+
+fn pull(hub: &Hub, updated: i64, subscribers: &[&str]) {
+    let mut pulled = ticket("i-1", "WW-1", "s-todo");
+    pulled.subscribers = subscribers.iter().map(|id| (*id).to_owned()).collect();
+    pulled.updated = updated;
+    store(hub, page(vec![pulled]));
+}
+
+#[test]
+fn watching_by_a_comment_or_for_a_bot_stays_here_and_through_pulls() {
+    let me = Party::operator();
+    let hubie = || Role::Bot { id: "hubie".into() };
+    let comment = |id| Op::Comment { id, text: "And the tests?".into() };
+    let watch = |id, watch| Op::SetWatcher { id, party: Party::operator(), watch };
+    for by_comment in [true, false] {
+        let (hub, id, _, _) = setup();
+        crate::participants::store_bot(&hub, "hubie", "Hubie");
+        let watching = || (task(&hub, id).watchers.contains(&me), task(&hub, id).watches_here);
+        let nothing: [&str; 0] = [];
+        let sent = if by_comment {
+            sends(&hub, Role::Operator, Op::Private(Box::new(comment(id))))
+        } else {
+            sends(&hub, hubie(), watch(id, true))
+        };
+        assert_eq!((sent, watching()), (Vec::new(), (true, true)));
+        // Linear's subscribers don't have them.
+        pull(&hub, 3_000, &["u-grace"]);
+        assert_eq!((watching(), task(&hub, id).watchers.len()), ((true, true), 2));
+        // Neither is Linear told that they stop.
+        assert_eq!(sends(&hub, Role::Operator, watch(id, false)), nothing);
+        assert_eq!(watching(), (false, false));
+        pull(&hub, 4_000, &["u-grace"]);
+        assert_eq!(watching(), (false, false));
+        // Watching by their own hand goes to Linear as before.
+        assert_eq!(sends(&hub, Role::Operator, watch(id, true)), ["issue.subscribe"]);
+        assert_eq!(sends(&hub, hubie(), watch(id, true)), nothing, "they watch it already");
+        assert_eq!(watching(), (true, false));
+    }
+}
+
+#[test]
+fn a_comment_that_goes_to_linear_only_sends_itself_and_stopping_reaches_linear_too() {
+    let (hub, id, _, _) = setup();
+    let watching = || (task(&hub, id).watchers.contains(&Party::operator()), task(&hub, id).watches_here);
+    let stop = || Op::SetWatcher { id, party: Party::operator(), watch: false };
+    let comment = || Op::Comment { id, text: "And the tests?".into() };
+    assert_eq!(sends(&hub, Role::Operator, comment()), ["comment.create"]);
+    assert_eq!(watching(), (true, true));
+    // Linear has whoever comments there watch it: that's its word from then on.
+    pull(&hub, 3_000, &["u-ada"]);
+    assert_eq!(watching(), (true, false));
+    assert_eq!(sends(&hub, Role::Operator, stop()), ["issue.unsubscribe"]);
+    // A comment before that's out: they watch it here again, whatever the pull says.
+    assert_eq!(sends(&hub, Role::Operator, Op::Private(Box::new(comment()))), Vec::<String>::new());
+    pull(&hub, 4_000, &["u-ada"]);
+    assert_eq!(watching(), (true, true));
+    // Before any pull says that they watch it there, it's told that they stop.
+    assert_eq!(sends(&hub, Role::Operator, stop()).len(), 0, "it's still to be told already");
+    let (hub, id, _, _) = setup();
+    sends(&hub, Role::Operator, Op::Comment { id, text: "And the tests?".into() });
+    let stop = Op::SetWatcher { id, party: Party::operator(), watch: false };
+    assert_eq!(sends(&hub, Role::Operator, stop), ["issue.unsubscribe"]);
+}

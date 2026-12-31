@@ -29,9 +29,9 @@ entity inbox_entry subject=ticket:t1 unread=false n=1
 text Watched by You
 settled
 shot watching
-# Hubie answers without a mention. What the bots say of it in their own chats isn't listed.
-entity inbox_entry what.type=replied by.id=genie unread=true
-entity inbox_entry what.type=replied by.id=hubie
+# Hubie answers without a mention. What the bots say of it in their own chats is no news.
+noentity inbox_entry what.type=replied by.id=genie
+noentity inbox_entry what.type=replied by.id=hubie
 click Conversations
 click Hubie
 text Message Hubie

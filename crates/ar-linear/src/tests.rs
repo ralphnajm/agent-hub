@@ -1111,7 +1111,9 @@ fn a_new_document_whose_answer_was_lost_is_found_by_its_id() {
     sending.mode("lose-ack");
     let engine = sending.start();
     let until = Instant::now() + Duration::from_secs(20);
-    while sending.count("DocumentCreate") == 0 && Instant::now() < until {
+    // Written once Linear has it: what's asked is logged before the mode is read.
+    let made = sending.dir.path().join("state/linear-documents.json");
+    while !made.exists() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
     sending.mode("");

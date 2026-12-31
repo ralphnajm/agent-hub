@@ -305,21 +305,24 @@ impl WorkspaceView {
             kind: Kind::Person(PersonFacts {
                 whose: whose.clone(),
                 is_known,
-                may_join: !person.app && !person.identities().is_empty(),
+                may_join: !person.app && !person.identities().is_empty() && self.others(&person).next().is_some(),
                 known,
             }),
         }
+    }
+
+    /// Who `this` could be joined with.
+    fn others<'a>(&'a self, this: &'a Person) -> impl Iterator<Item = &'a Person> {
+        let others = self.tasks.people().iter().filter(|person| person.id != this.id && !person.app);
+        others.filter(|person| !person.identities().is_empty())
     }
 
     /// Everyone `whose` could be, those called alike first, each with what tells them from another of the
     /// same name. One a host has deactivated too: that's often whose the old account is.
     pub(super) fn person_choices(&self, whose: &Whose, cx: &App) -> Vec<Choice> {
         let (this, _) = person_of(whose, cx);
-        let others = self.tasks.people().iter().filter(|person| person.id != this.id && !person.app);
-        let mut others: Vec<(u8, &Person)> = others
-            .filter(|person| !person.identities().is_empty())
-            .map(|person| (likeness(&this, person), person))
-            .collect();
+        let mut others: Vec<(u8, &Person)> =
+            self.others(&this).map(|person| (likeness(&this, person), person)).collect();
         // They're in order otherwise: the user, then by name.
         others.sort_by_key(|(alike, _)| std::cmp::Reverse(*alike));
         let choice = |(alike, person): (u8, &Person)| {

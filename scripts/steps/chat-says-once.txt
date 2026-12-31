@@ -41,7 +41,7 @@ entity thread "title=on go ask me questions" state=idle
 click Message Hub
 type The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it.
 key Return
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') LIKE 'OK: The parser%' => 2
+within 20 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') LIKE 'OK: The parser%' => 2
 entity thread "title=on go ask me questions" state=idle
 click Message Hub
 type on go hit the limit

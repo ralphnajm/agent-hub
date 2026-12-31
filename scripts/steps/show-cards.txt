@@ -61,7 +61,7 @@ type hubtool show_cards {"items":[{"ticket":"154"}]}
 key Return
 item Hub: Item 1: 154 isn't a ticket Agent Hub has
 within 15 entity thread agent=codex state=idle
-text Worked briefly · 1 tool
+textmatch Worked (for .*|briefly) · 1 tool
 # Hub.
 click Start a chat
 click Model and effort

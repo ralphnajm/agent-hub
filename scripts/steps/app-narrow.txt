@@ -4,7 +4,7 @@
 # setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=700); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
 # setup: cp "$ROOT/scripts/fake-app.py" "$REPO/serve.py" && printf 'dev:\n\t@python3 serve.py\n' > "$REPO/Makefile" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Round order totals once" "" idle
 # env: AR_TEST_THREAD=19e0000000a-1-0
-click Show files and changes
+click Show files and changes (2)
 click App
 settled
 shot first

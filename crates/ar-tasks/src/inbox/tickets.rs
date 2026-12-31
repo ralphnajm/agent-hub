@@ -204,6 +204,10 @@ impl Changed {
         if let Some(moved) = self.moved(tx)? {
             return Ok(Some(moved));
         }
+        // What was said with a move to Blocked is for whom it mentions, and that isn't them.
+        if self.entries.iter().any(|row| matches!(row.entry.change, Change::Status { to: Status::Blocked, .. })) {
+            return Ok(None);
+        }
         Ok(self.last_comment(|row| self.watched(&row.entry.actor)).map(|row| self.said(What::Commented, row)))
     }
 
@@ -231,14 +235,19 @@ impl Changed {
         self.last_comment(|row| new.iter().any(|party| party.is(&row.entry.actor)))
     }
 
-    /// The move of a ticket they watch that its watchers hear of.
+    /// The move of a ticket they watch that its watchers hear of, but for one to Blocked: the comment with it
+    /// asks whoever has to answer.
     fn moved(&self, tx: &Tx<'_>) -> Result<Option<News>, Refused> {
         let moved = self.entries.iter().rev().find_map(|row| match &row.entry.change {
             Change::Status { to, cause, .. } => Some((&row.entry, *to, cause.as_ref())),
             _ => None,
         });
         let Some((entry, to, cause)) = moved else { return Ok(None) };
-        if to != self.after.status || status_notice(&self.after, to).is_none() || !self.watched(&entry.actor) {
+        if to != self.after.status
+            || to == Status::Blocked
+            || status_notice(&self.after, to).is_none()
+            || !self.watched(&entry.actor)
+        {
             return Ok(None);
         }
         let review = match cause {
@@ -252,10 +261,6 @@ impl Changed {
         }
         let news = self.news(What::Moved { to }, Some(&entry.actor), entry.at);
         Ok(Some(match to {
-            // What it waits for, if it was said with it.
-            Status::Blocked => self
-                .last_comment(|_| true)
-                .map_or_else(|| news.clone(), |row| News { by: news.by.clone(), ..self.said(news.what.clone(), row) }),
             Status::Done | Status::InReview => News { excerpt: self.after.outcome.clone().unwrap_or_default(), ..news },
             _ => news,
         }))

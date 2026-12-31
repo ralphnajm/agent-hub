@@ -1,6 +1,7 @@
 # A bot's ticket in Planning: the planner's version blocks the ticket on the bot, not the operator.
 # The bot hears it in its batch, and approves with task_plan (decision), which moves the ticket to
-# To do. A send-back from the bot reaches the planner; the operator is never asked.
+# To do. A send-back from the bot reaches the planner; the operator is never asked, nor told of the
+# plan or that the ticket is blocked, also when they watch it.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click Conversations
 text Start a chat
@@ -11,6 +12,8 @@ type hello hubie
 key Return
 within 15 item OK: hello hubie
 sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Fix the typo\", \"purpose\": \"Fix it.\", \"repo\": \"$REPO\", \"assignee\": \"bot:hubie\"}" "Made"
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "watch_for_user": true}'
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND id = 't1' AND json_extract(body, '$.watchers') LIKE '%operator%' => 1
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "planning"}'
 within 30 entity task "title=Fix the typo" status=blocked unblocks_to=planning asked.0.id=hubie
 entity task_plan task=t1 versions.0.state=proposed
@@ -18,6 +21,7 @@ entity task_plan task=t1 versions.0.state=proposed
 within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%The plan for AH-1%is ready%blocked on you%' => 1
 # Nothing waits on the operator.
 nolog Desktop notification: AH-1
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND id = 't1' AND json_extract(body, '$.asked') LIKE '%operator%' => 0
 # The ticket's Work row is its planner's while the plan is being made, and its menu opens that thread.
 click Tickets
@@ -34,6 +38,7 @@ key Escape
 sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1", "decision": "reject", "note": "Cover the tests"}' "Sent back"
 within 30 entity task_plan task=t1 versions.0.state=rejected versions.1.state=proposed
 within 10 entity task "title=Fix the typo" status=blocked unblocks_to=planning asked.0.id=hubie
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 0
 # Approving it moves the ticket to To do.
 sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1", "decision": "approve"}' "Approved"
 within 10 entity task "title=Fix the typo" status=to_do

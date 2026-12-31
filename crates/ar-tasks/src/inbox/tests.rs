@@ -395,9 +395,15 @@ fn each_version_of_a_plan_waits_on_them_once() {
     write("Two");
     assert_eq!(bench.entry(&subject).place, Some(Place::Plan(2)));
     assert_eq!(bench.news(), ["ticket:t1 PlanReady by agent"]);
-    // A bot's ticket has its plan approved by the bot.
+    // A bot's ticket has its plan approved by the bot, also when they watch it.
     let other = bench.watched();
-    bench.apply(Role::Agent { thread: planner.clone() }, Op::WritePlan { id: other, text: "X".into(), note: None });
+    bench.status(hubie(), other, Status::Planning, None);
+    let thread = ThreadRef { repo: "/work".into(), id: "other-planner".into() };
+    bench.apply(Role::App, Op::StartPlanning { id: other, thread: thread.clone() });
+    let plan = Op::WritePlan { id: other, text: "X".into(), note: Some("Smaller than it looked".into()) };
+    bench.apply(Role::Agent { thread }, plan);
+    let task = bench.hub.read(|read| read.get::<Task>(&other.key())).unwrap().unwrap();
+    assert_eq!(task.status, Status::Blocked);
     assert_eq!(bench.news(), NONE);
 }
 
@@ -411,7 +417,12 @@ fn a_ticket_they_watch_says_how_it_moved_and_what_was_said() {
     assert_eq!(bench.news(), ["ticket:t1 Commented by hubie > Halfway"]);
     let ask = format!("{} go on?", mentions::link(&Party::Bot { id: "genie".into() }, "Genie"));
     bench.status(hubie(), id, Status::Blocked, Some(&ask));
-    assert_eq!(bench.news(), ["ticket:t1 moved to Blocked by hubie > @Genie go on?"]);
+    assert_eq!(bench.news(), NONE, "it asks another bot");
+    bench.comment(hubie(), id, "Still waiting");
+    assert_eq!(bench.news(), ["ticket:t1 Commented by hubie > Still waiting"]);
+    bench.status(hubie(), id, Status::ToDo, None);
+    bench.status(hubie(), id, Status::Blocked, Some("@you go on?"));
+    assert_eq!(bench.news(), ["ticket:t1 Question by hubie > @You go on?"]);
     bench.status(hubie(), id, Status::InReview, None);
     assert_eq!(bench.news(), ["ticket:t1 moved to In review by hubie"]);
     bench.apply(hubie(), Op::Complete { id, outcome: "In main".into() });

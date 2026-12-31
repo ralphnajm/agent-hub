@@ -1,5 +1,5 @@
-# A ticket blocks on a question to someone a comment mentions and waits on them. Their answer
-# leaves it blocked, showing who answered, and goes to its owner (its worker, or its assignee),
+# A ticket blocks on a question to someone a comment mentions and shows Blocked as any other status:
+# whom it waits on is in the comment. Their answer leaves it blocked and goes to its owner (its worker, or its assignee),
 # who moves it on: through the tools, then by hand with the @ picker.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click Conversations
@@ -23,23 +23,27 @@ within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND
 click Tickets
 text Display options
 click All tickets           # Hubie's ticket isn't the operator's
-text Waiting on @Hubie
+text AH-1 Sign the release
+notext Waiting on @Hubie
 shot card
 click AH-1 Sign the release   # The card opens its ticket page
-text blocked it: waiting on @Hubie
+text Status: Blocked
+text moved it to Blocked
+notext Waiting on @Hubie
+notext blocked it: waiting on @Hubie
 shot page
-# Hubie answers: the ticket stays blocked, shows the answer came, and its worker thread gets it.
+# Hubie answers: the ticket stays blocked, with the answer in its comments, and its worker thread gets it.
 sh python3 scripts/mcp-call.py "hello hubie" task_comment '{"id": "t1", "text": "Use the release key."}'
 within 30 sql SELECT count(*) FROM sequences WHERE owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Sign the release') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%hubie answered on AH-1%Use the release key.%stays blocked until you move it%' => 1
 entity task "title=Sign the release" status=blocked unblocks_to=in_development answered.0.id=hubie
-text @Hubie answered
-notext Waiting on @Hubie
+text Status: Blocked
+notext @Hubie answered
 shot answered
 sh python3 scripts/mcp-call.py "Task AH-1: Sign the release" task_get '{}' "Blocked, answered by: @hubie; its owner moves it back to in_development"
 # Its worker, the owner's agent, moves it on.
 sh python3 scripts/mcp-call.py "Task AH-1: Sign the release" task_update '{"status": "in_development"}'
 entity task "title=Sign the release" status=in_development
-notext @Hubie answered
+text Status: In development
 # Blocking on the operator: a notification (not while on the page) and Waiting on me.
 click Back to All tickets                  # Back to the board
 text Display options
@@ -50,22 +54,25 @@ log Desktop notification: AH-2: Rotate the key: Hubie asks you: Can you rotate i
 click Waiting on me, 1
 click Display options
 click List                # List
-text Waiting on you
+text AH-2 Rotate the key
+notext Waiting on you
 shot waiting
 click AH-2 Rotate the key     # Its row opens the ticket
-text blocked it: waiting on you
-# The operator answers in a comment: it stays blocked, answered, and its owner Hubie hears it.
+text Status: Blocked
+text moved it to Blocked
+notext Waiting on you
+# The operator answers in a comment: it stays blocked, and its owner Hubie hears it.
 click Leave a comment…
 type Rotated it.
 key ctrl+Return
 entity task "title=Rotate the key" status=blocked answered.0.type=person
-text You answered
-notext Waiting on you
+text Status: Blocked
+notext You answered
 within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%The operator answered on AH-2%Rotated it.%' => 1
 # Hubie, its owner, moves it on.
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "to_do"}'
 entity task "title=Rotate the key" status=to_do
-notext You answered
+text Status: To do
 click Back to Waiting on me              # Tasks
 mark
 click All tickets
@@ -87,13 +94,14 @@ type is the release key still valid?
 shot typed
 key ctrl+Return
 entity task "title=Sign the release" status=blocked unblocks_to=in_development
-text Waiting on @Hubie
+text Status: Blocked
+notext Waiting on @Hubie
 within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%is blocked waiting on you%@hubie is the release key still valid?%' AND json_extract(body, '$.text') NOT LIKE '%in development → blocked%' => 1
 shot blocked-page
-# Hubie answers the operator's question: still blocked, with the answer shown, and its worker hears it.
+# Hubie answers the operator's question: still blocked, and its worker hears it.
 sh python3 scripts/mcp-call.py "hello hubie" task_comment '{"id": "t1", "text": "It is valid until March."}'
 within 30 sql SELECT count(*) FROM sequences WHERE owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Sign the release') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%hubie answered on AH-1%It is valid until March.%' => 1
 entity task "title=Sign the release" status=blocked answered.0.id=hubie
-text @Hubie answered
-notext Waiting on @Hubie
+text Status: Blocked
+notext @Hubie answered
 shot answered-again

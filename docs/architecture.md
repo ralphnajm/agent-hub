@@ -2063,8 +2063,9 @@ Conversations. The lists of what waits (Waiting on me, Waiting on you, a chat's 
 - **Tickets** (`inbox/tickets.rs`). `Task::waits_on_operator` says what a ticket waits on the operator for, and is
   compared before and after the change: a question or mention, finished work to look at, a ticket that's theirs now. A
   plan proposed to them and an answer to their blocked ticket come from the new history rows, as do moves and comments
-  on a ticket they watch, by the rules `sync` notifies by (`party_watchers`, `status_notice`). One action makes one
-  entry: the most pressing.
+  on a ticket they watch, by the rules `sync` notifies by (`party_watchers`, `status_notice`). A move to Blocked makes
+  none, nor does the comment with it, unless that mentions the operator; a plan for them to approve still does. One
+  action makes one entry: the most pressing.
 - **Pull requests** (`inbox/pull_requests.rs`), compared as their events are (`new_items`): a review newly asked of
   them, or asked again; a comment or answer written here that mentions them, whoever's the pull request is (on GitHub
   `@you` is someone's account, so what's written there never does); answers on those they opened or review; comments,
@@ -2478,9 +2479,9 @@ comment answers it: it stays Blocked, the answer's party goes into `answered`
 answered moves it back themselves, when that settles it): to the thread
 working on it (which keeps its session and moves it back itself with
 `task_update`) and to its assignee (`Notice::Answered` for the operator, a notice
-for a bot). The card, list row and page show "@Hubie answered" instead of
-"Waiting on @Hubie" until then, and the operator's own ticket no agent works on
-waits on them in Waiting on me. Blocking it again with a new question waits on
+for a bot). The card, list row and page show Blocked as any other status:
+whom it waits on, and the answer, are in its comments. The operator's own
+answered ticket no agent works on waits on them in Waiting on me. Blocking it again with a new question waits on
 whom it asks again. History from before this kept the automatic move back
 (`Cause::Responded`), which only older entries have. A mention in any
 comment adds the party to `asked` until they comment, which is what puts a

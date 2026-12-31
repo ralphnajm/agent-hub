@@ -40,6 +40,8 @@ mod github_repo_sync_per_repo;
 mod history_of_files_only;
 #[path = "2026_12_29_inbox_from_what_waits.rs"]
 mod inbox_from_what_waits;
+#[path = "2026_12_31_inbox_without_blocked_moves.rs"]
+mod inbox_without_blocked_moves;
 #[path = "2026_12_09_interrupted_usage_pauses.rs"]
 mod interrupted_usage_pauses;
 #[path = "2026_12_14_linear_local_status_choices.rs"]
@@ -248,6 +250,8 @@ pub const SCRIPTS: &[Script] = &[
     private_comments::SCRIPT,
     // Reads threads, tickets and entries as stored now, and a raw row of the UI state.
     unread_chats_in_the_inbox::SCRIPT,
+    // Entries as stored now.
+    inbox_without_blocked_moves::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed; whether none did.

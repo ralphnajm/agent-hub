@@ -3,8 +3,7 @@
 //! a chip, kept in the comment as a link to the party. Comments show their
 //! mentions as chips with the party's name now, which lead to them. Moving
 //! a ticket to Blocked opens the comment box with `@` ready: sending it
-//! blocks the ticket on whoever it mentions, and the ticket shows whom it
-//! waits on.
+//! blocks the ticket on whoever it mentions.
 //!
 //! Typing `#` in the comment box or the description offers the tickets and
 //! reviews instead, and what is picked is written as its id (`AH-12`,
@@ -34,7 +33,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::fuzzy;
 use ar_tasks::mentions::{self, Mentionable};
-use ar_tasks::{Party, Status, Task, TaskId, Tasks};
+use ar_tasks::{Party, Status, TaskId, Tasks};
 
 /// How a mention's chip id starts in a text being written: `mention:bot/hubie`.
 const TOKEN: &str = "mention:";
@@ -125,20 +124,6 @@ fn chip(id: &str, label: &SharedString, height: gpui::Pixels, selected: bool, cx
             None => icon(IconName::AtSign, IconSize::Sm).flex_none().text_color(theme.primary).into_any_element(),
         })
         .child(div().min_w_0().truncate().child(SharedString::from(label.trim_start_matches('@').to_owned())))
-}
-
-/// `@` and the names of `parties`, as a ticket shows whom it waits on:
-/// "you" for the operator.
-pub fn names(parties: &[Party], name_of: impl Fn(&Party) -> String) -> String {
-    let names: Vec<String> = parties
-        .iter()
-        .map(|party| if party.is_operator() { "you".to_owned() } else { format!("@{}", name_of(party)) })
-        .collect();
-    match names.as_slice() {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 /// Draws the mentions in a ticket's text (see [`ar_tasks::mentions`]) as
@@ -563,40 +548,6 @@ impl WorkspaceView {
         }
         cx.notify();
     }
-
-    /// Whom `task` waits on while it's blocked, in words: "Waiting on
-    /// @Hubie", or "@Hubie answered" once they did, until its owner moves it.
-    pub(super) fn waiting_on_label(&self, task: &Task) -> Option<String> {
-        let name = |party: &Party| self.party_name(party);
-        let (waiting, answered) = (task.waiting_on(), task.answered());
-        if !answered.is_empty() {
-            let who = names(answered, name);
-            let mut chars = who.chars();
-            let who: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
-            return Some(format!("{who} answered"));
-        }
-        (!waiting.is_empty()).then(|| format!("Waiting on {}", names(waiting, name)))
-    }
-
-    /// A blocked task's mark on its card, list row and page: whom it waits
-    /// on, or who answered.
-    pub(super) fn waiting_mark(&self, task: &Task, cx: &App) -> Option<AnyElement> {
-        let label = SharedString::from(self.waiting_on_label(task)?);
-        Some(
-            h_flex()
-                .id(("waiting-on", task.id.0))
-                .role(gpui::Role::Status)
-                .aria_label(label.clone())
-                .flex_none()
-                .min_w_0()
-                .gap_1()
-                .text(Text::Xs, cx)
-                .text_color(cx.theme().danger)
-                .child(icon(IconName::AtSign, IconSize::Sm).flex_none())
-                .child(div().min_w_0().truncate().child(label))
-                .into_any_element(),
-        )
-    }
 }
 
 #[cfg(test)]
@@ -670,10 +621,6 @@ mod tests {
         let found: Vec<String> = matching("gen", &parties).iter().map(|party| party.name().to_owned()).collect();
         assert_eq!(found, ["Genie"]);
         assert_eq!(matching("you", &parties)[0].party, Party::operator());
-        assert_eq!(
-            names(&[Party::operator(), Party::Bot { id: "hubie".into() }], |_| "Hubie".into()),
-            "you and @Hubie"
-        );
     }
 
     #[test]

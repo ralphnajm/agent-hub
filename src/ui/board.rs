@@ -1442,7 +1442,6 @@ impl WorkspaceView {
                     .children(self.paused_mark(task, cx))
                     .children(self.priority_beside(task, cx))
                     .children(self.blockers_mark(id, cx))
-                    .children(self.waiting_mark(task, cx))
                     .when(total > 0, |this| {
                         this.child(
                             h_flex()
@@ -1718,7 +1717,6 @@ impl WorkspaceView {
                     .when(task.idle_for_operator(), |this| this.child(idle_mark(cx)))
                     .children(self.paused_mark(task, cx))
                     .children(self.blockers_mark(id, cx))
-                    .children(self.waiting_mark(task, cx))
                     .children(labels),
             )
             .when(columns.known.assignee && !columns.known.triage, |row| {

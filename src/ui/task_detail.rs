@@ -747,7 +747,7 @@ impl WorkspaceView {
                     .child("Subtask of")
                     .child(SharedString::from(format!("{other} {}", parent.title)))
             }))
-            .child(v_flex().gap_3().child(title).children(self.waiting_mark(&task, cx)).child(purpose))
+            .child(v_flex().gap_3().child(title).child(purpose))
             .children(files)
             .children(self.documents_section(&task, cx))
             .child(
@@ -1331,19 +1331,6 @@ impl WorkspaceView {
 
     /// What a history entry did, in words, naming who it was assigned to.
     fn describe_change(&self, change: &Change, cx: &App) -> String {
-        use ar_tasks::history::Cause;
-        match change {
-            Change::Status { to: Status::Blocked, cause: Some(Cause::WaitingOn { parties }), .. } => {
-                return format!(
-                    "blocked it: waiting on {}",
-                    super::mentions::names(parties, |party| self.party_name(party))
-                );
-            }
-            Change::Status { to, cause: Some(Cause::Responded { .. }), .. } => {
-                return format!("responded; back to {}", to.label());
-            }
-            _ => {}
-        }
         if let Change::Set { field: ar_tasks::history::Field::Agent, to, .. } = change
             && let Ok(spec) = serde_json::from_value::<ar_tasks::AgentSpec>(to.clone())
         {

@@ -24,7 +24,8 @@ shot list
 # A click opens the ticket at the question and marks it read; nothing in the row moves.
 click AH-2 Rotate the signing key, unread
 text AH-2, current page
-text blocked it: waiting on you
+text moved it to Blocked
+notext Waiting on you
 text Inbox, 1 unread
 entity inbox_entry subject=ticket:t2 unread=false n=1
 shot question
@@ -57,7 +58,7 @@ sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t1", "status": 
 sh python3 scripts/mcp-call.py "Hubie chat" task_complete '{"id": "t2", "outcome": "The new key is in Production."}'
 sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t2", "text": "All yours, @you."}'
 text AH-2 Rotate the signing key, unread
-click 442 401                # AH-2 in the comment
+click 426 368                # AH-2 in the comment
 text AH-2, current page
 text Back to AH-1
 text Back to Inbox

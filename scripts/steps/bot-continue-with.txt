@@ -38,6 +38,6 @@ sql SELECT json_extract(body, '$.paused') IS NULL FROM entities WHERE kind = 'th
 entity task "title=Keep the notes" agent.kind=hub agent.model=claude-code/claude-sonnet-5-5 status=in_development
 sql SELECT json_extract(body, '$.actor.type') || ': ' || json_extract(body, '$.change.with') || ': ' || json_extract(body, '$.change.reason') FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.type') = 'continued' => bot: Claude Sonnet 5.5: Codex is out
 # Claude works where Codex did: the worktree the thread has.
-sql SELECT json_extract(body, '$.session_folder') LIKE '%/.codex/worktrees/%' AND json_extract(body, '$.session_folder') = json_extract(body, '$.workspace') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Keep the notes' => 1
+sql SELECT json_extract(body, '$.session_folder') LIKE '%/.agent-hub/worktrees/%' AND json_extract(body, '$.session_folder') = json_extract(body, '$.workspace') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Keep the notes' => 1
 sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread": "@Task AH-1: Keep the notes", "message": "whereami"}'
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') LIKE 'I am in %/.codex/worktrees/%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') LIKE 'I am in %/.agent-hub/worktrees/%' => 1

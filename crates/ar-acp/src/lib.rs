@@ -10,6 +10,7 @@
 //! other. An agent with only version 1 gets an error that says so.
 
 mod calls;
+mod codex;
 mod options;
 mod questions;
 mod quota;
@@ -51,6 +52,21 @@ const CHECKPOINT: &str = "acp:";
 pub fn is_checkpoint(checkpoint: &str) -> bool {
     checkpoint.starts_with(CHECKPOINT)
 }
+
+/// The app's own variables the adapters' program goes without: what would have it be plain Bun, or
+/// load the user's files.
+const NOT_PASSED: [&str; 3] = ["BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT"];
+
+/// Keeps Claude Code's adapter from compacting a long conversation by itself, on the user's plan, once
+/// it has been idle for most of an hour: the longest wait it takes, 24 days.
+const NO_IDLE_COMPACTION: (&str, &str) = ("CLAUDE_AGENT_ACP_IDLE_COMPACT_DELAY_MS", "2147483647");
+
+/// The variable that names Anthropic's Claude Agent SDK, by its folder, which Claude Code's adapter
+/// needs (`adapters/README.md`).
+pub const CLAUDE_SDK: &str = "AGENT_HUB_CLAUDE_SDK";
+
+/// What the adapters' program ends with when that SDK isn't there, or doesn't load.
+pub const NO_CLAUDE_SDK: i32 = 78;
 
 /// Starts a session with `agent`, the one installed, in `cwd`, through
 /// `adapters`, the program that holds the ACP adapters.
@@ -138,6 +154,8 @@ enum Opening {
 #[derive(Debug)]
 pub struct Acp {
     agent: AgentKind,
+    /// Tells its requests from those of the sessions before it, whose ids start over.
+    run: u128,
     /// The installed agent's own program, which the ACP adapter runs.
     program: PathBuf,
     options: StartOptions,
@@ -151,6 +169,8 @@ pub struct Acp {
     session: Option<v2::SessionId>,
     /// Messages sent before the session was open.
     waiting: Vec<Vec<ContentBlock>>,
+    /// The app's messages sent into the turn that waits for it, by their ids; none for one asked back since.
+    joining: Vec<(String, Option<Vec<ContentBlock>>)>,
     /// Asked to stop before the session was open: what waits doesn't go.
     stopped: bool,
     replay: Option<Replay>,
@@ -158,6 +178,8 @@ pub struct Acp {
     calls: Calls,
     conversation: Conversation,
     asks: HashMap<String, Ask>,
+    /// The names of Codex's skills, which its adapter takes in its own form.
+    skills: Vec<String>,
 }
 
 /// `value` as the JSON it's sent as.
@@ -181,7 +203,16 @@ fn notification(method: &str, params: &impl Serialize) -> String {
 
 /// What an error says, without the wrapping agents put around the API's.
 fn error_text(error: &v2::Error) -> String {
-    let message = error.message.strip_prefix("Internal error: ").unwrap_or(&error.message);
+    if error.code == ErrorCode::AuthRequired {
+        let why = error.message.strip_prefix("Authentication required").unwrap_or(&error.message);
+        let why = why.trim_start_matches(':').trim();
+        return if why.is_empty() { "Not logged in".to_owned() } else { why.to_owned() };
+    }
+    let details = || error.data.as_ref()?.get("details")?.as_str().filter(|details| !details.trim().is_empty());
+    let message = match error.message.as_str() {
+        "Internal error" => details().unwrap_or("Internal error"),
+        message => message.strip_prefix("Internal error: ").unwrap_or(message),
+    };
     let inner = serde_json::from_str::<Value>(message).ok();
     let inner = inner.as_ref().and_then(|body| body.pointer("/error/message")?.as_str());
     inner.unwrap_or(message).trim().to_owned()
@@ -191,7 +222,8 @@ impl Acp {
     pub fn new(agent: &DetectedAgent, folder: &Path, options: &StartOptions) -> Self {
         Self {
             agent: agent.kind,
-            program: agent.path.clone(),
+            run: std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos(),
+            program: if agent.kind == AgentKind::Codex { codex::native(&agent.path) } else { agent.path.clone() },
             options: options.clone(),
             folder: folder.to_path_buf(),
             next_id: 0,
@@ -201,13 +233,45 @@ impl Acp {
             opening: Opening::default(),
             session: None,
             waiting: Vec::new(),
+            joining: Vec::new(),
             stopped: false,
             replay: None,
-            config: Config::default(),
+            config: Config::new(&options.models),
             calls: Calls::new(agent.kind != AgentKind::Codex),
             conversation: Conversation::new(options.resume.is_some(), agent.kind != AgentKind::Codex),
             asks: HashMap::new(),
+            skills: Vec::new(),
         }
+    }
+
+    /// `event`, with what it says Codex's skills are kept, and named as the app names them.
+    fn noted(&mut self, mut event: Event) -> Event {
+        if let Event::Capabilities(offered) = &mut event
+            && self.agent == AgentKind::Codex
+        {
+            self.skills.clear();
+            for command in &mut offered.commands {
+                if let Some(name) = command.name.strip_prefix('$').map(str::to_owned) {
+                    self.skills.push(name.clone());
+                    command.name = name;
+                    command.skill = true;
+                }
+            }
+        }
+        event
+    }
+
+    /// The blocks of a message.
+    fn content(&self, text: &str, attachments: &[Attachment]) -> Vec<ContentBlock> {
+        match codex::with_skill(text, &self.skills) {
+            Some(text) => blocks(&text, attachments),
+            None => blocks(text, attachments),
+        }
+    }
+
+    /// What the app knows the agent's request `id` by.
+    fn key(&self, id: &Value) -> String {
+        format!("{}-{id}", self.run)
     }
 
     fn request(&mut self, asked: Asked, method: &str, params: &impl Serialize) -> String {
@@ -338,7 +402,23 @@ impl Acp {
         self.opening = Opening::Failed;
         self.stopped = false;
         self.waiting.clear();
+        self.give_back(decoded);
         decoded.events.push(Event::TurnFinished { error: Some(why) });
+    }
+
+    /// The session couldn't go back, for the reason `why`: nothing goes to it.
+    fn stay(&mut self, why: String, decoded: &mut Decoded) {
+        self.opening = Opening::Failed;
+        self.stopped = false;
+        self.waiting.clear();
+        self.give_back(decoded);
+        decoded.events.push(Event::NotRewound { why });
+    }
+
+    /// Gives back what was sent into a turn that doesn't come.
+    fn give_back(&mut self, decoded: &mut Decoded) {
+        let joining = std::mem::take(&mut self.joining);
+        decoded.events.extend(joining.into_iter().map(|(id, _)| Event::Steered { id, taken: false }));
     }
 
     /// The events and replies of the answer to the app's request `id`.
@@ -357,7 +437,8 @@ impl Acp {
             }
             (Asked::Open, None) => self.opened(line.result, decoded),
             (Asked::Rewind, None) => self.ready(decoded),
-            (Asked::Initialize | Asked::Open | Asked::Rewind, Some(error)) => self.fail(error_text(&error), decoded),
+            (Asked::Rewind, Some(error)) => self.stay(error_text(&error), decoded),
+            (Asked::Initialize | Asked::Open, Some(error)) => self.fail(error_text(&error), decoded),
             (Asked::SetOption, None) => {
                 if let Some(set) = read::<v2::SetSessionConfigOptionResponse>("options", line.result) {
                     self.config.read(set.config_options);
@@ -415,11 +496,12 @@ impl Acp {
         let (model, folder) = (self.config.current_model(), Some(self.folder.clone()));
         decoded.events.push(Event::Started { id, model, folder });
         decoded.events.extend(self.config.events());
-        decoded.events.push(updates::capabilities(commands));
+        let offered = self.noted(updates::capabilities(commands));
+        decoded.events.push(offered);
         match self.replay.take() {
             Some(Replay { kept: false, .. } | Replay { drop: Some(_), cursor: None, .. }) => {
                 let why = format!("{} can't go back to before that message.", self.agent.name());
-                self.fail(why, decoded);
+                self.stay(why, decoded);
             }
             Some(Replay { cursor: Some(cursor), .. }) => {
                 let session = self.session.clone().unwrap_or_else(|| v2::SessionId::from(String::new()));
@@ -444,6 +526,7 @@ impl Acp {
         }
         let waiting = std::mem::take(&mut self.waiting);
         if std::mem::take(&mut self.stopped) {
+            self.give_back(decoded);
             if !waiting.is_empty() {
                 decoded.events.extend(updates::ended(None, true));
             }
@@ -451,6 +534,12 @@ impl Acp {
         }
         for content in waiting {
             decoded.replies.extend(self.prompt(Asked::Prompt, content));
+        }
+        for (id, content) in std::mem::take(&mut self.joining) {
+            match content {
+                Some(content) => decoded.replies.extend(self.prompt(Asked::Steer(id), content)),
+                None => decoded.events.push(Event::Steered { id, taken: false }),
+            }
         }
     }
 
@@ -502,13 +591,16 @@ impl Acp {
                 return;
             }
             let child = (!own).then_some(&said.session_id);
-            decoded.events.extend(self.conversation.follow(said.update, child, &mut self.calls));
+            for event in self.conversation.follow(said.update, child, &mut self.calls) {
+                let event = self.noted(event);
+                decoded.events.push(event);
+            }
         } else if method == CLIENT_METHOD_NAMES.quota_status_update {
             let said = read::<v2::QuotaStatusUpdateNotification>("quota", params);
             decoded.events.extend(said.and_then(|said| quota::from_pools(&said.pools)).map(Event::Usage));
         } else if method == PROTOCOL_LEVEL_METHOD_NAMES.cancel_request {
             // The agent doesn't wait for this answer any more: a late one isn't sent.
-            self.asks.remove(&params["requestId"].to_string());
+            self.asks.remove(&self.key(&params["requestId"]));
         }
     }
 
@@ -575,10 +667,9 @@ impl Acp {
             ar_agents::ToolKind::Run => updates::command_rule(&named, &request.options),
             _ => Some(AllowRule { tool: named.name.clone(), content: None }),
         };
-        let key = id.to_string();
-        self.asks.insert(key.clone(), Ask { id: id.clone(), answers: Answers::Permission { allow, reject } });
-        Some(PermissionRequest {
-            id: key,
+        let key = self.key(id);
+        let request = PermissionRequest {
+            id: key.clone(),
             tool_call_id: Some(tool_call_id.0.to_string()).filter(|id| !id.is_empty()),
             tool: named.name,
             kind: named.kind,
@@ -586,7 +677,16 @@ impl Acp {
             input: named.input.to_string(),
             always: always.map(Box::new),
             prompt: None,
-        })
+        };
+        if self.agent == AgentKind::Claude
+            && rules::in_own_folder(&self.options.extra_dirs, &request)
+            && let Some(allow) = &allow
+        {
+            decoded.replies.push(selected(id, allow));
+            return None;
+        }
+        self.asks.insert(key, Ask { id: id.clone(), answers: Answers::Permission { allow, reject } });
+        Some(request)
     }
 
     /// The agent asks the user questions.
@@ -597,9 +697,10 @@ impl Acp {
             v2::ElicitationScope::Session(scope) => scope.tool_call_id,
             _ => None,
         };
-        self.asks.insert(id.to_string(), Ask { id: id.clone(), answers: Answers::Form(form) });
+        let key = self.key(id);
+        self.asks.insert(key.clone(), Ask { id: id.clone(), answers: Answers::Form(form) });
         Some(PermissionRequest {
-            id: id.to_string(),
+            id: key,
             tool_call_id: tool_call_id.map(|id| id.0.to_string()),
             tool: "AskUserQuestion".to_owned(),
             kind: ar_agents::ToolKind::Other,
@@ -680,12 +781,19 @@ impl Protocol for Acp {
 
     /// The installed agent, for the adapter to run in place of one of its own.
     fn env(&self, _: &StartOptions) -> Vec<(String, Secret)> {
-        let variable = match self.agent {
-            AgentKind::Claude => "CLAUDE_CODE_EXECUTABLE",
-            AgentKind::Codex => "CODEX_PATH",
-            AgentKind::Hub => return Vec::new(),
-        };
-        vec![(variable.to_owned(), Secret::new(self.program.display().to_string()))]
+        let program = Secret::new(self.program.display().to_string());
+        match self.agent {
+            AgentKind::Claude => vec![
+                ("CLAUDE_CODE_EXECUTABLE".to_owned(), program),
+                (NO_IDLE_COMPACTION.0.to_owned(), Secret::new(NO_IDLE_COMPACTION.1)),
+            ],
+            AgentKind::Codex => vec![("CODEX_PATH".to_owned(), program)],
+            AgentKind::Hub => Vec::new(),
+        }
+    }
+
+    fn env_remove(&self) -> &'static [&'static str] {
+        &NOT_PASSED
     }
 
     fn handshake(&mut self) -> Vec<String> {
@@ -693,7 +801,7 @@ impl Protocol for Acp {
     }
 
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String> {
-        let content = blocks(text, attachments);
+        let content = self.content(text, attachments);
         self.conversation.sent(text);
         if self.opening == Opening::Done {
             return self.prompt(Asked::Prompt, content).into_iter().collect();
@@ -717,14 +825,24 @@ impl Protocol for Acp {
     }
 
     fn steer(&mut self, id: &str, text: &str, attachments: &[Attachment]) -> Option<Vec<String>> {
+        // Claude Code takes it in at its next point; for Codex it waits until the turn has ended.
+        let joins = self.steering() == Steering::NextPoint;
+        if joins && self.opening == Opening::Waits && !self.waiting.is_empty() && !self.stopped {
+            self.joining.push((id.to_owned(), Some(self.content(text, attachments))));
+            return Some(Vec::new());
+        }
         let turn = self.conversation.working() || self.pending.values().any(|asked| *asked == Asked::Prompt);
         if self.opening != Opening::Done || !turn {
             return None;
         }
-        self.prompt(Asked::Steer(id.to_owned()), blocks(text, attachments)).map(|line| vec![line])
+        self.prompt(Asked::Steer(id.to_owned()), self.content(text, attachments)).map(|line| vec![line])
     }
 
     fn recall(&mut self, id: &str) -> Option<Vec<String>> {
+        if let Some((_, content)) = self.joining.iter_mut().find(|(joining, _)| joining == id) {
+            *content = None;
+            return Some(Vec::new());
+        }
         if self.steering() != Steering::NextPoint {
             return None;
         }

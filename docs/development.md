@@ -33,6 +33,7 @@ make check
 | `make build` | Compile the debug binary and the Hub agent's helper |
 | `make worktree-hook` | Have new worktrees start with the dependencies built in the main checkout (once per clone) |
 | `make helper`, `make check-helper` | Build the helper into `target/helper`, or also check its types and notices and run its tests |
+| `make adapters`, `make check-adapters` | Build the program that runs Claude Code and Codex into `target/adapters` (the app's tests and `make check-ui` need it), or also check it |
 | `make`, `make all`, `make release` | Compile the locked, optimised release build (thin LTO and stripped) |
 | `make run ARGS=path/to/repo` | Open the debug app on your desktop |
 | `make dev ARGS=path/to/repo` | Rebuild and restart on saved changes with `watchexec` |

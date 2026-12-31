@@ -396,6 +396,7 @@ impl ChatView {
                 .children(self.render_plan(cx))
                 .children(self.render_paused(cx))
                 .children(self.render_retrying(cx))
+                .children(self.render_sdk(cx))
                 .children(self.render_waiting(cx))
                 .child(bar)
                 .into_any_element();
@@ -553,6 +554,7 @@ impl ChatView {
             .children(self.render_plan(cx))
             .children(self.render_paused(cx))
             .children(self.render_retrying(cx))
+            .children(self.render_sdk(cx))
             .when(!answering, |composer| composer.children(self.render_waiting(cx)).children(self.render_mention(cx)))
             .children(questionnaire)
             .when(!answering, |composer| {

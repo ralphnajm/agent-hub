@@ -1,7 +1,8 @@
 # What Claude Code's adapter needs is downloaded in the background while Claude Code is there, and Settings has a row
-# for it meanwhile. It waits for a slow npm and goes on, chats on Claude Code and Hub go on beside it, and offline it's
-# fetched by itself once there's a connection. npm is scripts/fake-npm.py.
-# setup: "$ROOT/scripts/ui-agents.py" hub claude --stand-in
+# for it meanwhile. A chat and a ticket on Claude Code wait for it, with their messages kept over a restart, and go on
+# by themselves, while Hub's and Codex's go on beside them. Offline it's fetched by itself once there's a connection.
+# npm is scripts/fake-npm.py.
+# setup: "$ROOT/scripts/ui-agents.py" hub claude codex --stand-in
 # setup: "$ROOT/scripts/fake-npm.py" pin "$FREE_PORT" "$XDG/npm" && touch "$XDG/npm/hold"
 # setup: mkdir -p "$XDG/data/agent-hub/claude-agent-sdk/0.0.0" && echo old > "$XDG/data/agent-hub/claude-agent-sdk/0.0.0/sdk.mjs"
 # env: AR_TEST_CLAUDE_SDK_PIN=$XDG_STATE_HOME/../npm/pin.json
@@ -10,46 +11,77 @@ within 20 entity claude_sdk_pending "failed=no connection"
 # Then online, slowly.
 sh nohup timeout 600 python3 scripts/fake-npm.py serve "$FREE_PORT" "$XDG/npm" > /dev/null 2>&1 < /dev/null &
 within 40 file $XDG/npm/asked sdk.tgz
-# Chats go on meanwhile.
 click Message Hub
 type while it downloads
 key Return
 within 20 entity thread "title=while it downloads" agent=hub state=idle
 click Start a chat
 click Model and effort
+click Codex models
+click GPT-6.1-Sol
+key Escape
+click Message Codex
+type codex goes on
+key Return
+within 20 item OK: codex goes on
+click Start a chat
+click Model and effort
 click Claude Code models
 click Sonnet
 key Escape
 click Message Claude Code
-type also while it downloads
+type claude waits
 key Return
-within 20 item OK: also while it downloads
-nofile $XDG/data/agent-hub/claude-agent-sdk/0.0.1/sdk.mjs
+text Downloading the Claude Code add-on · from Anthropic, through npm
+notext Resume
+entity thread "title=claude waits" agent=claude state=retrying session_id=null
+settled
+shot chat-waits
+# Another message joins it.
+click Message Claude Code
+type and this too
+key Return
+settled
+shot chat-waits-two
+noitem claude waits
+nofile $CLAUDE_SDK/sdk.mjs
 key ctrl+comma
 click Models settings
-# The try under way is its own, which leaves the failure said until it works. Asking for it waits for the same one.
-textmatch Claude Code add-on · Couldn't download it from Anthropic, through npm: no connection
-click Try the add-on again
 textmatch Claude Code add-on · Downloading from Anthropic, through npm
 shot waits
+# A ticket waits as a chat does.
+click Tickets
+text Display options
+sh python3 scripts/mcp-call.py "codex goes on" task_create "{\"title\": \"Wait for it\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\", \"agent\": \"claude\"}"
+sh python3 scripts/mcp-call.py "codex goes on" task_update '{"id": "t1", "status": "in_development"}'
+within 20 entity thread "title=Task AH-1: Wait for it" agent=claude state=retrying
+click AH-1 Wait for it
+text Work: Retrying · Downloading what Claude Code needs
+settled
+shot ticket-waits
+# They still wait after a restart.
+restart
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'claude' AND json_extract(body, '$.state') = 'retrying' => 2
+within 40 sql SELECT count(*) FROM entities WHERE kind = 'claude_sdk_pending' => 1
 sh rm "$XDG/npm/hold"
-within 20 noentity claude_sdk_pending
-file $XDG/data/agent-hub/claude-agent-sdk/0.0.1/sdk.mjs export
+within 30 noentity claude_sdk_pending
+within 10 file $CLAUDE_SDK/package.json claude-agent-sdk
+within 30 item OK: claude waits
+within 30 item and this too
+within 30 item Model: default; mode: auto; prompt: its own.
+within 20 entity thread "title=claude waits" agent=claude state=idle
+within 20 entity thread "title=Task AH-1: Wait for it" agent=claude state=idle
 # What another version of the app had is gone.
 sh test ! -e "$XDG/data/agent-hub/claude-agent-sdk/0.0.0"
-# The row keeps its place until the page is left.
-textmatch Claude Code add-on · Downloaded from Anthropic, through npm
+click Conversations
+click claude waits
+notext Downloading the Claude Code add-on · from Anthropic, through npm
 settled
 shot done
-click General settings
-click Models settings
-text Choose default model
-notext Claude Code add-on · Downloaded from Anthropic, through npm
-sh test "$(wc -l < "$XDG/npm/asked")" = 1
-# It's there at the next start.
+# It's there at the next start, and the next chat has it at once.
+sh wc -l < "$XDG/npm/asked" > "$XDG/before"
 restart
-text Search settings
+text Message Claude Code
 wait 1500 # nothing should happen: it isn't asked for again
-notext Claude Code add-on · Downloaded from Anthropic, through npm
-sh test "$(wc -l < "$XDG/npm/asked")" = 1
+sh test "$(wc -l < "$XDG/npm/asked")" = "$(cat "$XDG/before")"
 sh pkill -f "fake-npm.py serve $FREE_PORT " || true

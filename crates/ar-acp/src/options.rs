@@ -22,6 +22,13 @@ fn mode_names(mode: PermissionMode) -> &'static [&'static str] {
     }
 }
 
+/// The `name` of the model `id` as Codex itself has it, which its ACP adapter shortens:
+/// `GPT-6.2-Sol` for `6.2 Sol`. Any other as it is.
+fn full_name(id: &str, name: &str) -> String {
+    let shortened = id.starts_with("gpt-") && name.starts_with(|first: char| first.is_ascii_digit());
+    if shortened { format!("GPT-{}", name.replace(' ', "-")) } else { name.to_owned() }
+}
+
 /// The session's options as the agent last said them.
 #[derive(Debug, Default)]
 pub struct Config {
@@ -31,6 +38,12 @@ pub struct Config {
 }
 
 impl Config {
+    /// With what's known of the agent's `models` from before.
+    pub fn new(models: &[ModelOption]) -> Self {
+        let efforts = models.iter().map(|model| (model.id.clone(), model.efforts.clone())).collect();
+        Self { options: Vec::new(), efforts }
+    }
+
     /// Takes in `options`, which are always all of them.
     pub fn read(&mut self, options: Vec<SessionConfigOption>) {
         self.options = options;
@@ -111,9 +124,9 @@ impl Config {
         let models = self.values(&Category::Model).into_iter().map(|model| {
             let id = model.value.0.to_string();
             ModelOption {
-                name: model.name.clone(),
+                name: full_name(&id, &model.name),
                 model: Some(id.clone()),
-                // Until a model has been the current one, the current one's levels stand in for its own.
+                // Unless they're known, the current one's levels stand in for its own.
                 efforts: self.efforts.get(&id).unwrap_or(&levels).clone(),
                 id,
                 detail: None,

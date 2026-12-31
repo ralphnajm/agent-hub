@@ -19,13 +19,14 @@ pub mod title;
 pub mod transcript;
 pub mod usage;
 
+use std::any::Any;
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
@@ -296,11 +297,19 @@ const HELPER_HOOK: &str = "AR_TEST_HUB_HELPER";
 /// (debug builds): those of the machine they run on aren't theirs to start.
 const PATH_HOOK: &str = "AR_TEST_AGENT_PATH";
 
-/// The folders the app's own helper is looked for in, given the one the app
+/// The folders a program that comes with the app is looked for in, given the one the app
 /// runs from: beside the app, as it's installed; else where a build puts it
-/// (`target/helper/bin`, beside `target/debug`).
-fn helper_dirs(app: &Path) -> Vec<PathBuf> {
-    std::iter::once(app.to_path_buf()).chain(app.parent().map(|target| target.join("helper/bin"))).collect()
+/// (`target/<built>/bin`, beside `target/debug`, which tests run further down in).
+fn shipped_dirs(app: &Path, built: &str) -> Vec<PathBuf> {
+    let up = if cfg!(debug_assertions) { 6 } else { 1 };
+    let targets = app.ancestors().skip(1).take(up).map(|target| target.join(built).join("bin"));
+    std::iter::once(app.to_path_buf()).chain(targets).collect()
+}
+
+/// The program that holds the ACP adapters of Claude Code and Codex, which comes with the app.
+pub fn adapters_path() -> Option<PathBuf> {
+    let app = std::env::current_exe().ok()?;
+    find_program("agent-hub-acp", None, &shipped_dirs(app.parent()?, "adapters"))
 }
 
 /// Where the CLI would be launched from, without running it.
@@ -313,7 +322,7 @@ pub fn program_path(kind: AgentKind) -> Option<PathBuf> {
             return Some(PathBuf::from(path)).filter(|path| is_executable(path));
         }
         let app = std::env::current_exe().ok()?;
-        return find_program(kind.program(), None, &helper_dirs(app.parent()?));
+        return find_program(kind.program(), None, &shipped_dirs(app.parent()?, "helper"));
     }
     let extra = std::env::home_dir().as_deref().map_or_default(|home| kind.usual_locations(home));
     let hook = if cfg!(debug_assertions) { std::env::var_os(PATH_HOOK) } else { None };
@@ -584,6 +593,11 @@ pub enum Event {
     SubagentFinished {
         tool_call_id: String,
         error: Option<String>,
+    },
+    /// The session couldn't go back to where it was to ([`StartOptions::resume_at`]), for the reason
+    /// `why`: what it was sent hasn't gone, and won't.
+    NotRewound {
+        why: String,
     },
     /// Something a subagent did (its text, tool calls and results), under the
     /// tool call that started it.
@@ -1148,8 +1162,12 @@ pub struct Session {
     commands: Option<PathBuf>,
     /// The rules the session answers permission requests by itself with.
     policy: Arc<RwLock<policy::ToolPolicy>>,
+    /// The code the agent's process ended with by itself.
+    exit_code: Arc<OnceLock<i32>>,
     /// Files written for its launch, removed when it ends.
     files: Mutex<Vec<PathBuf>>,
+    /// What its process needs as long as it runs ([`Self::hold`]).
+    held: Mutex<Vec<Box<dyn Any + Send>>>,
 }
 
 struct Writer {
@@ -1309,6 +1327,8 @@ impl Session {
         let reader_ending = Arc::clone(&ending);
         let reader_writer = Arc::clone(&writer);
         let reader_commands = commands.clone();
+        let exit_code = Arc::new(OnceLock::new());
+        let reader_code = Arc::clone(&exit_code);
         let policy: Arc<RwLock<policy::ToolPolicy>> = Arc::default();
         let reader_policy = Arc::clone(&policy);
         std::thread::Builder::new()
@@ -1342,6 +1362,9 @@ impl Session {
                     }
                 }
                 let status = reader_child.lock().unwrap().wait();
+                if let Some(code) = status.as_ref().ok().and_then(std::process::ExitStatus::code) {
+                    let _ = reader_code.set(code);
+                }
                 reader_exited.store(true, Ordering::Relaxed);
                 supervisor::forget(pid);
                 // What its commands left running ends with the session, as one killed couldn't end it itself.
@@ -1375,8 +1398,31 @@ impl Session {
             .context("Could not read the agent's output")?;
 
         let started = Vec::new();
-        let files = Mutex::default();
-        Ok(Self { kind: agent.kind, pid, started, ending, child, writer, events, exited, commands, policy, files })
+        Ok(Self {
+            kind: agent.kind,
+            pid,
+            started,
+            ending,
+            child,
+            writer,
+            events,
+            exited,
+            commands,
+            policy,
+            exit_code,
+            files: Mutex::default(),
+            held: Mutex::default(),
+        })
+    }
+
+    /// Keeps `what` as long as the session, whose process needs it, such as a lock.
+    pub fn hold(&self, what: impl Any + Send) {
+        self.held.lock().unwrap().push(Box::new(what));
+    }
+
+    /// What the agent's process ended with, once [`Event::Exited`] said it did.
+    pub fn exit_code(&self) -> Option<i32> {
+        self.exit_code.get().copied()
     }
 
     /// Has the file `path`, written for the session's launch, removed when the session ends.

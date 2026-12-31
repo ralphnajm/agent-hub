@@ -54,17 +54,17 @@ pub struct Section {
     /// None for models of neither provider.
     pub provider: Option<Provider>,
     pub models: Vec<ModelOption>,
-    /// What it takes to have models, when a sign-in is missing.
-    pub needs: Option<SignIn>,
+    /// What it takes to have models, when a sign-in is missing or its program is too old.
+    pub needs: Option<Needs>,
 }
 
-/// How to sign in to what a section's models run on.
+/// What it takes to run a section's models.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SignIn {
-    /// With the buttons the app has for it.
-    Here(Provider),
-    /// With this command, in a terminal.
-    Command(String),
+pub enum Needs {
+    /// A sign-in, with the buttons the app has for it.
+    SignIn(Provider),
+    /// What the user does elsewhere, as it's said.
+    Said(String),
 }
 
 impl Section {
@@ -77,12 +77,12 @@ impl Section {
 /// What stands in place of an agent's models until it has listed them.
 const CHECKING: &str = "Checking the models…";
 
-impl SignIn {
+impl Needs {
     /// What to say where the app has no button for it.
     pub fn note(&self) -> Option<String> {
         match self {
-            Self::Here(_) => None,
-            Self::Command(command) => Some(format!("Run `{command}` in a terminal to sign in")),
+            Self::SignIn(_) => None,
+            Self::Said(note) => Some(note.clone()),
         }
     }
 }
@@ -99,7 +99,7 @@ impl Group {
 fn by_provider(models: &[ModelOption], signed_out: impl Fn(Provider) -> bool) -> Vec<Section> {
     let providers = Provider::ALL.into_iter().map(Some).chain([None]);
     let sections = providers.map(|provider| {
-        let needs = provider.filter(|provider| signed_out(*provider)).map(SignIn::Here);
+        let needs = provider.filter(|provider| signed_out(*provider)).map(Needs::SignIn);
         let own = models.iter().filter(|model| AgentKind::Hub.plan(Some(&model.id)) == provider);
         let models = if needs.is_some() { Vec::new() } else { own.cloned().collect() };
         Section { provider, models, needs }
@@ -112,8 +112,13 @@ fn own(agent: AgentKind, models: &[ModelOption], readiness: Option<&Readiness>) 
     let provider = agent.plan(None);
     let needs = match readiness {
         // Claude Code's sign-in is the app's to start.
-        Some(Readiness::SignedOut { .. }) if agent == AgentKind::Claude => provider.map(SignIn::Here),
-        Some(Readiness::SignedOut { command }) => Some(SignIn::Command(command.clone())),
+        Some(Readiness::SignedOut { .. }) if agent == AgentKind::Claude => provider.map(Needs::SignIn),
+        Some(Readiness::SignedOut { command }) => {
+            Some(Needs::Said(format!("Run `{command}` in a terminal to sign in")))
+        }
+        Some(Readiness::Unsupported { minimum, .. }) => {
+            Some(Needs::Said(format!("Update {} to {minimum} or newer", agent.name())))
+        }
         _ => None,
     };
     let models = if needs.is_some() { Vec::new() } else { models.to_vec() };
@@ -225,16 +230,16 @@ impl RenderOnce for ModelList {
                     );
                 }
                 match section.needs {
-                    Some(SignIn::Here(provider)) => {
+                    Some(Needs::SignIn(provider)) => {
                         let buttons =
                             subscriptions::buttons(provider, Spot::Thread { id: "models", named: several }, cx);
                         rows.push(h_flex().px_2().py_1().gap_1().children(buttons).into_any_element());
                     }
-                    Some(needs @ SignIn::Command(_)) => {
+                    Some(needs @ Needs::Said(_)) => {
                         let line = SharedString::from(needs.note().unwrap_or_default());
                         rows.push(
                             div()
-                                .id("models-sign-in")
+                                .id("models-need")
                                 .role(gpui::Role::Note)
                                 .aria_label(line.clone())
                                 .px_2()
@@ -454,13 +459,16 @@ mod tests {
         // What it listed before it was signed out can't be picked.
         let out = |command: &str| Readiness::SignedOut { command: command.to_owned() };
         let claude = own(AgentKind::Claude, &opus, Some(&out("claude auth login")));
-        assert_eq!((claude[0].models.len(), &claude[0].needs), (0, &Some(SignIn::Here(Provider::Claude))));
+        assert_eq!((claude[0].models.len(), &claude[0].needs), (0, &Some(Needs::SignIn(Provider::Claude))));
         let codex = own(AgentKind::Codex, &[], Some(&out("codex login")));
-        assert_eq!(codex[0].needs, Some(SignIn::Command("codex login".into())));
         // One the app has a button for needs no words; nor does an agent with something to show.
-        let said = |sections: &[Section]| sections[0].needs.as_ref().and_then(SignIn::note);
+        let said = |sections: &[Section]| sections[0].needs.as_ref().and_then(Needs::note);
         assert_eq!(said(&codex).as_deref(), Some("Run `codex login` in a terminal to sign in"));
         assert_eq!(said(&claude), None);
+        // Too old for Agent Hub, it isn't checked for models.
+        let old = Readiness::Unsupported { version: "2.1.0".into(), minimum: "2.1.327".into() };
+        let old = own(AgentKind::Claude, &opus, Some(&old));
+        assert_eq!((old[0].models.len(), said(&old).as_deref()), (0, Some("Update Claude Code to 2.1.327 or newer")));
         assert_eq!(Group { agent: AgentKind::Codex, sections: codex }.note(), None);
         assert_eq!(Group { agent: AgentKind::Codex, sections: Vec::new() }.note(), Some(CHECKING));
     }

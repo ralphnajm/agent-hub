@@ -76,7 +76,7 @@ sh python3 scripts/mcp-call.py "hello hubie" task_assign '{"id": "t1", "assignee
 text Works for Hubie
 notext Your own answer
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Pick a colour' => [{"bot":"hubie"}]
-sh python3 scripts/mcp-call.py "hello hubie" thread_answer '{"thread": "@Task AH-1: Pick a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Blue"]]}' 'Answered: request 1bd08049'
+sh python3 scripts/mcp-call.py "hello hubie" thread_answer "{\"thread\": \"@Task AH-1: Pick a colour\", \"request\": \"$(python3 scripts/asked.py)\", \"answers\": [[\"Blue\"]]}" 'Answered: request'
 entity thread "title=Task AH-1: Pick a colour" state=idle
 # A permission is the bot's to give.
 sh python3 scripts/mcp-call.py "hello hubie" thread_send '{"thread": "@Task AH-1: Pick a colour", "message": "permission please", "reply": false}' "Sent to thread"
@@ -86,7 +86,7 @@ wait 500
 notext Allow
 notext Deny
 shot permission
-sh python3 scripts/mcp-call.py "hello hubie" thread_permit '{"thread": "@Task AH-1: Pick a colour", "request": "6f6e2c70-12ab-452e-a7ef-967586b38e3b", "decision": "allow"}' 'Allowed: request'
+sh python3 scripts/mcp-call.py "hello hubie" thread_permit "{\"thread\": \"@Task AH-1: Pick a colour\", \"request\": \"$(python3 scripts/asked.py)\", \"decision\": \"allow\"}" 'Allowed: request'
 entity thread "title=Task AH-1: Pick a colour" state=idle
 # A failed turn has no Retry, and a paused one no Resume.
 sh python3 scripts/mcp-call.py "hello hubie" thread_send '{"thread": "@Task AH-1: Pick a colour", "message": "End with an error.", "reply": false}' "Sent to thread"

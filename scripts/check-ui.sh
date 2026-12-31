@@ -18,7 +18,7 @@
 # Lines `# setup: command` in a steps file run before the app starts, with
 # $REPO, $XDG and $ROOT (this checkout) set (to seed tasks or files). Setup,
 # `sh` steps and the app share the fixture's HOME and Git config.
-# $FREE_PORT is a port of the case's own, for a stand-in server, and $LOOPBACK an
+# $CLAUDE_SDK is the folder of what the app downloads for Claude Code. $FREE_PORT is a port of the case's own, for a stand-in server, and $LOOPBACK an
 # address of its own.
 # `# args: …` replaces the app's arguments (the repo). `# env: NAME=value` sets a variable for the app,
 # such as a debug build's AR_TEST_* hooks (see scripts/screenshot.sh). BIN and SIZE pass to screenshot.sh.
@@ -105,6 +105,8 @@ JSON
         XDG="$dir/xdg" "$root/scripts/ui-agents.py" hub --stand-in
         # What the app downloads for Claude Code is there already: no check reaches npm.
         XDG="$dir/xdg" "$root/scripts/fake-npm.py" seed
+        CLAUDE_SDK="$dir/xdg/data/agent-hub/claude-agent-sdk/$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$root/adapters/claude-agent-sdk.json")"
+        export CLAUDE_SDK
         # A port of this case's own, for a stand-in server a steps file starts.
         FREE_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
         export FREE_PORT
@@ -176,6 +178,7 @@ if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
     echo "JOBS must be a positive integer" >&2
     exit 1
 fi
+[ -x "$root/target/adapters/bin/agent-hub-acp" ] || { echo "Build the adapters first: make adapters" >&2; exit 1; }
 mkdir -p "$base" || exit 1
 # Two suites using the same output directory must not reset each other's fixtures.
 exec 9>"$base/.lock"

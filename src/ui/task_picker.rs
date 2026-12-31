@@ -17,7 +17,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 use serde::{Deserialize, Serialize};
 
 use super::board::status_icon;
-use super::models::{From, Group, Section, SignIn};
+use super::models::{From, Group, Needs, Section};
 use super::person_card::Whose;
 use super::sidebar::{matches_query, path_name};
 use super::workspace::WorkspaceView;
@@ -997,13 +997,13 @@ impl WorkspaceView {
         };
         // A provider that isn't signed in has that in place of its models: Codex's is said, as it's its own.
         let sign_in = |section: &Section| match section.needs.as_ref()? {
-            SignIn::Here(provider) => Some(Choice::new(
+            Needs::SignIn(provider) => Some(Choice::new(
                 format!("Sign in to {}", provider.name()),
                 Mark::Provider(*provider),
                 false,
                 Pick::SignIn(*provider),
             )),
-            needs @ SignIn::Command(_) => needs.note().map(Choice::note),
+            needs @ Needs::Said(_) => needs.note().map(Choice::note),
         };
         let groups = super::models::groups(self.catalog.read(cx), From::Installed, cx);
         let sections = |agent: AgentKind| {

@@ -126,8 +126,8 @@ pub struct ChatView {
     /// Whether the agent was working on a turn when last seen, to show the
     /// turn's work closed once it ends.
     busy: bool,
-    /// Whether Paused and Retrying showed over the message box then.
-    bars: (bool, bool),
+    /// Whether Paused, Retrying and the add-on's download showed over the message box then.
+    bars: [bool; 3],
     /// The tool calls whose whole output the user asked to see.
     full_output: std::collections::HashSet<usize>,
     copy_feedback: Entity<CopyFeedback>,
@@ -320,7 +320,7 @@ impl ChatView {
             ended_before,
             updates_open,
             busy,
-            bars: (false, false),
+            bars: [false; 3],
             full_output: std::collections::HashSet::new(),
             copy_feedback: CopyFeedback::new(cx),
             questionnaire: None,
@@ -845,7 +845,8 @@ impl ChatView {
     /// The turn that ended shows its work closed, without its latest step.
     fn busy_changed(&mut self, cx: &mut Context<Self>) {
         let thread = self.thread(cx);
-        let (busy, bars) = (thread.is_busy(), (thread.pause().is_some(), thread.retry_pending().is_some()));
+        let busy = thread.is_busy();
+        let bars = [thread.pause().is_some(), thread.retry_pending().is_some(), thread.sdk_state(cx).is_some()];
         self.turns_moved(cx);
         // A bar takes its room from the end of the conversation, and says what an error there did.
         if std::mem::replace(&mut self.bars, bars) != bars {

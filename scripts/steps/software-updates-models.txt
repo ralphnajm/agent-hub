@@ -12,7 +12,7 @@ text Claude Fable 5.2
 notext Nova
 key Escape
 sh touch "$XDG/state/updates/allow-claude"
-text Claude Code updated to 2.1.90
+text Claude Code updated to 2.1.390
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%Nova%' => 1
 click Model and effort
 text Nova

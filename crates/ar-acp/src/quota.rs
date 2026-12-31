@@ -90,7 +90,9 @@ pub fn from_error(error: &Error) -> UsageUpdate {
     UsageUpdate {
         limited: Some(true),
         limited_until: data.and_then(|data| seconds(data.resets_at.as_deref())),
-        reason: Some(error.message.clone()).filter(|message| !message.is_empty()),
+        // Codex says so also once the plan's own windows are used up, which then say what the limit is.
+        reason: Some(error.message.clone())
+            .filter(|message| !message.is_empty() && !message.starts_with("Your workspace is out of credits.")),
         ..UsageUpdate::default()
     }
 }

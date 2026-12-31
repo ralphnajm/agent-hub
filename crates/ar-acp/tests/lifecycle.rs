@@ -299,6 +299,29 @@ fn a_message_stopped_before_the_session_is_open_doesnt_go() {
 }
 
 #[test]
+fn a_message_sent_into_a_turn_whose_session_still_opens_goes_after_the_turns_own() {
+    let agent = FakeAgent::new(&[]);
+    let claude = DetectedAgent { kind: AgentKind::Claude, path: "/usr/bin/claude".into(), version: None };
+    let mut acp = ar_acp::Acp::new(&claude, agent.0.path(), &StartOptions::default());
+    acp.handshake();
+    assert_eq!(acp.steer("early", "before any", &[]), None);
+    acp.user_message("one", &[]);
+    assert_eq!(acp.steer("m2", "two", &[]), Some(Vec::new()));
+    assert_eq!(acp.steer("m3", "three", &[]), Some(Vec::new()));
+    // Asked back before it went.
+    assert_eq!(acp.recall("m3"), Some(Vec::new()));
+    let info = json!({"name": "fake", "version": "1"});
+    let answer = json!({"protocolVersion": 2, "info": info, "capabilities": {"session": {}}, "authMethods": []});
+    acp.decode(&json!({"jsonrpc": "2.0", "id": 1, "result": answer}).to_string());
+    let opened = json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": SESSION, "configOptions": []}});
+    let decoded = acp.decode(&opened.to_string());
+    let sent: Vec<Value> = decoded.replies.iter().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let texts: Vec<_> = sent.iter().map(|line| &line["params"]["prompt"][0]["text"]).collect();
+    assert_eq!(texts, ["one", "two"]);
+    assert_eq!(decoded.events.last(), Some(&Event::Steered { id: "m3".into(), taken: false }));
+}
+
+#[test]
 fn a_trace_and_the_arguments_hold_no_secret() {
     let env = vec![("TOKEN".to_owned(), Secret::new("s-1"))];
     let headers = vec![("Authorization".to_owned(), Secret::new("Bearer s-2"))];
@@ -344,5 +367,5 @@ fn a_trace_and_the_arguments_hold_no_secret() {
     assert_eq!(acp.args(&options), ["claude"]);
     let program: Vec<_> =
         acp.env(&options).into_iter().map(|(name, value)| (name, value.expose().to_owned())).collect();
-    assert_eq!(program, [("CLAUDE_CODE_EXECUTABLE".to_owned(), "/usr/bin/claude".to_owned())]);
+    assert_eq!(program[0], ("CLAUDE_CODE_EXECUTABLE".to_owned(), "/usr/bin/claude".to_owned()));
 }

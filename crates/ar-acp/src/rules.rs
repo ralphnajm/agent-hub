@@ -3,6 +3,8 @@
 //! (`git status *` from Claude Code, `git status` from Codex), a file or
 //! folder (`//src/**`), a site (`domain:docs.rs`).
 
+use std::path::{Component, Path, PathBuf};
+
 use ar_agents::PermissionRequest;
 use ar_agents::policy::AllowRule;
 use serde_json::Value;
@@ -44,12 +46,26 @@ pub fn covers(rule: &AllowRule, request: &PermissionRequest) -> bool {
     }
     let path = ["file_path", "notebook_path", "path"].into_iter().map(field).find(|path| !path.is_empty());
     let Some(path) = path else { return false };
+    // One that goes up again can lead out of the folder allowed.
+    if Path::new(path).components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
     // Claude Code's absolute paths start with `//`.
     let pattern = content.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(content);
     match pattern.strip_suffix("/**") {
         Some(folder) => path.starts_with(&format!("{folder}/")),
         None => path == pattern,
     }
+}
+
+/// Whether `request` is only to read or write a file in one of `folders`, which are the agent's to use:
+/// the thread's scratch pad, say.
+pub fn in_own_folder(folders: &[PathBuf], request: &PermissionRequest) -> bool {
+    matches!(request.tool.as_str(), "Read" | "Edit" | "Write")
+        && folders.iter().any(|folder| {
+            let content = Some(format!("/{}/**", folder.display()));
+            covers(&AllowRule { tool: request.tool.clone(), content }, request)
+        })
 }
 
 #[cfg(test)]
@@ -110,6 +126,7 @@ mod tests {
         assert!(covered("Shell", Some("git status"), command("git status -s \"$HOME\"")));
         assert!(covered("Edit", Some("//src/**"), json!({"file_path": "/src/a.rs"})));
         assert!(!covered("Edit", Some("//src/**"), json!({"file_path": "/srcs/a.rs"})));
+        assert!(!covered("Edit", Some("//src/**"), json!({"file_path": "/src/../etc/a.rs"})));
         assert!(covered("WebFetch", Some("domain:docs.rs"), json!({"url": "https://docs.rs/serde"})));
         assert!(!covered("WebFetch", Some("domain:docs.rs"), json!({"url": "https://notdocs.rs/"})));
         assert!(covered("mcp__mail__send", None, json!({})));

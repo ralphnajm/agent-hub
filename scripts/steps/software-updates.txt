@@ -11,7 +11,7 @@ textmatch .+ → 9\.0\.0-alpha\.1
 text Update it the way you installed it
 notext Update Agent Hub
 text Claude Code
-text 2.1.88 → 2.1.90
+text 2.1.388 → 2.1.390
 text Codex
 text 0.110.0 → 0.111.0
 text Running agent sessions use the old version until they restart.
@@ -26,7 +26,7 @@ sh touch "$XDG/state/updates/allow-claude"
 text Claude Code updated
 sql SELECT count(*) FROM entities WHERE kind = 'software_update' AND id = 'claude' => 0
 disabled Update Claude Code
-text 2.1.88 → 2.1.90
+text 2.1.388 → 2.1.390
 click Update Codex
 text Could not update Codex. The fake npm registry is unavailable
 enabled Update Codex

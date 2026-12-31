@@ -69,13 +69,12 @@ text Delete
 click Settings
 text Delete bot
 notext Use docs
-# What the agent was given names the variable that holds the value, not the value.
-sh grep -q 'AGENT_HUB_MCP_SECRET_' "$XDG_RUNTIME_DIR"/agent-hub/mcp/claude-*.json
+# The value goes to the agent on its input: it's in no file, and in no process's arguments.
 sh ! grep -r -q s3cret-value "$XDG_RUNTIME_DIR/agent-hub"
-sh test "$(stat -c %a "$XDG_RUNTIME_DIR"/agent-hub/mcp/claude-*.json | sort -u)" = 600
+sh for one in /proc/[0-9]*/cmdline; do if grep -q -a "s3cret-valu[e]" "$one" 2> /dev/null; then tr "\\0" " " < "$one" | cut -c1-300; exit 1; fi; done
 nolog s3cret-value
 # The agent's own files and the repo are as they were.
-sh test ! -e "$HOME/.claude.json" && test ! -e "$HOME/.claude" && test ! -e "$REPO/.mcp.json" && test ! -e "$REPO/.claude"
+sh test ! -e "$HOME/.claude.json" && test "$(ls "$HOME/.claude")" = projects && test ! -e "$REPO/.mcp.json" && test ! -e "$REPO/.claude"
 sh test -z "$(git -C "$REPO" status --porcelain)"
 # Turned off in Settings, a new chat's session hasn't it.
 click Demo · Settings

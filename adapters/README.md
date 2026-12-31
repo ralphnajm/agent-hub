@@ -46,4 +46,5 @@ before that.
 3. Run `make licenses` and `make check-adapters`, and commit `bun.lock` and the notices with it.
 
 The oldest Claude Code or Codex an adapter runs is in its own `package.json` (`minimumClaudeCodeVersion`,
-`minimumCodexVersion`).
+`minimumCodexVersion`). `MINIMUM_VERSION` in `crates/ar-claude` and `crates/ar-codex` is what the app asks for, and
+`make check-adapters` fails when that's older.

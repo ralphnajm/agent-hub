@@ -1647,6 +1647,7 @@ Apache License
 
 ### Apache License 2.0 (Apache-2.0)
 
+- `agent-client-protocol-schema 1.26.1`
 - `dunce 1.0.5`
 - `gpui-kit-assets 0.12.0`
 - `serial2 0.2.39`
@@ -4473,6 +4474,8 @@ THE SOFTWARE.
 - `either 1.19.0`
 - `itertools 0.11.0`
 - `itertools 0.14.0`
+- `serde_with 3.25.0`
+- `serde_with_macros 3.25.0`
 
 ````text
 Copyright (c) 2015
@@ -4741,6 +4744,7 @@ DEALINGS IN THE SOFTWARE.
 - `unicode-id 0.3.7`
 - `unicode-segmentation 1.13.3`
 - `unicode-width 0.2.3`
+- `unicode-xid 0.2.6`
 
 ````text
 Copyright (c) 2015 The Rust Project Developers
@@ -8760,6 +8764,38 @@ SOFTWARE.
 
 ### MIT License (MIT)
 
+- `darling 0.24.1`
+- `darling_core 0.24.1`
+- `darling_macro 0.24.1`
+
+````text
+MIT License
+
+Copyright (c) 2017 Ted Driggs
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+````
+
+### MIT License (MIT)
+
 - `syntect 5.3.0`
 
 ````text
@@ -9782,6 +9818,7 @@ SOFTWARE.
 ### MIT License (MIT)
 
 - `half 2.7.1`
+- `ident_case 1.0.1`
 - `linebender_resource_handle 0.1.1`
 - `str_indices 0.4.4`
 - `widestring 1.2.1`
@@ -10761,6 +10798,38 @@ THE SOFTWARE.
 The MIT License (MIT)
 
 Copyright (c) 2015 Chen Yuheng
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+````
+
+### MIT License (MIT)
+
+- `strsim 0.11.1`
+
+````text
+The MIT License (MIT)
+
+Copyright (c) 2015 Danny Guo
+Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
+Copyright (c) 2018 Akash Kurdekar
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

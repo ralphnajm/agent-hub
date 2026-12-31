@@ -1,0 +1,43 @@
+# A chat on Claude Code whose download fails says so, with a way to try again; its message stays with it. It goes on by
+# itself once the download worked, whether the user tried again or the app did. At 900px. npm is scripts/fake-npm.py.
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=700); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+# setup: "$ROOT/scripts/ui-agents.py" claude
+# setup: "$ROOT/scripts/fake-npm.py" pin "$FREE_PORT" "$XDG/npm" && touch "$XDG/npm/wrong"
+# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-npm.py" serve "$FREE_PORT" "$XDG/npm" > /dev/null 2>&1 < /dev/null &
+# env: AR_TEST_CLAUDE_SDK_PIN=$XDG_STATE_HOME/../npm/pin.json
+click Message Claude Code
+type tell me
+key Return
+within 20 text Claude Code add-on · Couldn't download it from Anthropic, through npm: it isn't the file expected
+text Try again
+settled
+shot failed
+# Stopped, it waits for the user, as after any stopped turn.
+click Stop
+notext Try again
+text Resume
+settled
+shot stopped
+click Resume
+within 20 text Claude Code add-on · Couldn't download it from Anthropic, through npm: it isn't the file expected
+sh rm "$XDG/npm/wrong" && touch "$XDG/npm/hold"
+click Try again
+text Downloading the Claude Code add-on · from Anthropic, through npm
+settled
+shot trying
+sh rm "$XDG/npm/hold"
+within 20 item OK: tell me
+notext Downloading the Claude Code add-on · from Anthropic, through npm
+entity thread "title=tell me" agent=claude state=idle
+settled
+shot answered
+# Without a connection it's tried again by the app itself.
+sh pkill -f "fake-npm.py serve $FREE_PORT "; rm -r "$CLAUDE_SDK"
+click Start a chat
+click Message Claude Code
+type once it is back
+key Return
+within 20 text Claude Code add-on · Couldn't download it from Anthropic, through npm: no connection
+sh nohup timeout 600 python3 scripts/fake-npm.py serve "$FREE_PORT" "$XDG/npm" > /dev/null 2>&1 < /dev/null &
+within 60 item OK: once it is back
+sh pkill -f "fake-npm.py serve $FREE_PORT " || true

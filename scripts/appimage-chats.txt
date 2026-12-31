@@ -1,0 +1,30 @@
+# The AppImage starts a chat on Claude Code and one on Codex, with stand-ins for both and neither Node nor Bun on PATH.
+# After `make appimage`: BIN=$PWD/target/AgentHub-<version>-x86_64.AppImage scripts/check-ui.sh scripts/appimage-chats.txt
+# A release build has no test hooks: it opens on the inbox and new chats are Hub's. The proxy keeps it off the network.
+# setup: "$ROOT/scripts/ui-agents.py" hub claude codex --stand-in
+# env: PATH=/usr/bin:/bin
+# env: https_proxy=http://127.0.0.1:1
+# env: http_proxy=http://127.0.0.1:1
+sh ! command -v node && ! command -v bun
+within 60 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id IN ('claude', 'codex') AND json_array_length(body, '$.models') > 0 => 2
+click Conversations
+click Model and effort
+click Claude Code models
+click Sonnet
+key Escape
+click Message Claude Code
+type from the appimage
+key Return
+within 20 item OK: from the appimage
+sh tr '\0' '\n' < "/proc/$(python3 scripts/agent-processes.py some | grep agent-hub-acp | head -n 1 | cut -d' ' -f1)/environ" | grep -x 'PATH=.*' | grep -v nvm
+click Start a chat
+click Model and effort
+click Codex models
+click GPT-6.1-Sol
+key Escape
+click Message Codex
+type on codex too
+key Return
+within 20 item OK: on codex too
+settled
+shot both

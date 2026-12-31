@@ -1,0 +1,33 @@
+# What was downloaded for Claude Code is there and doesn't load: it's downloaded again, once, and the chat's turn goes
+# on without another try of the user's. If that fails the chat says so, and Retry tries again. npm is scripts/fake-npm.py.
+# setup: "$ROOT/scripts/ui-agents.py" claude
+# setup: "$ROOT/scripts/fake-npm.py" pin "$FREE_PORT" "$XDG/npm" && "$ROOT/scripts/fake-npm.py" damage
+# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-npm.py" serve "$FREE_PORT" "$XDG/npm" > /dev/null 2>&1 < /dev/null &
+# env: AR_TEST_CLAUDE_SDK_PIN=$XDG_STATE_HOME/../npm/pin.json
+click Message Claude Code
+type mend it
+key Return
+within 30 item OK: mend it
+entity thread "title=mend it" agent=claude state=idle
+noitem "type":"error"
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') = 'mend it' => 1
+sh test "$(wc -l < "$XDG/npm/asked")" = 1
+noentity claude_sdk_pending
+# Again, and this time the download fails too.
+sh XDG="$XDG" python3 scripts/fake-npm.py damage && touch "$XDG/npm/wrong"
+click Start a chat
+click Message Claude Code
+type mend it again
+key Return
+within 30 item Couldn't download it from Anthropic, through npm: it isn't the file expected
+entity thread "title=mend it again" agent=claude state=failed
+text Retry
+settled
+shot failed
+sh rm "$XDG/npm/wrong"
+click Retry
+within 30 item OK: mend it again
+entity thread "title=mend it again" agent=claude state=idle
+settled
+shot mended
+sh pkill -f "fake-npm.py serve $FREE_PORT " || true

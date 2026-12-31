@@ -245,6 +245,12 @@ impl Tool {
         }
     }
 
+    /// Takes in what more is known of the call.
+    fn told_again(&mut self, call: crate::ToolCall) {
+        (self.name, self.label, self.server) = (call.name, call.label, call.server);
+        (self.kind, self.summary, self.input) = (call.kind, call.summary, call.input);
+    }
+
     /// Records the call's result.
     fn finish(&mut self, output: String, is_error: bool) {
         if self.status != ToolStatus::Denied {
@@ -630,7 +636,12 @@ impl Transcript {
     /// Records what a subagent did under the call `id` that started it.
     fn subagent_event(&mut self, id: &str, event: Event) -> Option<usize> {
         match event {
-            Event::ToolCall(call) => self.subagent(id, |run| run.calls.push(Tool::started(call))),
+            Event::ToolCall(call) => {
+                self.subagent(id, |run| match run.calls.iter_mut().rev().find(|tool| tool.id == call.id) {
+                    Some(tool) => tool.told_again(call),
+                    None => run.calls.push(Tool::started(call)),
+                })
+            }
             Event::ToolResult { id: call, output, is_error } => {
                 // A subagent's call the user was asked about also has a card of its own.
                 let asked = self.tool_index(Some(&call), None);
@@ -689,6 +700,15 @@ impl Transcript {
                 })
             }
             Event::ToolCall(call) => {
+                // More of the input of one that's shown already.
+                let open = |tool: &Tool| matches!(tool.status, ToolStatus::Running | ToolStatus::Asking(_));
+                if let Some(index) = self.tool_index(Some(&call.id), None)
+                    && let Item::Tool(tool) = &mut self.items[index]
+                    && open(tool)
+                {
+                    tool.told_again(call);
+                    return Some(index);
+                }
                 if call.kind == ToolKind::Run
                     && let Some(now) = now()
                 {
@@ -765,6 +785,7 @@ impl Transcript {
             | Event::Usage(_)
             | Event::CreditsCharged { .. }
             | Event::LimitResetApplied(_)
+            | Event::NotRewound { .. }
             | Event::PermissionMode(_)
             | Event::Steered { .. }
             | Event::ContextEntry(_)

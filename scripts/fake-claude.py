@@ -8,7 +8,8 @@ under crates/ar-claude/tests/fixtures/<version>/. It never reaches a model.
     fake-claude.py auth login       signs in the account in the folder `FAKE_CLAUDE_ACCOUNT`, as if the browser came
     fake-claude.py auth logout      back after a moment, or with `browser-stays` in it once the code `good-code` is
                                     typed; signs it out. With the folder set, `auth status` says what these left
-    fake-claude.py -p ...           a stream-json session
+    fake-claude.py --input-format stream-json ...   a stream-json session, as Anthropic's Agent SDK starts one
+                                    (behind the app's agent-hub-acp) and as the app asks it itself what it offers
     fake-claude.py -p ... -- PROMPT   with no stream-json: the one-shot request that
                                       names a chat, which answers the message's first
                                       line, or with `autoname` in it "Chat about <its
@@ -38,7 +39,9 @@ With `FAKE_CLAUDE_LOG`, each such request adds a line to that file: its process,
 process group, model and the pi-claude-code variables it got.
 
 In a session, control requests (initialize, get_settings, get_usage,
-get_context_usage) get the recorded answers under their request ids.
+get_context_usage) get the recorded answers under their request ids. What `initialize` brings (the MCP servers,
+what's added to its prompt) counts as given at launch. The conversation is kept as Claude Code keeps it, in
+`~/.claude/projects`, for the adapter to read and to go back in (`--resume-session-at`).
 As Claude Code, it has MCP servers besides the given ones: its account's
 connector (`claude.ai Demo`), unless started with `--strict-mcp-config`, and
 those of its own files (the user's and this folder's in `~/.claude.json`, and
@@ -82,6 +85,8 @@ Each user message plays a recorded turn picked by a word in it:
                        with `until stopped`, its handoff waits for an interrupt
     whoami             the reply "I am <name>.", the bot its system prompt says it is,
                        or "I am nobody's bot."
+    whatwassaid        the reply "You said: <message> / <message>.", the user's messages before it in the
+                       conversation as it stands, without those taken back
     whereami           the reply "I am in <folder>.", the folder the session runs in
     Squash-merge <branch> into <base> … pull_request "<id>" or task_complete with id "<id>"
                        (an approved review's answer, ar_tasks::sync::merge_instructions)
@@ -212,13 +217,13 @@ def answers():
 
 class Session:
     def __init__(self, args):
+        given = lambda flag: args[args.index(flag) + 1] if flag in args else None
         self.resumed = "--resume" in args
-        self.id = args[args.index("--resume") + 1] if self.resumed else str(uuid.uuid4())
+        self.id = given("--resume") or given("--session-id") or str(uuid.uuid4())
         self.cwd = os.getcwd()
+        self.transcript = Transcript(self.id, self.cwd, given("--resume-session-at"))
         # The bot the session's system prompt says it is (ar_store::bots::bot_prompt), if any.
-        prompt = args[args.index("--append-system-prompt") + 1] if "--append-system-prompt" in args else ""
-        named = re.search(r"You are (.+?), a bot in Agent Hub", prompt)
-        self.bot = named.group(1) if named else None
+        self.prompt = given("--append-system-prompt") or ""
         self.answers = answers()
         state = os.environ.get("XDG_STATE_HOME")
         self.limit_file = Path(state) / "fake-claude-limit" if state else None
@@ -231,17 +236,13 @@ class Session:
         self.refresh_failed = False
         self.refresh_always = False
         # The servers it was given at launch: a file's, or the JSON itself.
-        given = args[args.index("--mcp-config") + 1] if "--mcp-config" in args else "{}"
-        if not given.lstrip().startswith("{"):
-            given = Path(given).read_text()
-        self.servers = json.loads(given).get("mcpServers", {})
+        servers = given("--mcp-config") or "{}"
+        if not servers.lstrip().startswith("{"):
+            servers = Path(servers).read_text()
+        self.servers = json.loads(servers).get("mcpServers", {})
         self.strict = "--strict-mcp-config" in args
-        # The model, mode and subagents it was started with (a ticket's setup, ar_claude).
-        given = lambda flag: args[args.index(flag) + 1] if flag in args else None
-        self.setup = (
-            f"Model: {given('--model') or 'default'}; mode: {given('--permission-mode') or 'default'}; "
-            f"prompt: {'more' if prompt or '--agents' in args else 'its own'}."
-        )
+        # The model, mode and subagents it was started with, and the model it was switched to.
+        self.model, self.mode, self.agents = given("--model"), given("--permission-mode"), "--agents" in args
         # The settings of the launch: the same, a file's or the JSON itself.
         settings = args[args.index("--settings") + 1] if "--settings" in args else "{}"
         if not settings.lstrip().startswith("{"):
@@ -253,6 +254,7 @@ class Session:
         self.brief_limit = False
         self.buffer = b""
         self.pending = []
+        self.state = "idle"
         # Messages sent during the turn with a uuid, until taken in.
         self.queued = []
         # Set by a message with `fills`: the context is over the bot rollover threshold.
@@ -262,7 +264,32 @@ class Session:
         # Set by a message with `fills` and `badly`: the handoff ends in an error.
         self.handoff_fails = False
 
+    @property
+    def bot(self):
+        named = re.search(r"You are (.+?), a bot in Agent Hub", self.prompt)
+        return named.group(1) if named else None
+
+    @property
+    def setup(self):
+        return (f"Model: {self.model or 'default'}; mode: {self.mode or 'default'}; "
+                f"prompt: {'more' if self.prompt or self.agents else 'its own'}.")
+
     def emit(self, line):
+        if line.get("type") == "result":
+            # What the recordings leave out and the SDK counts on.
+            usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
+                     "cache_creation_input_tokens": 0}
+            line = {"usage": usage, "modelUsage": {}, "total_cost_usd": 0, "duration_ms": 1, "duration_api_ms": 1,
+                    "num_turns": 1, "permission_denials": [], "uuid": str(uuid.uuid4()), **line}
+        if self.full:
+            fill(line)
+        if line.get("type") in ("assistant", "user") and not line.get("parent_tool_use_id"):
+            # The recorded ones are the same each time.
+            line = {**line, "uuid": str(uuid.uuid4())}
+            if line["type"] == "assistant":
+                line["message"] = {"id": f"msg_{uuid.uuid4().hex}", "type": "message", "model": "claude-opus-5-5",
+                                   "usage": {"input_tokens": 1, "output_tokens": 1}, **line["message"]}
+            self.transcript.add(line)
         sys.stdout.write(json.dumps(line) + "\n")
         sys.stdout.flush()
 
@@ -487,6 +514,17 @@ class Session:
         """Answers a control request; True if it was an interrupt."""
         request_id = request.get("request_id")
         subtype = request.get("request", {}).get("subtype")
+        if subtype == "initialize":
+            self.servers = request["request"].get("mcpServers") or self.servers
+            self.prompt = request["request"].get("appendSystemPrompt") or self.prompt
+        elif subtype == "set_model":
+            self.model = request["request"].get("model")
+        elif subtype == "set_permission_mode":
+            self.mode = request["request"].get("mode")
+        elif subtype == "interrupt" and request["request"].get("cancel_queued"):
+            for message in self.queued:
+                self.lifecycle(message, "cancelled")
+            self.queued = []
         if subtype == "cancel_async_message":
             wanted = request["request"].get("message_uuid")
             found = next((message for message in self.queued if message["uuid"] == wanted), None)
@@ -519,6 +557,10 @@ class Session:
             usage["maxTokens"] = 400_000
             usage["percentage"] = 37.5
             recorded = {**recorded, "response": usage}
+        if subtype == "initialize":
+            # That it took what came with the request, which the SDK asks of it.
+            taken = {"claude_code_version": VERSION, "hooks_applied": True, "mcp_servers_applied": True}
+            recorded = {**recorded, "response": {**recorded["response"], **taken}}
         self.emit({"type": "control_response", "response": {**recorded, "request_id": request_id}})
         return subtype == "interrupt"
 
@@ -560,7 +602,7 @@ class Session:
     def end(self, text="Stopped."):
         self.emit({"type": "result", "subtype": "success", "is_error": False, "result": text,
                    "session_id": self.id, "stop_reason": "end_turn"})
-        self.emit({"type": "system", "subtype": "session_state_changed", "state": "idle", "session_id": self.id})
+        self.is_now("idle")
 
     def replay(self, name, fresh_requests=False):
         lines = load(name)
@@ -739,28 +781,55 @@ class Session:
         """A turn that leaves a command running in the background, and the turn the agent
         takes by itself when it ends, with no message to start it. The job ends after 2 s,
         or once the file `gate` is there."""
-        task = f"bg_{uuid.uuid4().hex[:8]}"
-        self.emit({"type": "system", "subtype": "task_started", "task_id": task, "task_type": "local_bash",
-                   "description": "The job", "session_id": self.id})
+        task, tool = f"bg_{uuid.uuid4().hex[:8]}", f"toolu_job_{uuid.uuid4().hex[:8]}"
+
+        def system(subtype, **more):
+            self.emit({"type": "system", "subtype": subtype, **more, "session_id": self.id, "uuid": str(uuid.uuid4())})
+
+        about = {"task_id": task, "task_type": "local_bash", "description": "The job"}
+        self.tool_use(tool, "Bash", {"command": "the-job", "description": "The job", "run_in_background": True})
+        system("background_tasks_changed", tasks=[about])
+        system("task_started", **about, tool_use_id=tool, is_backgrounded=True)
+        self.tool_result(tool, f"Command running in background with ID: {task}.")
         if leave:
             command = subprocess.Popen(["sleep", "300"], start_new_session=True, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             Path(self.cwd, "left-command.pid").write_text(str(command.pid))
         self.reply(["Started", "the", "job."], 0.01)
+        self.is_now("idle")
         if self.interrupted(0 if gate else 2):
             return None
         while gate and not os.path.exists(gate):
             if self.interrupted(0.1):
                 return None
-        self.emit({"type": "system", "subtype": "task_notification", "task_id": task, "status": "completed",
-                   "summary": "passed", "session_id": self.id})
+        system("task_updated", task_id=task, patch={"status": "completed"})
+        system("task_notification", task_id=task, tool_use_id=tool, status="completed", summary="passed")
+        system("background_tasks_changed", tasks=[])
+        self.is_now("running")
         if check:
             return self.reply(["The", "job", "passed."], 0.01, work=(1, "Checking its output.", 1))
         return self.reply(["The", "job", "passed,", "going", "on:"] + [f"step {n}." for n in range(1, 31)], 0.3)
 
+    def is_now(self, state):
+        if self.state != state:
+            self.state = state
+            self.emit({"type": "system", "subtype": "session_state_changed", "state": state, "session_id": self.id,
+                       "uuid": str(uuid.uuid4())})
+
     def turn(self, message):
+        self.is_now("running")
+        self.transcript.add(message)
+        self.play(message)
+        if message.get("uuid"):
+            self.lifecycle(message, "completed")
+        self.is_now("idle")
+
+    def play(self, message):
         text, asked, reset = what_is_asked(text_of(message))
         lowered = asked.lower()
+        # Whatever words the chat it quotes has.
+        if text.startswith(CONTINUATION):
+            return self.reply(carried_on(text).split(), 0.01)
         if quiet := quiet_review(asked):
             review, falls_back = quiet
             self.say("I am checking the work on AH-1.")
@@ -792,8 +861,6 @@ class Session:
                 return self.replay("oauth-refresh-race")
             if sign_in:
                 return self.reply(["Back", "at", "it."], 0.01)
-        if text.startswith(CONTINUATION):
-            return self.reply(carried_on(text).split(), 0.01)
         if to_planner(text):
             return self.plan(text)
         if "Reply from thread " in text and "**Checked:** the index is ready." in text:
@@ -820,6 +887,8 @@ class Session:
                 self.handoff_pause = None
             elif "gradually" in lowered:
                 self.handoff_pause = 1.5
+        if "whatwassaid" in lowered:
+            return self.reply(("You said: " + " / ".join(self.transcript.said()[:-1]) + ".").split(), 0.01)
         if "whereami" in lowered:
             return self.reply(["I", "am", "in", self.cwd + "."], 0.01)
         if "whichservers" in lowered:
@@ -915,6 +984,60 @@ class Session:
                 first = self.queued[0]
                 texts = self.take_in()
                 self.turn({**first, "message": {"role": "user", "content": "\n".join(texts)}})
+
+
+class Transcript:
+    """The conversation as Claude Code keeps it: a record a message, each naming the one before it."""
+
+    def __init__(self, session, cwd, resumes_at):
+        projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+        folder = projects / re.sub(r"[^a-zA-Z0-9]", "-", cwd)
+        # A session goes on in the folder it was started in.
+        kept = list(projects.glob(f"*/{session}.jsonl"))
+        self.path = kept[0] if kept else folder / f"{session}.jsonl"
+        self.session, self.cwd = session, cwd
+        records = self.records()
+        self.last = resumes_at or (records[-1]["uuid"] if records else None)
+
+    def records(self):
+        if not self.path.exists():
+            return []
+        # The adapter adds some of its own, which are no messages.
+        records = [json.loads(line) for line in self.path.read_text().splitlines()]
+        return [record for record in records if "uuid" in record and "message" in record]
+
+    def add(self, message):
+        kept = {key: message[key] for key in ("type", "message", "uuid", "origin") if key in message}
+        kept.setdefault("uuid", str(uuid.uuid4()))
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        record = {"parentUuid": self.last, "isSidechain": False, **kept, "timestamp": now, "userType": "external",
+                  "cwd": self.cwd, "sessionId": self.session, "version": VERSION}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "a", encoding="utf-8") as file:
+            file.write(json.dumps(record) + "\n")
+        self.last = kept["uuid"]
+
+    def said(self):
+        """The user's messages up to now, those of a branch left behind left out."""
+        records = {record["uuid"]: record for record in self.records()}
+        said, at = [], self.last
+        while at in records:
+            record = records[at]
+            content = record["message"].get("content")
+            if record["type"] == "user" and not (isinstance(content, list) and any(
+                    block.get("type") == "tool_result" for block in content)):
+                said.insert(0, text_of(record))
+            at = record["parentUuid"]
+        return said
+
+
+def fill(line):
+    """Has the requests `line` tells of take just over 150,000 tokens."""
+    event = line.get("event", {})
+    for holder in (line.get("message", {}), event.get("message", {}), event):
+        if isinstance(holder, dict) and isinstance(holder.get("usage"), dict):
+            holder["usage"].update(input_tokens=1, output_tokens=0, cache_creation_input_tokens=0,
+                                   cache_read_input_tokens=150_000, iterations=[])
 
 
 def what_is_asked(text):
@@ -1215,7 +1338,8 @@ def auth(args):
 
 
 def main():
-    args = sys.argv[1:]
+    # The SDK gives a flag its value with `=`.
+    args = [part for arg in sys.argv[1:] for part in (arg.split("=", 1) if re.match(r"--[\w-]+=", arg) else [arg])]
     if "-p" in args and "--input-format" not in args and "<first_message>" in args[-1]:
         name_chat(args)
     elif "--version" in args or "-v" in args:

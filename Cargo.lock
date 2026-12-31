@@ -129,6 +129,7 @@ name = "agent-hub"
 version = "2.0.0-alpha.2"
 dependencies = [
  "anyhow",
+ "ar-acp",
  "ar-agents",
  "ar-claude",
  "ar-claude-sdk",

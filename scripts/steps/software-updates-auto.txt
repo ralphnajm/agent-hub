@@ -5,7 +5,7 @@
 # setup: bash "$ROOT/scripts/seed-updates.sh" auto
 file $XDG/state/updates/claude-started
 sh touch "$XDG/state/updates/allow-claude"
-text Claude Code updated to 2.1.90
+text Claude Code updated to 2.1.390
 text Could not update Codex. The fake npm registry is unavailable
 sql SELECT count(*) FROM entities WHERE kind = 'software_update' AND id = 'claude' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'software_update' AND id = 'codex' => 1

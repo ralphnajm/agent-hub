@@ -314,10 +314,18 @@ minute to 1 hour when it failed in another way; once it's there it looks every h
 adapter awaits `claude_sdk::ready`, which answers at once when the SDK is there and otherwise waits for the one download
 under way or starts it, on a thread of its own; dropping the future ends its download. While the SDK isn't there, a
 `claude_sdk_pending` entity says that it's downloaded or why it couldn't be, and Settings > Models has a row for it. A
-try by itself leaves a failure said until one works, so the row doesn't flicker. Chats on Claude Code don't run through
-the adapter yet, so nothing but that row waits on it.
+try by itself leaves a failure said until one works, so the row doesn't flicker.
 
-In the UI checks the pinned version is there from the start, and `AR_TEST_CLAUDE_SDK_PIN` (debug builds) names another
+A chat or ticket on Claude Code that starts before it's there waits (`ThreadRunner::may_start`,
+[`src/runner/starting.rs`](../src/runner/starting.rs)): its messages stay in the thread's queue, not held, so a restart
+takes the wait up again, and a bar over the message box says that it's downloaded, or why it couldn't be, with Try
+again. It goes on once its own ask is answered, or once `claude_sdk_pending` is gone, whoever's try that was. The
+session holds the `Sdk`, and with it the lock (`Session::hold`). An `agent-hub-acp` that ends with 78 found the SDK
+damaged: it's downloaded again once (`claude_sdk::repaired`, one download for all that found it) and the turn's message
+goes to a new session; when that fails too, the turn does.
+
+In the UI checks the pinned version is there from the start (from the archive `adapters/fetch-sdk.sh` keeps in
+`target/`, which the app's own tests use too), and `AR_TEST_CLAUDE_SDK_PIN` (debug builds) names another
 pin, served by `scripts/fake-npm.py`.
 `cargo test -p ar-claude-sdk -- --ignored` downloads the real one and starts the adapter with it.
 
@@ -329,6 +337,7 @@ The dependencies column lists direct dependencies within this workspace.
 | --- | --- | --- |
 | [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, branches and other refs (`refs`), the commit graph (`graph`) and the search of its commits (`search`), one commit in full (`commit`), what isn't committed (`working`), changes and diffs, file indexing and path matching, finding text in files for the global search (`grep`, a `git grep` run on demand, with no index), the commands that start a repo's app as its files say (`start`), filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
+| [`ar-acp`](../crates/ar-acp) | The Agent Client Protocol client, which runs Claude Code's and Codex's sessions. See [Claude Code and Codex over ACP](#claude-code-and-codex-over-acp). | `ar-agents` |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-claude-sdk`](../crates/ar-claude-sdk) | The Claude Agent SDK, downloaded from npm by its pin, checked, unpacked and kept by version. See [The Claude Agent SDK](#the-claude-agent-sdk). | `ar-http` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
@@ -343,7 +352,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-doc`](../crates/ar-doc) | The document model behind the rich-text editor (`ui::doc_editor`): a document as a flat list of blocks (paragraphs, headings, list items, quotes, code, rules; tables, HTML and the rest ride along as source) with inline marks, read from Markdown (`parse`) and written back (`serialize`), and an `Editor`: a document with a selection, undo history, and the editing operations (typing, Markdown shortcuts, Enter, Backspace, marks, links, indent, copy and paste). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-data`, `ar-store`, `ar-tasks` |
 | [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: no agent offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-claude-sdk`, `ar-codex`, `ar-pi`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-video`, `ar-voice` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-acp`, `ar-agents`, `ar-claude`, `ar-claude-sdk`, `ar-codex`, `ar-pi`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-video`, `ar-voice` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
@@ -1116,11 +1125,11 @@ of the work live in the app's data and cache, never in the repository.
    lets the adapter resume the conversation. The runner passes model and effort selections
    when the thread has them. Otherwise the agent uses its own defaults. The runner also
    supplies the MCP servers (see [MCP servers](#mcp-servers)) and the thread's scratch directory.
-   A new session can ask Claude Code to create a worktree. The runner follows
-   workspace changes and the file viewer uses that folder.
-3. [`Session`](../crates/ar-agents/src/lib.rs) handles process I/O. The Claude adapter
-   launches `claude -p` with stream-JSON input and output and decodes output into
-   neutral events. The runner applies them to the transcript and emits changes for
+   For a new thread in a worktree the runner makes it first, whichever agent
+   works there (`ready_own_folder`). It follows workspace changes, and the file viewer
+   uses that folder.
+3. [`Session`](../crates/ar-agents/src/lib.rs) handles process I/O, and its `Protocol`
+   decodes the agent's output into neutral events. The runner applies them to the transcript and emits changes for
    chat rendering and persistence. Shared repo rules can auto-answer matching
    tool permissions. Questions and plan approval go back through the session as
    explicit prompt answers: for each question the options picked and an answer in the
@@ -1130,11 +1139,10 @@ of the work live in the app's data and cache, never in the repository.
    and send the next message. The runner carries out those steps. User messages and
    app messages such as task starts or comments share the queue. During a turn,
    a message goes at the earliest point the agent can take it in, which its
-   protocol says (`Protocol::steering`): Claude Code queues it (sent with a uuid)
-   and takes it in once its running tool calls end, reporting that with
-   `command_lifecycle` lines, and gives it back on `cancel_async_message` until
-   then; Codex takes it into the turn at once (`turn/steer`); other agents get it
-   when the turn ends. The message joins the conversation when the agent takes it
+   protocol says (`Protocol::steering`): Claude Code takes it in once its running
+   tool calls end, which the answer to its `session/prompt` says, and gives it back on
+   `$/cancel_request` until then; Codex takes it into the turn at once; other agents
+   get it when the turn ends. The message joins the conversation when the agent takes it
    in (`Event::Steered`). Until then the user's messages join into one, which the
    user can take back to edit or remove; a message the agent keeps is asked back
    for that. A failed or stopped turn holds the queue until the user
@@ -1206,6 +1214,34 @@ standing for that message.
 An agent's message can carry cards: a fenced `agent-hub-cards` block the chat draws as a widget,
 bound to the tickets and pull requests it names when it's drawn. The format, and how its actions go
 through the app's own operations, are in [Cards in messages](message-cards.md).
+
+### Claude Code and Codex over ACP
+
+A session of Claude Code or Codex is a process of `agent-hub-acp <claude|codex>`
+([`adapters/`](../adapters/README.md)), which comes with the app and runs the installed program. `agents::launch` starts
+it, and [`ar-acp`](../crates/ar-acp) speaks the Agent Client Protocol (version 2) with it. The older adapters
+(`ar-claude`, `ar-codex`) still do the rest: whether the agent is ready, what it offers before a chat starts, its usage,
+a chat's name, its files, and the edits in chats from before.
+
+- **The program.** `CLAUDE_CODE_EXECUTABLE` or `CODEX_PATH` always names it. For a Codex from npm that's the native
+  program in its package (`ar_acp::codex::native`), since the launcher needs Node. The app's Bun variables aren't passed.
+  Claude's adapter would compact a long conversation by itself after an hour idle: that's off.
+- **The folder.** The app makes a new thread's worktree. A thread from before starts in the folder it was last seen to
+  work in, such as one Claude Code made, and its session goes on there.
+- **Going back.** A checkpoint names the user's last message (`acp:<id>`), and Edit and Retry go back with
+  `session/rewind`. One from before ACP, or one the agent can't go back to (`Event::NotRewound`, as to before a
+  `/compact`), gives way to a fresh session told of the chat (`ThreadRunner::start_over`), which a line in it says.
+- **One process a session.** Codex refuses a session another process has, so the next one waits until the last has ended
+  (`ThreadRunner::let_end`).
+- **Cards.** Claude Code's input comes a field at a time as the model writes it, so a call's event can come again with
+  more, and its card changes in place. Codex's own review of a call has no card.
+- **Refusing** a call ends Codex's turn, which counts as finished.
+- **Not there:** Codex's subagents show no card, notices are only logged, and a planner's `read_only` isn't passed (no
+  planner runs on them).
+
+In the UI checks and the app's tests, `scripts/fake-claude.py` and `scripts/fake-codex.py` stand in for the programs,
+behind the real `agent-hub-acp`. They answer as the real ones were recorded to, Claude Code to Anthropic's SDK and Codex
+to its adapter. The app's tests therefore need `make adapters` first, which `make check` does.
 
 ### Agent Hub's own agent
 
@@ -2767,6 +2803,11 @@ variable. A value may refer to the app's environment as `${NAME}` or `${NAME:-de
 A chat or ticket on Claude Code or Codex has the servers the agent has itself beside the app's, and one of the app's list
 that it loads itself under the same name isn't behind the gateway a second time (`crate::mcp::own_names`). Only a
 session that must have the app's alone (`StartOptions::without_own_mcp`: a probe, a check's bot) leaves the agent's out:
+
+A session over ACP is given the servers, values included, on `agent-hub-acp`'s input as it's opened (`Acp::mcp_servers`);
+the adapter passes them on to Claude Code on its input too, and to Codex as `config.mcp_servers`. No value is in a file,
+an argument or a trace, and the servers the agent has itself stay. What the older adapters do, for the sessions they
+still run (what an agent offers, its usage):
 
 | Agent | How a session gets the servers | With `without_own_mcp`, the agent's own configuration |
 | --- | --- | --- |

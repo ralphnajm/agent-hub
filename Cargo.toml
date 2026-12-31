@@ -15,6 +15,7 @@ publish = false
 jiff.workspace = true
 anyhow.workspace = true
 semver = { version = "1.0.28", features = ["serde"] }
+ar-acp = { path = "crates/ar-acp" }
 ar-agents = { path = "crates/ar-agents" }
 ar-claude = { path = "crates/ar-claude" }
 ar-claude-sdk = { path = "crates/ar-claude-sdk" }

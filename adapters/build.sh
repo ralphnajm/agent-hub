@@ -40,5 +40,19 @@ fi
 
 case "${1:-}" in
     --licenses) install_packages; run_bun licenses.ts ;;
-    --check) install_packages; run_bun licenses.ts --check; ./check.sh "$program" ;;
+    --check)
+        install_packages
+        run_bun licenses.ts --check
+        # The app mustn't start a program that the adapters refuse.
+        for agent in claude:minimumClaudeCodeVersion:claude-agent-acp codex:minimumCodexVersion:codex-acp; do
+            IFS=: read -r crate field package <<< "$agent"
+            needs=$(sed -n "s/^ *\"$field\": \"\(.*\)\",\{0,1\}\$/\1/p" "node_modules/@agentclientprotocol/$package/package.json")
+            has=$(sed -n 's/^pub const MINIMUM_VERSION.* = (\([0-9]*\), \([0-9]*\), \([0-9]*\));$/\1.\2.\3/p' "../crates/ar-$crate/src/lib.rs")
+            if [[ -z $needs || -z $has || $(printf '%s\n' "$needs" "$has" | sort -V | head -n 1) != "$needs" ]]; then
+                echo "crates/ar-$crate: MINIMUM_VERSION is '$has', and its adapter needs '$needs' or newer." >&2
+                exit 1
+            fi
+        done
+        ./check.sh "$program"
+        ;;
 esac

@@ -185,7 +185,8 @@ impl ChatView {
         let above = gap_at_end(last, Self::turn_gap(cx));
         let thread = self.thread(cx);
         let bars = if self.shows_bars(cx) {
-            [thread.pause().is_some(), thread.retry_pending().is_some()].into_iter().filter(|shown| *shown).count()
+            let shown = [thread.pause().is_some(), thread.retry_pending().is_some(), thread.sdk_state(cx).is_some()];
+            shown.into_iter().filter(|shown| *shown).count()
         } else {
             0
         };

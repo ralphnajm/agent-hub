@@ -133,7 +133,9 @@ impl Player {
             add(&mut wrote, decoded.replies);
             for event in &decoded.events {
                 if let Event::PermissionRequest(request) = event {
-                    asked.insert(request.id.clone(), request.clone());
+                    // Known by the session's own word before the agent's id.
+                    let id = request.id.rsplit_once('-').unwrap().1.to_owned();
+                    asked.insert(id, request.clone());
                 }
             }
             events.extend(decoded.events);
@@ -589,7 +591,7 @@ fn a_message_taken_back_drops_its_turn_and_no_other() {
 }
 
 #[test]
-fn a_checkpoint_the_session_doesnt_have_is_an_error_and_sends_nothing() {
+fn a_checkpoint_the_session_doesnt_have_is_said_and_sends_nothing() {
     let mut player = recorded(CLAUDE, "rewind");
     let id = started(&player.play(&plain()));
     let agent = DetectedAgent { kind: AgentKind::Claude, path: PathBuf::new(), version: None };
@@ -611,7 +613,8 @@ fn a_checkpoint_the_session_doesnt_have_is_an_error_and_sends_nothing() {
             break;
         }
     }
-    assert_eq!(turns(&events), ["finished: Claude Code can't go back to before that message."]);
+    let not = Event::NotRewound { why: "Claude Code can't go back to before that message.".into() };
+    assert_eq!((turns(&events), events.last()), (Vec::new(), Some(&not)));
     assert!(replies.iter().all(|line| !line.contains("session/prompt")), "{replies:?}");
 }
 

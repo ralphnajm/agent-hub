@@ -17,6 +17,6 @@ copy UTF8_STRING $XDG/command
 click Found on PATH
 key ctrl+v
 within 30 file $XDG/npm/asked sdk.tgz
-within 20 file $XDG/data/agent-hub/claude-agent-sdk/0.0.1/sdk.mjs export
+within 20 file $CLAUDE_SDK/package.json claude-agent-sdk
 within 20 noentity claude_sdk_pending
 sh pkill -f "fake-npm.py serve $FREE_PORT " || true

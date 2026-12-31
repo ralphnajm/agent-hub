@@ -48,7 +48,7 @@ click Hub models
 click GPT-6.2 Sol
 shot picked
 key Escape
-click 835 795
+click Message Hub
 type go on with the parser
 key Return
 # The thread goes on with it: the same thread, from a handoff, and the ticket follows.

@@ -17,7 +17,7 @@ use ar_agents::{
 };
 use serde_json::json;
 
-use crate::calls::{Calls, Named, first_line, text};
+use crate::calls::{BASH, Calls, Named, first_line, text};
 use crate::{CHECKPOINT, error_text, quota};
 
 /// The conversation as it goes.
@@ -103,17 +103,30 @@ pub fn capabilities(commands: Vec<AvailableCommand>) -> Event {
 }
 
 /// The rule for "Always allow" on a command: the start of it the agent
-/// suggests, which it gives only in its option's words, between backticks.
+/// suggests, which it gives only in its option's words: between backticks
+/// (Codex), or as Claude Code's rule before the last word (`… and echo hi * commands`).
 pub fn command_rule(named: &Named, options: &[PermissionOption]) -> Option<AllowRule> {
     let command = named.input.get("command")?.as_str()?.trim();
-    let suggested =
-        options.iter().filter(|option| option.kind == PermissionOptionKind::AllowAlways).find_map(|option| {
-            let (start, end) = (option.name.find('`')?, option.name.rfind('`')?);
-            option.name.get(start + 1..end)
-        })?;
     // Only what the command does start with, to never allow more than was read.
-    let covers = !suggested.trim().is_empty() && command.starts_with(suggested);
-    covers.then(|| AllowRule { tool: named.name.clone(), content: Some(suggested.trim().to_owned()) })
+    let covers = |rule: &str| {
+        let start = rule.strip_suffix(" *").unwrap_or(rule).trim();
+        let rest = command.strip_prefix(start).filter(|_| !start.is_empty());
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    };
+    let always = options.iter().filter(|option| option.kind == PermissionOptionKind::AllowAlways);
+    let suggested = always.into_iter().find_map(|option| {
+        if let (Some(start), Some(end)) = (option.name.find('`'), option.name.rfind('`')) {
+            return option.name.get(start + 1..end).filter(|rule| covers(rule));
+        }
+        // The longest of the words before it that is a rule for this command.
+        let words = option.name.strip_suffix(" commands")?;
+        words.match_indices(' ').map(|(at, _)| &words[at + 1..]).find(|rule| covers(rule))
+    })?;
+    let suggested = suggested.trim();
+    // Claude Code's rule `git status:*` is told as `git status`.
+    let start = named.name == BASH && !suggested.ends_with('*') && suggested != command;
+    let content = if start { format!("{suggested}:*") } else { suggested.to_owned() };
+    Some(AllowRule { tool: named.name.clone(), content: Some(content) })
 }
 
 impl Conversation {
@@ -422,4 +435,31 @@ impl Conversation {
 fn with(mut events: Vec<Event>, more: Vec<Event>) -> Vec<Event> {
     events.extend(more);
     events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commands_rule_is_read_from_the_options_words() {
+        let rule = |command: &str, option: &str| {
+            let input = json!({ "command": command });
+            let call = json!({"toolCallId": "1", "name": "Bash", "kind": "execute", "rawInput": input});
+            let named = Calls::new(true).asked(serde_json::from_value(call).unwrap(), None).0;
+            let option = json!({"optionId": "always", "name": option, "kind": "allow_always"});
+            command_rule(&named, &[serde_json::from_value(option).unwrap()]).and_then(|rule| rule.content)
+        };
+        let both = "Yes, and allow access to tmp/ and echo hi * commands";
+        assert_eq!(rule("echo hi > /tmp/a", both).as_deref(), Some("echo hi *"));
+        assert_eq!(rule("ls", "Yes, and don't ask again for ls commands").as_deref(), Some("ls"));
+        assert_eq!(
+            rule("git status -s", "Yes, and don't ask again for git status commands").as_deref(),
+            Some("git status:*")
+        );
+        // Not what the command starts with, or only with part of a word.
+        assert_eq!(rule("git push", "Yes, and don't ask again for git status * commands"), None);
+        assert_eq!(rule("gitk", "Yes, and don't ask again for git * commands"), None);
+        assert_eq!(rule("ls", "Yes, allow all edits in demo/ during this session"), None);
+    }
 }

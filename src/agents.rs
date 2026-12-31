@@ -1,8 +1,13 @@
 //! The adapters the app drives agents with: the one place that knows which
 //! adapter speaks to each [`AgentKind`].
 
+use std::path::Path;
+
+use anyhow::Context as _;
+use ar_agents::mcp::Secret;
 use ar_agents::title::TitleRequest;
-use ar_agents::{Adapter, AgentKind, DetectedAgent, FileEdit, ModelOption, Provider};
+use ar_agents::{Adapter, AgentKind, DetectedAgent, FileEdit, ModelOption, Provider, Session, StartOptions};
+use ar_claude_sdk::Sdk;
 use ar_store::settings::Settings;
 
 mod nearest;
@@ -28,6 +33,36 @@ pub fn adapter(kind: AgentKind) -> Option<&'static dyn Adapter> {
         AgentKind::Codex => Some(&CODEX),
         AgentKind::Hub => Some(&HUB),
     }
+}
+
+/// Starts a session with `agent` in `cwd`: Claude Code and Codex over ACP, through the adapters that
+/// come with the app, and Agent Hub's own as its adapter does. Claude Code's needs the `sdk`, kept
+/// as long as the session.
+pub fn launch(agent: &DetectedAgent, cwd: &Path, options: &StartOptions, sdk: Option<Sdk>) -> anyhow::Result<Session> {
+    let name = agent.kind.name();
+    if agent.kind == AgentKind::Hub {
+        return HUB.launch(agent, cwd, options);
+    }
+    anyhow::ensure!(agent.path.is_file(), "Could not start {}", agent.path.display());
+    let adapters = ar_agents::adapters_path()
+        .with_context(|| format!("A part of Agent Hub that runs {name} is missing. Install Agent Hub again."))?;
+    let mut options = options.clone();
+    if let Some(sdk) = &sdk {
+        options.env.push((ar_acp::CLAUDE_SDK.to_owned(), Secret::new(sdk.folder.display().to_string())));
+    }
+    // The stand-ins in the app's tests, and the adapters, keep their files away from the user's own.
+    #[cfg(test)]
+    {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/adapters/tests/home");
+        std::fs::create_dir_all(home.join(".codex"))?;
+        for (name, folder) in [("HOME", home.clone()), ("CODEX_HOME", home.join(".codex"))] {
+            options.env.push((name.to_owned(), Secret::new(folder.display().to_string())));
+        }
+        options.env.push(("CLAUDE_CONFIG_DIR".to_owned(), Secret::new(home.join(".claude").display().to_string())));
+    }
+    let session = ar_acp::launch(agent, &adapters, cwd, &options)?;
+    session.hold(sdk);
+    Ok(session)
 }
 
 /// Whether the app runs `agent`: its program is there and the app can drive it.
@@ -271,7 +306,7 @@ mod tests {
         for (name, input) in [("Edit", claude), ("Edit", codex), ("edit", hub)] {
             let found = edits(name, input);
             assert_eq!(found.len(), 1, "{name} {input}");
-            assert_eq!(found[0].path, std::path::Path::new("a.txt"));
+            assert_eq!(found[0].path, Path::new("a.txt"));
             assert!(found[0].old.contains('a') && found[0].new.contains('b'), "{found:?}");
         }
         assert_eq!(edits("Bash", r#"{"command":"ls"}"#), Vec::new());

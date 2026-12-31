@@ -13,7 +13,7 @@ use super::conversations::state_mark;
 use super::parts::property_row;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use crate::runner::{ThreadRunner, retry_text};
+use crate::runner::{SdkState, ThreadRunner, retry_text};
 use crate::ui::chat::activity_word;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, RowHeight};
@@ -254,6 +254,12 @@ impl WorkspaceView {
                 error(saved.ok()?.1.last())
             }
             WorkState::Retrying => {
+                if let Some(state) = runner?.sdk_state(cx) {
+                    return Some(match state {
+                        SdkState::Downloading => "Downloading what Claude Code needs".into(),
+                        SdkState::Failed(why) => why.into(),
+                    });
+                }
                 let retry = runner?.retry_pending()?;
                 let mut text = retry_text(&retry, now());
                 text[..1].make_ascii_uppercase();

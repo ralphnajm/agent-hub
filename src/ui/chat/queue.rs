@@ -11,7 +11,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::rhythm::BAR;
 use super::{ChatView, TOOL_RADIUS};
-use crate::runner::ThreadRunner;
+use crate::runner::{SdkState, ThreadRunner};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::PassingError;
@@ -270,6 +270,69 @@ impl ChatView {
                             .ghost()
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::stop_retry))),
+                    )
+                }),
+        )
+    }
+
+    /// The bar of a thread that waits for what Agent Hub downloads for Claude Code: it goes on by
+    /// itself. A download that failed says why, with Try again.
+    pub(super) fn render_sdk(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let state = self.thread(cx).sdk_state(cx)?;
+        let theme = cx.theme().clone();
+        let (failed, title, why, color) = match state {
+            SdkState::Downloading => {
+                (false, "Downloading the Claude Code add-on", "from Anthropic, through npm".to_owned(), theme.border)
+            }
+            SdkState::Failed(why) => (true, "Claude Code add-on", why, theme.warning),
+        };
+        let label = SharedString::from(format!("{title} · {why}"));
+        let why = SharedString::from(why);
+        let mark = if failed {
+            icon(IconName::TriangleAlert, IconSize::Sm).text_color(theme.warning)
+        } else {
+            icon(IconName::Download, IconSize::Sm).text_color(theme.muted_foreground)
+        };
+        Some(
+            h_flex()
+                .id("claude-sdk")
+                .gap_2()
+                .px_3()
+                .min_h(BAR)
+                .rounded(px(TOOL_RADIUS))
+                .border_1()
+                .border_color(color)
+                .text(Text::Sm, cx)
+                .child(mark)
+                .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(title))
+                .child(
+                    div()
+                        .id("claude-sdk-why")
+                        .role(gpui::Role::Status)
+                        .aria_label(label)
+                        .flex_1()
+                        .min_w_0()
+                        // Why it failed shows whole, on a second line in a narrow window.
+                        .map(|this| if failed { this.py_1() } else { this.truncate() })
+                        .text_color(theme.muted_foreground)
+                        .child(why),
+                )
+                .when(!self.read_only(cx), |row| {
+                    row.children(failed.then(|| {
+                        Button::new("claude-sdk-retry")
+                            .icon(icon(IconName::RotateCw, IconSize::Sm))
+                            .label("Try again")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::retry_sdk)))
+                    }))
+                    .child(
+                        Button::new("claude-sdk-stop")
+                            .icon(icon(IconName::Stop, IconSize::Sm))
+                            .label("Stop")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::stop))),
                     )
                 }),
         )

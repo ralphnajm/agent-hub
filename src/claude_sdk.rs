@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, TryLockError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ar_agents::AgentKind;
 use ar_claude_sdk::{Pin, Problem, Sdk, Store};
@@ -64,6 +64,17 @@ impl Action for Record {
     }
 }
 
+/// Who the SDK is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    /// Nobody yet.
+    Background,
+    /// An agent about to start.
+    Agent,
+    /// One that found it damaged, having started at `since`.
+    Whole { since: SystemTime },
+}
+
 /// Where the SDK is kept, with one download at a time.
 struct Downloads {
     store: Store,
@@ -73,7 +84,11 @@ struct Downloads {
 static DOWNLOADS: LazyLock<Arc<Downloads>> = LazyLock::new(|| {
     let test = if cfg!(debug_assertions) { std::env::var_os(TEST_PIN) } else { None };
     let test = test.and_then(|path| Pin::parse(&std::fs::read_to_string(path).ok()?).ok());
-    let dir = ar_store::settings::data_dir().join("claude-agent-sdk");
+    #[cfg(not(test))]
+    let data = ar_store::settings::data_dir();
+    #[cfg(test)]
+    let data = fetched::data();
+    let dir = data.join("claude-agent-sdk");
     Arc::new(Downloads::new(Store::new(dir, test.unwrap_or_else(Pin::built_in), ar_http::Http::system())))
 });
 
@@ -82,23 +97,34 @@ impl Downloads {
         Self { store, downloading: Mutex::new(()) }
     }
 
-    /// The SDK, downloaded first if it isn't there. `asked` is whether someone waits for it: a try by
-    /// itself leaves a failure said until it works.
-    fn get(&self, hub: &Hub, actor: &Actor, asked: bool, stop: &dyn Fn() -> bool) -> Result<Sdk, Problem> {
+    /// Whether the folder was written after `since`.
+    fn written_since(&self, since: SystemTime) -> bool {
+        let folder = self.store.installed().and_then(|sdk| sdk.folder.metadata().ok()?.modified().ok());
+        folder.is_some_and(|written| written > since)
+    }
+
+    /// The SDK, downloaded first if it isn't there, or for one found damaged isn't newer than that.
+    /// By itself, a try leaves a failure said until it works.
+    fn get(&self, hub: &Hub, actor: &Actor, want: Want, stop: &dyn Fn() -> bool) -> Result<Sdk, Problem> {
+        let asked = want != Want::Background;
+        let there = || match want {
+            Want::Whole { since } if !self.written_since(since) => None,
+            _ => self.store.installed(),
+        };
         let record = |pending: Option<Pending>| {
             if let Err(err) = hub.apply(actor, &Record(pending)) {
                 tracing::error!("Could not save how the Claude Agent SDK stands: {err}");
             }
         };
         if asked {
-            if let Some(sdk) = self.store.installed() {
+            if let Some(sdk) = there() {
                 return Ok(sdk);
             }
             record(Some(Pending { failed: None }));
         }
         // Another download may be under way, which is this one's too.
         let Some(_downloading) = self.lock(stop) else { return Err(Problem::Stopped) };
-        if let Some(sdk) = self.store.installed() {
+        if let Some(sdk) = there() {
             record(None);
             self.store.remove_old();
             return Ok(sdk);
@@ -141,23 +167,35 @@ impl Downloads {
     }
 
     /// [`Self::get`] on a thread of its own; dropping the future ends the download it made.
-    async fn ready(self: Arc<Self>, hub: Arc<Hub>) -> Result<Sdk, Problem> {
-        let (done, wait) = async_channel::bounded(1);
+    async fn ready(self: Arc<Self>, hub: Arc<Hub>, want: Want) -> Result<Sdk, Problem> {
+        let (done, got) = async_channel::bounded(1);
         let started = std::thread::Builder::new().name("claude-sdk".into()).spawn(move || {
-            let got = self.get(&hub, &Actor::App, true, &|| done.is_closed());
-            let _ = done.try_send(got);
+            let sdk = self.get(&hub, &Actor::App, want, &|| done.is_closed());
+            let _ = done.try_send(sdk);
         });
         if let Err(err) = started {
             return Err(Problem::Disk(err.to_string()));
         }
-        wait.recv().await.unwrap_or(Err(Problem::Stopped))
+        got.recv().await.unwrap_or(Err(Problem::Stopped))
     }
 }
 
 /// The SDK for an agent about to start on Claude Code: at once when it's there, else once it's
 /// downloaded. After a failure, calling it again tries again. Keep the [`Sdk`] while the agent runs.
 pub async fn ready(hub: Arc<Hub>) -> Result<Sdk, Problem> {
-    DOWNLOADS.clone().ready(hub).await
+    DOWNLOADS.clone().ready(hub, Want::Agent).await
+}
+
+/// [`ready`] where it's there already. Looks at the disk, and never downloads.
+pub fn installed() -> Option<Sdk> {
+    #[cfg(test)]
+    fetched::fetch();
+    DOWNLOADS.store.installed()
+}
+
+/// The SDK downloaded again, for an agent that started at `since` and found it damaged.
+pub async fn repaired(hub: Arc<Hub>, since: SystemTime) -> Result<Sdk, Problem> {
+    DOWNLOADS.clone().ready(hub, Want::Whole { since }).await
 }
 
 /// What the user is told when the download failed, for the `reason` in [`Pending`] or a [`Problem`].
@@ -221,7 +259,7 @@ impl Connector for SdkConnector {
 
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
         let actor = Actor::Connector { name: CONNECTOR.to_owned() };
-        let wait = match self.downloads.get(&self.hub, &actor, false, &|| ctx.is_stopping()) {
+        let wait = match self.downloads.get(&self.hub, &actor, Want::Background, &|| ctx.is_stopping()) {
             Ok(_) => {
                 self.failures.set(0);
                 LOOK
@@ -237,6 +275,37 @@ impl Connector for SdkConnector {
 
     fn push(&self, effect: &Effect, _: &Context<'_>) -> Result<Outcome, SyncError> {
         Ok(Outcome::Rejected { message: format!("The Claude Agent SDK does not handle {}", effect.kind) })
+    }
+}
+
+/// The SDK in the app's tests.
+#[cfg(test)]
+mod fetched {
+    use std::path::{Path, PathBuf};
+
+    use ar_claude_sdk::Pin;
+
+    pub fn data() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("target/adapters/tests")
+    }
+
+    /// Has the real SDK in the tests' own data folder, for sessions with the stand-in for Claude Code.
+    pub fn fetch() {
+        static FETCHED: std::sync::Once = std::sync::Once::new();
+        FETCHED.call_once(|| {
+            let dir = data().join("claude-agent-sdk");
+            let folder = dir.join(Pin::built_in().version);
+            if folder.exists() {
+                return;
+            }
+            std::fs::create_dir_all(&dir).unwrap();
+            let next = tempfile::tempdir_in(&dir).unwrap();
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters/fetch-sdk.sh");
+            let fetched = std::process::Command::new(script).arg(next.path().join("sdk")).status().unwrap();
+            assert!(fetched.success(), "adapters/fetch-sdk.sh failed");
+            // Another run of the tests may have been first.
+            let _ = std::fs::rename(next.path().join("sdk"), &folder);
+        });
     }
 }
 
@@ -326,7 +395,7 @@ mod tests {
 
         /// A chat that starts on Claude Code.
         fn chat(&self) -> std::thread::JoinHandle<Result<Sdk, Problem>> {
-            let ready = self.downloads.clone().ready(self.hub.clone());
+            let ready = self.downloads.clone().ready(self.hub.clone(), Want::Agent);
             std::thread::spawn(|| block_on(ready))
         }
     }
@@ -419,12 +488,28 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_one_is_downloaded_again_once_for_all_that_found_it() {
+        let world = world();
+        let asked = npm(world.at, world.archive.clone(), Arc::default());
+        world.chat().join().unwrap().unwrap();
+        let program = world.dir.path().join("sdks/1.0.0/sdk.mjs");
+        std::fs::write(&program, "damaged").unwrap();
+        let since = SystemTime::now();
+        std::thread::sleep(Duration::from_millis(20));
+        for _ in 0..2 {
+            block_on(world.downloads.clone().ready(world.hub.clone(), Want::Whole { since })).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(program).unwrap(), "");
+        assert_eq!((asked.load(Ordering::SeqCst), world.pending()), (2, None));
+    }
+
+    #[test]
     fn a_chat_that_no_longer_waits_ends_its_download() {
         let world = world();
         let open = Arc::new(Mutex::new(()));
         let _held = open.lock().unwrap();
         let asked = npm(world.at, world.archive.clone(), open.clone());
-        let mut ready = Box::pin(world.downloads.clone().ready(world.hub.clone()));
+        let mut ready = Box::pin(world.downloads.clone().ready(world.hub.clone(), Want::Agent));
         assert!(ready.as_mut().poll(&mut std::task::Context::from_waker(Waker::noop())).is_pending());
         until("downloading", || asked.load(Ordering::SeqCst) == 1);
         drop(ready);

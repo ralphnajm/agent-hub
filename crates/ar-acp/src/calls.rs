@@ -8,6 +8,7 @@
 //! and the changes read from an edit stay as they were.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v2::{
@@ -23,6 +24,10 @@ pub const SHELL: &str = "Shell";
 /// Codex's file changes.
 pub const EDIT: &str = "Edit";
 
+/// What the id of a call that's no tool's starts with: Codex's own reviewer looking at one, which says
+/// how that went itself.
+const REVIEW: &str = "guardian_assessment:";
+
 /// A tool call as its patches have made it so far.
 #[derive(Debug, Clone, Default)]
 struct Call {
@@ -37,6 +42,8 @@ struct Call {
     /// The subagent's session it was made in, when it isn't the agent's own.
     child: Option<SessionId>,
     shown: bool,
+    /// The input its card has.
+    said: Option<Value>,
     ended: bool,
 }
 
@@ -101,6 +108,9 @@ impl Calls {
     /// it's one's; returns what there's to show of it now.
     pub fn update(&mut self, update: ToolCallUpdate, child: Option<&SessionId>) -> Vec<Event> {
         let id = update.tool_call_id.clone();
+        if id.0.starts_with(REVIEW) {
+            return Vec::new();
+        }
         let call = self.calls.entry(id.clone()).or_default();
         if call.ended {
             return Vec::new();
@@ -116,7 +126,12 @@ impl Calls {
             events.extend(self.show(&id));
         }
         if ended {
-            events.push(self.end(&id));
+            // Its subagents' worktrees are their own.
+            let tool = self.calls[&id].name.clone().filter(|_| self.named && self.child_of(&id).is_none());
+            let result = self.end(&id);
+            let moved = tool.and_then(|tool| moved(&tool, &result));
+            events.push(result);
+            events.extend(moved);
         }
         events
     }
@@ -148,13 +163,15 @@ impl Calls {
         *call = Call { shown: true, ended: true, ..Call::default() };
     }
 
-    /// The call's card, the first time.
+    /// The call's card, the first time, and again as more of its input comes: Claude Code's is told a
+    /// field at a time, as the model writes it.
     fn show(&mut self, id: &ToolCallId) -> Option<Event> {
         let call = self.calls.get_mut(id)?;
         let named = named(call, self.named);
-        if std::mem::replace(&mut call.shown, true) {
+        if std::mem::replace(&mut call.shown, true) && call.said.as_ref().is_none_or(|said| *said == named.input) {
             return None;
         }
+        call.said = Some(named.input.clone());
         Some(Event::ToolCall(ToolCall {
             id: id.0.to_string(),
             name: named.name,
@@ -220,6 +237,21 @@ impl Calls {
     /// The subagent's session the call `id` was made in.
     pub fn child_of(&self, id: &ToolCallId) -> Option<&SessionId> {
         self.calls.get(id)?.child.as_ref()
+    }
+}
+
+/// Where Claude Code went with `result` of its `tool`, when that's one that enters or leaves a worktree.
+fn moved(tool: &str, result: &Event) -> Option<Event> {
+    let Event::ToolResult { output, is_error: false, .. } = result else { return None };
+    match tool {
+        "EnterWorktree" => {
+            let edges = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']');
+            let words = output.split(edges).map(|word| Path::new(word.trim_end_matches(['.', ',', ':', ';'])));
+            let folder = words.filter(|word| word.is_absolute()).find(|path| path.is_dir())?;
+            Some(Event::WorkspaceChanged { folder: Some(folder.to_path_buf()) })
+        }
+        "ExitWorktree" => Some(Event::WorkspaceChanged { folder: None }),
+        _ => None,
     }
 }
 
@@ -435,6 +467,50 @@ mod tests {
             call(json!({"toolCallId": "1", "kind": "execute", "title": "gateway: tool_call", "rawInput": input}));
         assert_eq!((named.raw.as_str(), named.name.as_str()), ("mcp__gateway__tool_call", "mcp__my_mail__send"));
         assert_eq!((named.server.as_deref(), named.input), (Some("my mail").map(|_| "my_mail"), json!({"to": "ada"})));
+    }
+
+    #[test]
+    fn the_app_follows_the_agent_into_a_worktree_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut calls = Calls::new(true);
+        let mut call = |name: &str, text: &str| {
+            let update = json!({"toolCallId": name, "name": name, "title": name, "status": "completed", "rawInput": {},
+                "rawOutput": text});
+            let mut events = calls.update(serde_json::from_value(update).unwrap(), None);
+            events.split_off(2)
+        };
+        let entered = call("EnterWorktree", &format!("Created worktree at {} on branch fix.", dir.path().display()));
+        assert_eq!(entered, [Event::WorkspaceChanged { folder: Some(dir.path().to_path_buf()) }]);
+        assert_eq!(call("Bash", &dir.path().display().to_string()), []);
+        assert_eq!(call("ExitWorktree", "Back"), [Event::WorkspaceChanged { folder: None }]);
+    }
+
+    #[test]
+    fn a_card_is_told_again_as_more_of_its_input_comes() {
+        let mut calls = Calls::new(true);
+        let mut tell = |input: Value, status: &str| -> Vec<Value> {
+            let update =
+                json!({"toolCallId": "1", "name": "Edit", "kind": "edit", "status": status, "rawInput": input});
+            let shown = calls.update(serde_json::from_value(update).unwrap(), None);
+            let input = |event| match event {
+                Event::ToolCall(call) => Some(serde_json::from_str(&call.input).unwrap()),
+                _ => None,
+            };
+            shown.into_iter().filter_map(input).collect()
+        };
+        let whole = json!({"file_path": "a.rs", "old_string": "a", "new_string": "b"});
+        assert_eq!(tell(json!({}), "pending"), [] as [Value; 0]);
+        assert_eq!(tell(json!({"file_path": "a.rs"}), "pending"), [json!({"file_path": "a.rs"})]);
+        assert_eq!(tell(whole.clone(), "pending"), std::slice::from_ref(&whole));
+        assert_eq!(tell(whole, "completed"), [] as [Value; 0]);
+    }
+
+    #[test]
+    fn codexs_review_of_a_call_is_no_call() {
+        let mut calls = Calls::new(false);
+        let review = json!({"toolCallId": "guardian_assessment:1", "kind": "think", "title": "Guardian Review",
+            "status": "in_progress"});
+        assert_eq!(calls.update(serde_json::from_value(review).unwrap(), None), []);
     }
 
     #[test]

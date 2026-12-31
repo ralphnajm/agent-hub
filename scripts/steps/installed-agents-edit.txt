@@ -1,0 +1,50 @@
+# Edit and Retry on Claude Code and Codex take the last message back from the agent's own conversation: what it said is
+# gone there too. Refusing a command on Codex ends its turn, which is neither failed nor stuck.
+# setup: "$ROOT/scripts/ui-agents.py" claude codex
+click Message Claude Code
+type first
+key Return
+item OK: first
+type second
+key Return
+item OK: second
+move 1150 210
+click Edit and send again
+key ctrl+a
+type whatwassaid
+key Return
+item You said: first.
+noitem OK: second
+entity thread title=first agent=claude state=idle
+settled
+shot claude
+click Start a chat
+click Model and effort
+click Codex models
+click GPT-6.1-Sol
+key Escape
+click Message Codex
+type one
+key Return
+item OK: one
+type two
+key Return
+item OK: two
+move 1150 210
+click Edit and send again
+key ctrl+a
+type whatwassaid
+key Return
+item You said: one.
+noitem OK: two
+type now with permission
+key Return
+click Deny
+within 10 entity thread title=one agent=codex state=idle
+notext Retry
+notext Continue
+settled
+shot refused
+type and go on
+key Return
+item OK: and go on

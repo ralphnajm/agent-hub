@@ -14,7 +14,7 @@ within 20 textmatch Claude Code add-on not downloaded\. Couldn't download it fro
 text Try the add-on again
 settled
 shot failed-again
-nofile $XDG/data/agent-hub/claude-agent-sdk/0.0.1/sdk.mjs
+nofile $CLAUDE_SDK/sdk.mjs
 # It waits for a slow npm, and what it comes to takes the failure's place.
 sh rm "$XDG/npm/wrong" && touch "$XDG/npm/hold"
 click Try the add-on again
@@ -24,7 +24,7 @@ sh rm "$XDG/npm/hold"
 within 20 text Claude Code add-on downloaded
 notext Claude Code add-on not downloaded. Couldn't download it from Anthropic, through npm: it isn't the file expected
 notext Try the add-on again
-file $XDG/data/agent-hub/claude-agent-sdk/0.0.1/sdk.mjs export
+within 10 file $CLAUDE_SDK/package.json claude-agent-sdk
 settled
 shot downloaded
 sh pkill -f "fake-npm.py serve $FREE_PORT " || true

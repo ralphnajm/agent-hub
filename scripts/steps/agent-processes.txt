@@ -1,0 +1,55 @@
+# No process of an agent is left once its chat is stopped and marked done, deleted in the middle of a turn, or the app
+# quits: neither agent-hub-acp nor the Claude Code or Codex it runs.
+# setup: "$ROOT/scripts/ui-agents.py" claude codex
+click Message Claude Code
+type go slow
+key Return
+item slowly: step 1.
+sh test "$(python3 scripts/agent-processes.py some | wc -l)" = 2
+# Stopped, the chat keeps its session for the next message; deleted, nothing of it stays.
+key Escape
+item "type":"notice","text":"Stopped"
+type whatwassaid
+key Return
+item You said: go slow.
+rclick 180 146
+text Delete
+key Up Return
+click Delete
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'thread' => 0
+sh python3 scripts/agent-processes.py none
+# On Codex, deleted in the middle of its turn.
+click Start a chat
+click Model and effort
+click Codex models
+click GPT-6.1-Sol
+key Escape
+click Message Codex
+type go slow
+key Return
+item slowly: step 1.
+sh test "$(python3 scripts/agent-processes.py some | wc -l)" = 2
+rclick 180 146
+text Delete
+key Up Return
+click Delete
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'thread' => 0
+sh python3 scripts/agent-processes.py none
+# The app quits with both at work.
+click Start a chat
+click Message Claude Code
+type go slow
+key Return
+item slowly: step 1.
+click Start a chat
+click Model and effort
+click Codex models
+click GPT-6.1-Sol
+key Escape
+click Message Codex
+type then slow too
+key Return
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.state') = 'running' => 2
+sh python3 scripts/agent-processes.py some > "$XDG/before" && test "$(wc -l < "$XDG/before")" = 4
+restart
+sh while read -r pid _; do if kill -0 "$pid" 2> /dev/null; then echo "$pid is left"; exit 1; fi; done < "$XDG/before"

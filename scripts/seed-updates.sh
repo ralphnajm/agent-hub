@@ -11,7 +11,7 @@ mkdir -p "$updates" "$HOME/.local/bin" "$HOME/.claude" "$claude_versions" "$node
 printf '%s\n' '{"autoUpdatesChannel":"stable"}' >"$HOME/.claude/settings.json"
 printf '%s\n' "$ROOT/scripts/fake-claude.py" >"$updates/claude-fixture"
 printf '%s\n' 0.110.0 >"$updates/codex-installed"
-cat >"$claude_versions/2.1.88" <<'CLAUDE'
+cat >"$claude_versions/2.1.388" <<'CLAUDE'
 #!/bin/bash
 set -euo pipefail
 state="$XDG_STATE_HOME/updates"
@@ -27,12 +27,12 @@ case ${1:-} in
             sleep 0.1
         done
         [ -f "$state/allow-claude" ]
-        cp "$0" "$HOME/.local/share/claude/versions/2.1.90"
-        ln -sfn ../share/claude/versions/2.1.90 "$HOME/.local/bin/claude"
+        cp "$0" "$HOME/.local/share/claude/versions/2.1.390"
+        ln -sfn ../share/claude/versions/2.1.390 "$HOME/.local/bin/claude"
         ;;
     *)
         # The version installed by the update has a model more.
-        [ "$(basename "$(readlink -f "$0")")" = 2.1.88 ] || export AR_FAKE_CLAUDE_NEW_MODEL=Nova
+        [ "$(basename "$(readlink -f "$0")")" = 2.1.388 ] || export AR_FAKE_CLAUDE_NEW_MODEL=Nova
         exec "$(cat "$state/claude-fixture")" "$@"
         ;;
 esac
@@ -59,8 +59,8 @@ fi
 printf '%s\n' 0.111.0 >"$state/codex-installed"
 NPM
 printf '#!/bin/sh\nexit 1\n' >"$node_prefix/bin/node"
-chmod +x "$claude_versions/2.1.88" "$codex_package/codex.js" "$node_prefix/bin/"{node,npm}
-ln -s ../share/claude/versions/2.1.88 "$HOME/.local/bin/claude"
+chmod +x "$claude_versions/2.1.388" "$codex_package/codex.js" "$node_prefix/bin/"{node,npm}
+ln -s ../share/claude/versions/2.1.388 "$HOME/.local/bin/claude"
 ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$node_prefix/bin/codex"
 
 python3 - "$XDG/config/agent-hub/settings.json" "$node_prefix" "$updates" "${1:-available}" <<'PYTHON'
@@ -86,7 +86,7 @@ if mode != "auto":
     data = json.loads(file.read_text())
     data.setdefault("general", {})["auto_update_agents"] = False
     file.write_text(json.dumps(data))
-(updates / "claude-stable").write_text("2.1.90" if offers else "2.1.88")
+(updates / "claude-stable").write_text("2.1.390" if offers else "2.1.388")
 (updates / "claude-latest").write_text("9.0.0")
 (updates / "codex").write_text(json.dumps({"version": "0.111.0" if offers else "0.110.0"}))
 release = {

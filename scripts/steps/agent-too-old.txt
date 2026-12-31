@@ -1,0 +1,29 @@
+# A Claude Code older than Agent Hub runs says so where its models are picked: in a chat's picker, and in a ticket's Run
+# menu, where it can't be picked. The chat's own notice says the versions.
+# setup: "$ROOT/scripts/ui-agents.py" hub claude --stand-in
+# env: AR_FAKE_CLAUDE_VERSION=2.1.300
+# env: AR_FAKE_CLAUDE_FIXTURES=$PWD/crates/ar-claude/tests/fixtures/2.1.332
+within 30 sql SELECT json_extract(body, '$.readiness') LIKE '%2.1.327%' FROM entities WHERE kind = 'agent_offer' AND id = 'claude' => 1
+click Model and effort
+click Claude Code models
+text Update Claude Code to 2.1.327 or newer
+settled
+shot chat
+key Escape
+click Tickets
+text Display options
+click New ticket
+text Ticket title
+type Write the notes
+key ctrl+Return
+click AH-1 Write the notes
+text Leave a comment…
+key r
+text Run with GPT-6.2 Sol
+click Claude Code
+text Update Claude Code to 2.1.327 or newer
+notext Checking the models…
+settled
+shot ticket
+click Update Claude Code to 2.1.327 or newer
+entity task id=t1 status=to_do agent=null

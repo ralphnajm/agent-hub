@@ -65,7 +65,10 @@ use crate::app_usage::Wait;
 use crate::usage::UsageBook;
 
 mod commands;
+mod starting;
 use commands::Commands;
+pub use starting::SdkState;
+use starting::{First, SdkWait};
 
 /// Paused runners share one pace for automatic recovery, across repos and agents.
 #[derive(Default)]
@@ -251,6 +254,14 @@ pub struct ThreadRunner {
     /// got into it, for the next message to bring along.
     unheard: Unheard,
     session: Option<Session>,
+    /// Open until the session before, which ends in the background, has ended.
+    ending: Option<async_channel::Receiver<()>>,
+    /// Set while Claude Code can't start without what's downloaded for it.
+    sdk: Option<SdkWait>,
+    /// Where the session just started goes back to, and when it started, until its first message.
+    just_started: Option<(Option<String>, std::time::SystemTime)>,
+    /// That message, until the agent of a session over ACP has it.
+    first: Option<First>,
     pub transcript: Transcript,
     delivery: Delivery,
     /// The user's last message sent in this run of the app, with its files, to retry it.
@@ -710,6 +721,10 @@ impl ThreadRunner {
             unsaved_entries: Vec::new(),
             unheard: Unheard::default(),
             session: None,
+            ending: None,
+            sdk: None,
+            just_started: None,
+            first: None,
             transcript,
             delivery,
             last_sent: None,
@@ -1220,7 +1235,7 @@ impl ThreadRunner {
             let idle = self.stopping || self.handoff.is_some();
             return if idle { ThreadState::Idle } else { ThreadState::Running };
         }
-        if self.retry.is_some() {
+        if self.retry.is_some() || self.sdk.is_some() {
             return ThreadState::Retrying;
         }
         // Its message is sent: it waits only for the sign-in to be renewed by another run.
@@ -1553,7 +1568,7 @@ impl ThreadRunner {
             let stored = crate::data::database().read(|read| thread_data::context(read, &self.id, format));
             match stored.map_err(|err| format!("The conversation couldn't be read: {err}"))? {
                 Some(stored) => (entries, heard) = (stored.entries, stored.heard),
-                None => self.start_over(cx),
+                None => drop(self.start_over("its stored conversation couldn't be read", cx)),
             }
         }
         // What came since is at hand, unless the last turn alone was longer than that.
@@ -1568,15 +1583,15 @@ impl ThreadRunner {
 
     /// Gives up the agent's own conversation, which can't be gone on from: the
     /// next session is a fresh one, told of the chat as an agent taking the
-    /// thread over is, and the chat says so.
-    fn start_over(&mut self, cx: &mut Context<Self>) {
+    /// thread over is, and the chat says so, and why (`reason`). Returns what it's told.
+    fn start_over(&mut self, reason: &str, cx: &mut Context<Self>) -> String {
         let name = self.agent_kind().map_or("The agent", AgentKind::name).to_owned();
-        tracing::warn!(thread = %self.id, "The agent's stored conversation can't be used; starting over from the chat");
+        tracing::warn!(thread = %self.id, reason, "The agent's conversation can't be used; starting over from the chat");
         self.load_all(cx);
         let mark = Continued {
             with: format!("a fresh {name} session"),
             from: name,
-            reason: Some("its stored conversation couldn't be read".into()),
+            reason: Some(reason.to_owned()),
             previous: None,
         };
         let handoff = self.handoff_for(&mark, None, cx);
@@ -1585,12 +1600,13 @@ impl ThreadRunner {
         let at = self.transcript.items.len();
         self.transcript.items.push(Item::FreshSession {
             bot: String::new(),
-            handoff: Some(handoff),
+            handoff: Some(handoff.clone()),
             at: Some(now()),
             continued: Some(mark),
         });
         self.changed(at, cx);
         cx.emit(SaveThread);
+        handoff
     }
 
     /// What a new session that takes the thread over is told of it, from the
@@ -1727,6 +1743,12 @@ impl ThreadRunner {
         {
             bot.set_agent(kind, Some(id.to_owned()), None);
         }
+        // What waited for Claude Code goes to an agent that waits for nothing.
+        if self.sdk.is_some() && self.agent_kind() != Some(AgentKind::Claude) {
+            self.sdk = None;
+            let steps = self.delivery.release();
+            self.run(steps, cx);
+        }
         cx.notify();
     }
 
@@ -1803,7 +1825,13 @@ impl ThreadRunner {
             cards: Vec::new(),
             pauses: Vec::new(),
         };
-        let steps = self.delivery.deliver_first(message);
+        let steps = if self.sdk.is_some() {
+            // It joins what waits already.
+            self.retry_sdk(cx);
+            self.delivery.deliver(message)
+        } else {
+            self.delivery.deliver_first(message)
+        };
         self.wait.ask(Instant::now());
         let started = self.run(steps, cx);
         if !started {
@@ -1852,7 +1880,7 @@ impl ThreadRunner {
     /// Whether the waiting messages are held, after a failed or stopped turn,
     /// until the user resumes or sends a message.
     pub fn is_held(&self) -> bool {
-        self.delivery.is_paused()
+        self.delivery.is_paused() && self.sdk.is_none()
     }
 
     /// Lets what waits go again after a stopped turn held it, as a new
@@ -1891,6 +1919,12 @@ impl ThreadRunner {
                 retry_text(&retry, now())
             ));
         }
+        if self.sdk.is_some() {
+            return Some(
+                "Your message waits: Agent Hub is downloading what Claude Code needs to start. It goes by itself then."
+                    .to_owned(),
+            );
+        }
         if !self.delivery.is_paused() {
             return None;
         }
@@ -1908,6 +1942,7 @@ impl ThreadRunner {
     /// Takes back a waiting review answer.
     pub fn take_waiting(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Queued> {
         let (message, steps) = self.delivery.take(id);
+        self.forget_sdk_if_idle();
         self.run(steps, cx);
         message
     }
@@ -1916,6 +1951,7 @@ impl ThreadRunner {
     /// edit it: it leaves the queue until it's sent again.
     pub fn take_user_waiting(&mut self, cx: &mut Context<Self>) -> Option<Queued> {
         let (message, steps) = self.delivery.take_user();
+        self.forget_sdk_if_idle();
         self.run(steps, cx);
         message
     }
@@ -2353,6 +2389,18 @@ impl ThreadRunner {
             }
             return;
         }
+        // The agent's usage can say when it resets only after the turn it refused.
+        if pause.until.is_none()
+            && let (Some(book), Some(plan)) = (UsageBook::global(cx), self.usage_plan())
+            && let Some(until) = book.read(cx).status(plan).and_then(|status| status.limited_until(now))
+            && until > now
+        {
+            self.pause = Some(Pause { until: Some(until), ..pause });
+            self.arm_pause(cx);
+            cx.emit(SaveThread);
+            cx.notify();
+            return;
+        }
         if self.ready_after_limit(&pause, now, cx) {
             if !self.has_limit_work(&pause) {
                 self.resume_after_limit(false, cx);
@@ -2583,6 +2631,7 @@ impl ThreadRunner {
         self.finish_routing_turn(false, cx);
         self.stop_listening();
         self.session = None;
+        (self.sdk, self.first) = (None, None);
         self.handoff = None;
         self.stopping = false;
         self.interrupted = false;
@@ -3047,6 +3096,9 @@ impl ThreadRunner {
         }
         let mut asked_gate = false;
         while let Some(step) = steps.pop_front() {
+            if matches!(step, Step::Start) && !self.may_start(&mut steps, cx) {
+                break;
+            }
             if matches!(step, Step::Start | Step::Send(_)) && !std::mem::replace(&mut asked_gate, true) {
                 match self.agent_kind().map(|kind| agents::runs_on(kind, self.turn_plan(cx))) {
                     Some(kind) if !crate::sign_in::admit(kind, cx) => {
@@ -3316,6 +3368,7 @@ impl ThreadRunner {
         // A turn starting ends any usage pause: the agent takes work again.
         self.end_pause(cx);
         let mut changed = self.transcript.items.len();
+        self.note_first(&text, &attachments, changed);
         if message.origin == Origin::Handoff {
             // What a bot wrote for its fresh session starts that session's first turn
             // without showing as a message: the (hidden) fresh session item holds it.
@@ -3364,7 +3417,8 @@ impl ThreadRunner {
     pub fn save_queue(&mut self) {
         self.save_notices();
         let pending: Vec<&Queued> = self.delivery.pending().collect();
-        let held = self.delivery.is_paused();
+        // What waits for the SDK goes on by itself, after a restart too.
+        let held = self.is_held();
         let (saved, was_held) = &self.saved_queue;
         let mut actions = Vec::new();
         // A message the user's next one joined is saved again, as it is now.
@@ -3436,15 +3490,25 @@ impl ThreadRunner {
         {
             tracing::error!("Could not make the chat's folder {}: {err}", folder.display());
         }
-        // The app's own agent works where the app says, and nowhere else.
         let own = agent.kind == AgentKind::Hub;
-        if own && let Err(error) = self.ready_own_folder(message, cx) {
+        if let Err(error) = self.ready_own_folder(message, cx) {
             let changed = self.push_error(error.clone());
             self.changed(changed, cx);
             cx.emit(ThreadEvent::Failed { error });
             return false;
         }
-        let launch_in = self.session_folder.as_deref().filter(|folder| folder.is_dir()).unwrap_or(&self.cwd);
+        // A checkpoint from before the agent ran over ACP names nothing it knows there.
+        if !own && self.resume_at.as_deref().is_some_and(|at| !ar_acp::is_checkpoint(at)) {
+            self.resume_at = None;
+            let _ = self.start_over("it couldn't go back to before that message", cx);
+            self.unheard = Unheard::of(&self.transcript.items);
+        }
+        // One from before the app made the worktrees is where it was last seen to work.
+        let seen = (!own).then(|| self.folder.read(cx).path().to_path_buf());
+        let launch_in = [self.session_folder.clone(), restored.clone(), seen];
+        let launch_in = launch_in.into_iter().flatten().find(|folder| folder.is_dir());
+        let launch_in = launch_in.unwrap_or_else(|| self.cwd.clone());
+        let launch_in = launch_in.as_path();
         // A bot's sessions get the bot's tools, and start knowing who it is; an agent working
         // for a bot gets none to ask for a review: it completes, and the bot opens the review.
         let role = if self.bot.is_some() {
@@ -3528,8 +3592,6 @@ impl ThreadRunner {
             env: crate::bot_keys::session_env(self.bot.as_ref().map(|bot| bot.id.as_str()), self.app_socket.as_deref()),
             data_dir: own.then(|| ar_store::settings::data_dir().join("pi")),
             extra_dirs: std::iter::once(scratch).chain(self.bot.as_ref().map(|bot| bot.store.home(&bot.id))).collect(),
-            worktree: (self.in_worktree && self.transcript.session_id.is_none())
-                .then(|| worktree_name(&self.id, message)),
             resume_at: self.resume_at.take(),
             context,
             read_only: self.planner,
@@ -3547,7 +3609,9 @@ impl ThreadRunner {
             let names = as_it_is.then(|| crate::mcp::own_names(adapter, launch_in));
             crate::mcp::for_thread(&mut options, &crate::data::hub(cx), &self.owner(cx), names.as_deref());
         }
-        match adapter.launch(&agent, launch_in, &options) {
+        let sdk = if agent.kind == AgentKind::Claude { crate::claude_sdk::installed() } else { None };
+        self.just_started = (!own).then(|| (options.resume_at.clone(), std::time::SystemTime::now()));
+        match agents::launch(&agent, launch_in, &options, sdk) {
             Ok(session) => {
                 // What the user always allows in the repo is answered without asking.
                 session.follow_policy(self.policy.clone());
@@ -3585,9 +3649,9 @@ impl ThreadRunner {
         }
     }
 
-    /// Has the folder the app's own agent works in ready before its session
-    /// starts: a new thread's worktree made, and recorded with the thread at
-    /// once. An error rather than the main checkout when there's none.
+    /// Has the folder the agent works in ready before its session starts: a new
+    /// thread's worktree made, and recorded with the thread at once. An error
+    /// rather than the main checkout when there's none.
     fn ready_own_folder(&mut self, message: &str, cx: &mut Context<Self>) -> Result<(), String> {
         if self.in_worktree && self.transcript.session_id.is_none() {
             // A thread that's handed over has its title to be named from, not the handoff.
@@ -3719,6 +3783,9 @@ impl ThreadRunner {
             self.running_plan = self.agent_kind().and_then(|kind| kind.plan(Some(model)));
         }
         // The agent answers about its context once it's ready, and after each turn.
+        if self.starts_over(&event, cx) {
+            return;
+        }
         if let Event::WorkspaceChanged { folder } = &event {
             cx.emit(MoveWorkspace(folder.clone()));
         }
@@ -4555,8 +4622,9 @@ impl ThreadRunner {
         // The old session ends, asked to finish; its exit isn't news, so stop listening first.
         self.stop_listening();
         if let Some(session) = self.session.take() {
-            cx.background_spawn(async move { session.shutdown(SHUTDOWN_GRACE) }).detach();
+            self.let_end(session, cx);
         }
+        (self.sdk, self.first) = (None, None);
         self.delivery.ended();
         // Nothing of it goes on later: not its pause, nor a turn to pick up after a restart.
         self.end_pause(cx);
@@ -4892,6 +4960,9 @@ impl ThreadRunner {
             cx.notify();
             return;
         }
+        if self.stop_waiting_for_sdk(note.clone(), cx) {
+            return;
+        }
         if self.restart_message.is_some() {
             self.forget_restart();
             cx.emit(SaveThread);
@@ -4938,8 +5009,9 @@ impl ThreadRunner {
             self.transcript.busy = false;
         }
         self.commands.end();
+        (self.sdk, self.first) = (None, None);
         if let Some(session) = self.session.take() {
-            cx.background_spawn(async move { session.shutdown(SHUTDOWN_GRACE) }).detach();
+            self.let_end(session, cx);
         }
         cx.notify();
     }
@@ -4952,6 +5024,7 @@ impl ThreadRunner {
         self.stream_save = None;
         // Session's drop stops the supervised process group synchronously.
         self.session = None;
+        (self.sdk, self.first) = (None, None);
         let _ = self.delivery.stopped();
         self.delivery.ended();
         self.background_work = 0;
@@ -6548,7 +6621,7 @@ mod handoff_tests {
         );
         assert_eq!(lines[3], first_reply);
         // What was sent during the handoff reached the fresh session, after the handoff.
-        assert_eq!(lines[4..6], ["User: and the tests?", "Task: t1 (Index the docs) is done"]);
+        assert_eq!(lines[4..6], ["User: and the tests?", "Task: t1 (Index the docs) is done"], "{lines:#?}");
         assert_eq!(lines[6], "Agent: OK: and the tests? t1 (Index the docs) is done");
         assert_eq!(lines.len(), 7);
         assert!(bench.read(|runner| runner.waiting().is_empty() && !runner.is_held()));
@@ -8698,6 +8771,177 @@ mod continue_tests {
         for (agent, [threads, items, edits, longest]) in counts {
             eprintln!("{agent}: {threads} threads, {items} items, {edits} edits, longest handoff {longest}");
         }
+    }
+
+    /// The user's last message but one is taken back and `text` sent in its place.
+    fn edit(bench: &mut Bench, text: &str) {
+        let at = bench.read(|runner| {
+            let users = |item: &Item| matches!(item, Item::User { .. });
+            let mut found = runner.transcript.items.iter().enumerate().filter(|(_, item)| users(item)).rev();
+            found.nth(1).unwrap().0
+        });
+        let taken = bench.runner.update(&mut bench.cx, |runner, cx| runner.rewind(at, cx));
+        assert!(taken.is_some());
+        bench.send(text);
+    }
+
+    #[test]
+    fn an_edited_message_drops_what_followed_from_the_agents_conversation_too() {
+        for agent in [AgentKind::Claude, AgentKind::Codex] {
+            let mut bench = Bench::new(agent, "");
+            for text in ["one", "two", "three"] {
+                bench.send(text);
+                bench.wait("the reply", |runner| answered(runner, &format!("OK: {text}")));
+            }
+            let session = bench.session_id();
+            edit(&mut bench, "whatwassaid");
+            bench.wait("the next reply", |runner| answered(runner, "You said: one."));
+            assert_eq!(bench.session_id(), session, "{}", agent.name());
+            assert_eq!(bench.lines(), ["User: one", "Agent: OK: one", "User: whatwassaid", "Agent: You said: one."]);
+        }
+    }
+
+    #[test]
+    fn a_message_the_agent_cant_go_back_to_starts_a_fresh_session_told_of_the_chat() {
+        // From before ACP, and one its conversation doesn't have.
+        for (agent, checkpoint) in [
+            (AgentKind::Claude, "5e2d9c1a-7b3f-4e8a-9c6d-1f0a2b3c4d5e"),
+            (AgentKind::Codex, "01a23152-d8f2-72d0-b79f-4c9af42c163d"),
+            (AgentKind::Claude, "acp:gone"),
+            (AgentKind::Codex, "acp:gone"),
+        ] {
+            let mut bench = Bench::new(agent, "");
+            for text in ["one", "two", "three"] {
+                bench.send(text);
+                bench.wait("the reply", |runner| answered(runner, &format!("OK: {text}")));
+            }
+            let session = bench.session_id();
+            bench.runner.update(&mut bench.cx, |runner, _| {
+                if let Item::User { rewind, .. } = &mut runner.transcript.items[2] {
+                    *rewind = Some(Rewind::After(checkpoint.into()));
+                }
+            });
+            edit(&mut bench, "two again");
+            bench.wait("the fresh session's reply", |runner| {
+                !runner.is_busy() && answered(runner, &format!("Carrying on after {}", agent.name()))
+            });
+            assert_ne!(bench.session_id(), session);
+            let lines = bench.lines();
+            assert_eq!(lines[..2], ["User: one", "Agent: OK: one"], "{lines:#?}");
+            assert!(lines[2].contains("it couldn't go back to before that message"), "{lines:#?}");
+            assert_eq!((lines[3].as_str(), lines.len()), ("User: two again", 5), "{lines:#?}");
+            let handoff = bench.handoff();
+            assert!(handoff.contains("User: one") && !handoff.contains("three"), "{handoff}");
+            // It goes on from there as any other.
+            bench.send("four");
+            bench.wait("the next reply", |runner| answered(runner, "OK: four"));
+        }
+    }
+
+    #[test]
+    fn codex_goes_on_in_its_session_once_the_process_before_has_ended() {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        bench.send("one");
+        bench.wait("the reply", |runner| answered(runner, "OK: one"));
+        let session = bench.session_id();
+        bench.runner.update(&mut bench.cx, ThreadRunner::end_session);
+        bench.send("whatwassaid");
+        bench.wait("the next reply", |runner| answered(runner, "You said: one."));
+        assert_eq!(bench.session_id(), session);
+    }
+
+    #[test]
+    fn a_program_that_doesnt_start_is_said_once() {
+        for agent in [AgentKind::Claude, AgentKind::Codex] {
+            let mut bench = Bench::new(agent, "");
+            bench.runner.update(&mut bench.cx, |runner, _| runner.agents[runner.active].path = "/bin/false".into());
+            bench.send("one");
+            bench.wait("the failure", |runner| runner.state() == ThreadState::Failed);
+            // Nothing should follow, which can't be waited for.
+            std::thread::sleep(Duration::from_millis(500));
+            bench.cx.run_until_parked();
+            let lines = bench.lines();
+            assert_eq!(lines.iter().filter(|line| line.starts_with("Error")).count(), 1, "{lines:#?}");
+            assert!(bench.read(ThreadRunner::can_retry));
+        }
+    }
+
+    #[test]
+    fn a_call_refused_on_codex_ends_the_turn_as_finished() {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        bench.send("with permission");
+        let asking = |runner: &ThreadRunner| {
+            let id = runner.transcript.requests().next()?.id.clone();
+            Some(runner.transcript.asking(&id)?.0)
+        };
+        bench.wait("the question", |runner| asking(runner).is_some());
+        let index = bench.read(asking).unwrap();
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.answer(index, false, cx));
+        bench.wait("the end", |runner| !runner.is_busy());
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
+        assert!(bench.read(|runner| !runner.is_interrupted() && !runner.can_retry()));
+        bench.send("something else");
+        bench.wait("the reply", |runner| answered(runner, "OK: something else"));
+    }
+
+    /// Every open thread of a real database that's still Claude Code's or Codex's goes on in its own
+    /// session, with the stand-ins and in folders of the test's own, and an edit of an old message
+    /// starts a fresh one: `AGENT_HUB_DB_COPY=<copy> cargo test --bin agent-hub open_threads_of_a_real --
+    /// --ignored --nocapture`. On a copy, never the live one.
+    #[test]
+    #[ignore = "needs a copy of a real database"]
+    fn open_threads_of_a_real_database_go_on_over_acp() {
+        let path = PathBuf::from(std::env::var_os("AGENT_HUB_DB_COPY").expect("AGENT_HUB_DB_COPY names a copy"));
+        let threads = ar_data::Hub::read_file(&path, thread_data::all).unwrap();
+        let bots = ar_data::Hub::read_file(&path, ar_store::bots::all).unwrap();
+        let mut counts = std::collections::BTreeMap::<&str, [usize; 2]>::new();
+        for thread in threads {
+            let meta = thread.meta;
+            let (agent, session) = (meta.agent, meta.session_id.clone());
+            if agent == AgentKind::Hub
+                || meta.state == ThreadState::Done
+                || session.is_none()
+                || bots.iter().any(|bot| bot.thread == meta.id)
+            {
+                continue;
+            }
+            let items =
+                ar_data::Hub::read_file(&path, |read| thread_data::transcript(read, &meta.id, 0..1_000_000_000))
+                    .unwrap();
+            let mut bench = Bench::new(agent, "");
+            let agents = bench.read(|runner| runner.agents.clone());
+            bench.runner.update(&mut bench.cx, |runner, _| {
+                runner.id.clone_from(&meta.id);
+                runner.transcript.items = items;
+            });
+            let meta = ThreadMeta {
+                state: ThreadState::Idle,
+                paused: None,
+                retry: None,
+                resume_on_start: false,
+                workspace: None,
+                session_folder: None,
+                // A bot's is only read.
+                participants: Participants::default(),
+                ..meta
+            };
+            bench.reload(Some(meta), agents);
+            bench.send("hello again");
+            bench.wait("the reply", |runner| !runner.is_busy() && answered(runner, "OK: hello again"));
+            assert_eq!(bench.session_id(), session);
+            let [went_on, fresh] = counts.entry(agent.name()).or_default();
+            *went_on += 1;
+            // Its first message over ACP has a checkpoint of the old adapter before it.
+            let at = bench.read(|runner| runner.transcript.last_message_index()).unwrap();
+            if bench.runner.update(&mut bench.cx, |runner, cx| runner.rewind(at, cx)).is_some() {
+                bench.send("hello instead");
+                bench.wait("the reply", |runner| !runner.is_busy() && answered(runner, "Carrying on after"));
+                assert_ne!(bench.session_id(), session);
+                *fresh += 1;
+            }
+        }
+        eprintln!("{counts:?} (went on in their session, started a fresh one on an edit)");
+        assert!(!counts.is_empty());
     }
 
     #[test]

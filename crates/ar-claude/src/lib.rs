@@ -29,9 +29,9 @@ use ar_agents::{
 };
 use ar_agents::{Choice, FileEdit, Prompt, PromptAnswer, Question, ToolCall};
 
-/// The oldest Claude Code the adapter speaks to; it's tested with the
-/// version its fixtures were recorded from (`tests/fixtures/`).
-pub const MINIMUM_VERSION: (u32, u32, u32) = (2, 1, 0);
+/// The oldest Claude Code the app runs: the oldest its ACP adapter does
+/// (`minimumClaudeCodeVersion` in its `package.json`, which `adapters/build.sh --check` compares).
+pub const MINIMUM_VERSION: (u32, u32, u32) = (2, 1, 327);
 
 /// Claude Code, as the app drives it.
 #[derive(Debug, Default)]
@@ -1364,8 +1364,8 @@ mod tests {
         let signed_in = fake_cli(dir.path(), r#"{"loggedIn": true, "authMethod": "claude.ai"}"#);
         assert_eq!(ClaudeAdapter.check(&agent(signed_in.clone(), "2.1.332 (Claude Code)")), Readiness::Ready);
         assert!(matches!(
-            ClaudeAdapter.check(&agent(signed_in.clone(), "2.0.9 (Claude Code)")),
-            Readiness::Unsupported { minimum, .. } if minimum == "2.1.0"
+            ClaudeAdapter.check(&agent(signed_in.clone(), "2.1.326 (Claude Code)")),
+            Readiness::Unsupported { minimum, .. } if minimum == "2.1.327"
         ));
         assert!(matches!(ClaudeAdapter.check(&agent(signed_in, "unknown")), Readiness::Unknown(_)));
         let signed_out = fake_cli(dir.path(), r#"{"loggedIn": false}"#);

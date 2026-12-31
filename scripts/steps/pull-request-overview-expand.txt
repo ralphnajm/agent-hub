@@ -39,7 +39,7 @@ text Copy work
 # line number while they arrive is lost (gpui-component); nothing tells when
 # they're in.
 wait 1000
-click 847 309
+click 557 309
 text Comment
 type Say **hi** instead?
 key ctrl+Return

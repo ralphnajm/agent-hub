@@ -9,6 +9,6 @@ move 800 568
 text Collapse README.md
 mark
 scroll 800 568 90
-changed 65 173 20 60
+changed 1031 130 260 62
 scroll 800 568 -90
-restored 65 173 20 60
+restored 1031 130 260 62

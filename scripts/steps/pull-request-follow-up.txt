@@ -30,7 +30,7 @@ shot asked
 # The user requests changes; the agent changes the test, adds a file and asks
 # again: the same review, with what's unchanged still viewed.
 # A comment on the README's file, then Ctrl+Enter outside the box requests changes.
-click 1195 149
+click 915 149
 text Comment
 type Please update the payment test.
 key ctrl+Return
@@ -58,13 +58,13 @@ text Collapse tests/payment_requests/integration/test_payment_requests_with_a_ve
 shot updated
 # The truncated name's tooltip shows the full path.
 mark
-move 107 248
-changed 360 263 240 60
+move tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py, modified
+changed 700 190 580 60
 shot full-path
 move 800 568
-restored 360 263 240 60
+restored 700 190 580 60
 # Unmarking the carried-over file expands it. Marking it again folds it.
-click 100 186
+click README.md, modified, viewed, 1 open comment
 key v
 text 0 / 3 viewed
 text Collapse README.md

@@ -16,63 +16,63 @@ settled
 move 600 748
 mark
 # Lines R2–R3, then the pointer away so no hover shows.
-drag 847 199 847 221
+drag 557 199 557 221
 text Comment
-click 1060 323                # into the box
+click 770 323                # into the box
 type Why both?
 move 600 748
-changed 880 190 400 40
-unchanged 880 168 400 18
+changed 590 190 400 40
+unchanged 590 168 400 18
 shot composer
 # The rows are tinted, their text isn't marked as selected.
 mark
 click Cancel
 notext Cancel
-changed 880 190 400 40
+changed 590 190 400 40
 # Pressing a line's + and dragging over others selects them too, R2–R5,
 # tinted the same way: lines, not text.
-drag 871 199 871 265
+drag 581 199 581 265
 text Cancel
 move 600 748
-restored 880 190 400 40
+restored 590 190 400 40
 shot plus-drag
 click Cancel
 notext Cancel
-changed 880 190 400 40
+changed 590 190 400 40
 # Nothing highlighted again.
 mark
 # A plain click on a line's + comments on that line: R7.
-click 871 309
+click 581 309
 text Cancel
 move 600 748
-changed 880 300 400 18
-unchanged 880 278 400 18
+changed 590 300 400 18
+unchanged 590 278 400 18
 click Cancel
 notext Cancel
-restored 880 190 400 140
+restored 590 190 400 140
 # A drag over the code selects text, without a comment box. Nothing shows
 # that the release was handled, so give it time before checking.
-drag 950 199 1000 243
+drag 660 199 710 243
 wait 500
 notext Cancel
 click 600 748
 # One line: line R3, kept.
-click 847 221
+click 557 221
 text Cancel
 move 600 748
-changed 880 212 400 18
-unchanged 880 190 400 18
+changed 590 212 400 18
+unchanged 590 190 400 18
 type Who is "you"?
 key ctrl+Return
 text 1 comment not sent
-restored 880 190 400 40
+restored 590 190 400 40
 shot kept
 # Editing it highlights its line again; saving drops the highlight.
 mark
-click 1217 277               # Edit
+click 937 277               # Edit
 text Save
 move 600 748
-changed 880 212 400 18
+changed 590 212 400 18
 key ctrl+Return
 notext Save
 shot saved

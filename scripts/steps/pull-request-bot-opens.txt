@@ -38,7 +38,7 @@ text 0 / 2 viewed
 text More about the demo.
 settled
 # You ask for changes with a comment.
-click 847 221
+click 557 221
 text Comment
 type Mention the wording.
 key ctrl+Return

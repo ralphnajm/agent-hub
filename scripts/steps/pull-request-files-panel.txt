@@ -1,0 +1,83 @@
+# The files a pull request changes are listed in the work panel's Changes: opening Files shows them, a click or j and k go
+# to one, v marks it viewed, and each says what became of it, its open comments and whether it changed since it was
+# viewed. Leaving Files gives the panel back the tab it had, and a file picked on the Overview opens Files at it.
+# setup: cd "$REPO" && mkdir -p src/cart docs && seq 60 | sed 's/^/Old line /' > src/cart/totals.rs && seq 9 | sed 's/^/Total /' > src/cart/a_rather_long_name_for_what_adds_up_the_cart.rs && git add -A && git commit -qm "Add the cart"
+# setup: cd "$REPO" && seq 60 | sed 's/^/Demo line /' > README.md && seq 60 | sed 's/^/Guide line /' > docs/guide.md && git rm -q src/cart/totals.rs && echo Total 10 >> src/cart/a_rather_long_name_for_what_adds_up_the_cart.rs && printf 'fn main() {\n    println!("hello");\n}\n' > src/main.rs && "$ROOT/scripts/commit-work.sh" "$REPO" "Add up the cart once"
+# env: AR_TEST_REVIEW=Add up the cart once|Adds it up once.|src/main.rs
+notext Changed files
+text Author The agent
+fits Details | Changes | Checks | App
+click Files
+text Changed files
+text README.md, modified
+text docs/guide.md, added
+text src/cart/totals.rs, deleted
+text 0 / 5 viewed
+notext Author The agent
+settled
+mark
+# The next file, by key and by mouse; the diff follows.
+key j
+text docs/guide.md, added
+changed 60 130 900 600
+settled
+mark
+click src/cart/totals.rs, deleted
+changed 60 130 900 600
+key v
+text src/cart/totals.rs, deleted, viewed
+text 1 / 5 viewed
+sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/cart/totals.rs"%' AND body LIKE '%"reviewed":true%' => 1
+key k k
+key v
+text docs/guide.md, added, viewed
+text 2 / 5 viewed
+key v
+text docs/guide.md, added
+text 1 / 5 viewed
+key v
+text 2 / 5 viewed
+# A comment on a file is counted at it.
+key k
+settled
+click 914 150
+text Comment on the file
+type Say what it is for.
+key ctrl+Return
+text README.md, modified, 1 open comment
+text 1 comment not sent
+settled
+shot files
+# Another tab of the panel stays while the files are stepped through, and Ctrl+F still finds in them.
+click Checks
+notext Changed files
+key j
+notext Changed files
+click Changes
+text Changed files
+key ctrl+f
+text Find in changes
+key Escape
+notext Find in changes
+# Back on the Overview the panel has its properties again.
+click Overview
+text Author The agent
+notext Changed files
+# Its Changes are there too, and one opens in Files, which leaves the tab picked.
+click Changes
+text src/main.rs, modified
+settled
+shot overview
+click src/main.rs, modified
+text 2 / 5 viewed
+click Overview
+text Changed files
+click Files
+text Changed files
+# One changed since it was viewed says so, and is to be read again.
+sh cd "$REPO" && echo One more >> docs/guide.md && git commit -qam "Say more in the guide"
+within 30 text Changed since you viewed
+text docs/guide.md, added
+notext docs/guide.md, added, viewed
+settled
+shot changed

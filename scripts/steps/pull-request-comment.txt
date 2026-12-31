@@ -27,13 +27,13 @@ click Files
 text 0 / 2 viewed
 text More about the demo.
 settled
-click 847 221
+click 557 221
 text Comment
 type Say what the checks cover.
 key ctrl+Return
 text 1 comment not sent
 shot pending-line
-click 1195 149
+click 915 149
 text Comment
 type Keep the example current.
 key ctrl+Return

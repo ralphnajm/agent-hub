@@ -95,7 +95,7 @@ shot ready-changes
 # A file opens in the pull request, at its place there.
 click src/main.rs, modified
 text PR-1, current page
-text Changed files
+text Side by side
 settled
 shot file
 key Escape
@@ -122,7 +122,7 @@ text Edit title
 key Escape
 text Leave a comment…
 click Review
-text Changed files
+text Side by side
 click Merge
 within 30 entity review id=r1 status=closed request.merged.subject="Merge the work of work"
 within 30 text AH-1, current page

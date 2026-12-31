@@ -137,6 +137,12 @@ impl Split {
         )
     }
 
+    /// The panel beside a pull request, which keeps its least width also where the page then has less than its own.
+    pub fn work_panel(default: Pixels, window: &Window, cx: &App) -> Self {
+        let available = workspace_width(window, cx).max(MAIN_MIN + PANEL_MIN);
+        Self::panel(Pane::ReviewProperties, default, available, window, cx)
+    }
+
     /// The column of files, and the app, beside a chat.
     pub fn chat_panel(window: &Window, cx: &App) -> Self {
         Self::panel(Pane::ChatPanel, px(420.), workspace_width(window, cx), window, cx)

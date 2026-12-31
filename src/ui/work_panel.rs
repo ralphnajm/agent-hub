@@ -1,6 +1,6 @@
 //! The panel of a piece of work: a bar with its state and the one thing to do next, with the rest in a "…" menu, over
 //! its tabs. Where it stands is [`ar_tasks::work`]'s to say, from what's stored. What Details shows is the page's that
-//! has the panel, as are the menu's rows that are only about that page. Where the page has no room for the panel, or it's
+//! has the panel, as are the files Changes lists there and the menu's rows that are only about that page. Where the page has no room for the panel, or it's
 //! hidden, the bar's state, button and menu are in the title bar ([`WorkPanel::compact`]).
 //!
 //! In a chat it's about the work in the folder of the chat, whose pull request it finds. It draws only the bar there,
@@ -15,6 +15,7 @@
 
 mod checks;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -39,7 +40,7 @@ use crate::ui::change_list::{ChangeList, no_changes, totals};
 use crate::ui::files::{Folder, line_counts};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::pages::{open_page, open_review};
-use crate::ui::parts::{Tab, Tabs};
+use crate::ui::parts::{Tab, Tabs, text_width};
 use crate::ui::person_card::with_card;
 use crate::ui::sizes::{IconSize, SizeExt as _, Type, space};
 use crate::ui::trail;
@@ -54,6 +55,8 @@ use ar_tasks::{Host, Party, PullRequest, PullRequestHost, PullRequestId, Task, T
 
 /// The bar and the row of tabs, as high as a page's title and its toolbar beside them.
 const BAR: Pixels = px(44.);
+/// What the tabs take of their row, with a count of three digits.
+const TABS_ROOM: Pixels = px(200.);
 /// The button's place in the title bar, as wide for every word so that nothing beside it moves.
 const COMPACT_BUTTON: Pixels = px(108.);
 /// Where a reason in the menu goes on to the next line.
@@ -77,13 +80,16 @@ type Details = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 /// What such a row does.
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Opens the file at a path.
+type Pick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
 /// Rows at the end of the menu that its page brings whole.
 type MenuEnd = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 /// Where the panel is.
 enum On {
     /// The pull request's own page.
-    Page(Tabbed),
+    Page(Tabbed, PageFiles),
     Ticket(Tabbed, Ticket),
     Chat(Chat),
 }
@@ -108,6 +114,15 @@ impl Tabbed {
     ) -> Self {
         Self { details: Rc::new(details), tab: PanelTab::Details, app: None, page, focus: cx.focus_handle() }
     }
+}
+
+/// The files the pull request's page shows the changes of.
+struct PageFiles {
+    /// None until they're read, or while nothing changed.
+    list: Option<ChangeList>,
+    pick: Pick,
+    /// The tab the panel had as the page went to its files, which it goes back to with it.
+    before: Option<PanelTab>,
 }
 
 /// The ticket whose work it's about, as its page last said ([`WorkPanel::follow_ticket`]).
@@ -185,6 +200,8 @@ pub struct WorkPanel {
     pub menu_end: Option<MenuEnd>,
     /// It's under the page's text rather than beside it, with its bar in the title bar.
     pub stacked: bool,
+    /// How wide it is, where its page says so.
+    pub width: Option<Pixels>,
     /// The checks whose logs are open, by name, and what those say.
     open: HashSet<String>,
     logs: HashMap<String, SharedString>,
@@ -228,15 +245,16 @@ fn act_icon(act: Act) -> IconName {
 }
 
 impl WorkPanel {
-    /// The panel of pull request `id`, whose page draws its `details`.
+    /// The panel of pull request `id`, whose page draws its `details` and opens the changed file `pick` is given.
     pub fn new(
         id: PullRequestId,
         reviews: Entity<PullRequests>,
         page: FocusHandle,
         details: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+        pick: impl Fn(&str, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let on = On::Page(Tabbed::new(page, details, cx));
+        let on = On::Page(Tabbed::new(page, details, cx), PageFiles { list: None, pick: Rc::new(pick), before: None });
         Self::on(on, Some(id), reviews, cx)
     }
 
@@ -276,6 +294,7 @@ impl WorkPanel {
             extras: Vec::new(),
             menu_end: None,
             stacked: false,
+            width: None,
             open: HashSet::new(),
             logs: HashMap::new(),
             reading: gpui::Task::ready(()),
@@ -331,10 +350,30 @@ impl WorkPanel {
 
     /// Shows its first tab, which has the page's own properties.
     pub fn show_details(&mut self, cx: &mut Context<Self>) {
-        if let On::Page(tabbed) | On::Ticket(tabbed, _) = &mut self.on {
+        if let On::Page(tabbed, _) | On::Ticket(tabbed, _) = &mut self.on {
             tabbed.tab = PanelTab::Details;
             cx.notify();
         }
+    }
+
+    /// Takes what Changes lists on the pull request's page.
+    pub fn set_files(&mut self, list: Option<ChangeList>) {
+        if let On::Page(_, files) = &mut self.on {
+            files.list = list;
+        }
+    }
+
+    /// Has Changes shown as the pull request's page goes to its files, and the tab before it as it leaves them, unless
+    /// another was picked there.
+    pub fn follow_page(&mut self, on_files: bool, cx: &mut Context<Self>) {
+        let On::Page(tabbed, files) = &mut self.on else { return };
+        if on_files {
+            files.before = Some(tabbed.tab);
+            tabbed.tab = PanelTab::Changes;
+        } else if let Some(before) = files.before.take().filter(|_| tabbed.tab == PanelTab::Changes) {
+            tabbed.tab = before;
+        }
+        cx.notify();
     }
 
     fn set_id(&mut self, id: Option<PullRequestId>) {
@@ -359,7 +398,7 @@ impl WorkPanel {
     fn work(&self, cx: &App) -> Option<Work> {
         let reviews = self.reviews.read(cx);
         match (&self.on, self.id) {
-            (On::Page(_), id) => reviews.work(id?, cx),
+            (On::Page(..), id) => reviews.work(id?, cx),
             (On::Ticket(..), Some(id)) => Some(reviews.work(id, cx)?.off_page()),
             (On::Ticket(_, ticket), None) => {
                 let (folder, at) = (ticket.folder.as_ref()?.0.read(cx), ticket.branch.as_ref()?);
@@ -385,7 +424,7 @@ impl WorkPanel {
 
     /// Whether it's on the pull request's own page.
     fn on_its_page(&self) -> bool {
-        matches!(self.on, On::Page(_))
+        matches!(self.on, On::Page(..))
     }
 
     /// The state in words. One that's ready but can't be answered yet says why instead.
@@ -621,7 +660,7 @@ impl WorkPanel {
     /// Has the App tab be about the work as it is now.
     fn follow_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let of = self.app_of(cx);
-        let (On::Page(tabbed) | On::Ticket(tabbed, _)) = &mut self.on else { return };
+        let (On::Page(tabbed, _) | On::Ticket(tabbed, _)) = &mut self.on else { return };
         match (of, &tabbed.app) {
             (None, _) => tabbed.app = None,
             (Some(of), Some((app, _))) => app.update(cx, |app, cx| app.set_work(of, cx)),
@@ -634,22 +673,27 @@ impl WorkPanel {
     }
 
     /// The page's tabs, over what the one shown has.
-    fn render_tabs(&self, tabbed: &Tabbed, shown: PanelTab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let changes = self.changes(cx);
-        let mut tabs = vec![(PanelTab::Details, Tab::icon("work-tab-details", "Details", IconName::Info))];
-        if matches!(self.on, On::Ticket(..)) {
-            let count = changes.as_ref().map(|changes| changes.files().len()).filter(|count| *count > 0);
-            let tab = Tab::icon("work-tab-changes", "Changes", IconName::PlusMinus).count(count);
-            tabs.push((PanelTab::Changes, tab));
-        }
-        tabs.push((PanelTab::Checks, self.checks_tab(cx)));
+    fn render_tabs(
+        &self,
+        tabbed: &Tabbed,
+        shown: PanelTab,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let files = self.changes(cx).map(|changes| changes.files().to_vec());
+        let count = files.as_ref().map(Vec::len).filter(|count| *count > 0);
+        let mut tabs = vec![
+            (PanelTab::Details, Tab::icon("work-tab-details", "Details", IconName::Info)),
+            (PanelTab::Changes, Tab::icon("work-tab-changes", "Changes", IconName::PlusMinus).count(count)),
+            (PanelTab::Checks, self.checks_tab(cx)),
+        ];
         tabs.extend(tabbed.app.as_ref().map(|(app, _)| (PanelTab::App, app.read(cx).tab("work-tab-app", cx))));
         let (kinds, tabs): (Vec<PanelTab>, Vec<Tab>) = tabs.into_iter().unzip();
         let view = cx.weak_entity();
         let selected = kinds.iter().position(|tab| *tab == shown).unwrap_or_default();
         let tabs = Tabs::new("work-tabs", tabbed.focus.clone(), tabs, selected, move |index, window, cx| {
             let _ = view.update(cx, |this, cx| {
-                if let On::Page(tabbed) | On::Ticket(tabbed, _) = &mut this.on {
+                if let On::Page(tabbed, _) | On::Ticket(tabbed, _) = &mut this.on {
                     tabbed.tab = kinds[index];
                     tabbed.page.focus(window, cx);
                 }
@@ -662,9 +706,12 @@ impl WorkPanel {
             PanelTab::App => tabbed.app.as_ref().map(|(app, _)| {
                 h_flex().flex_none().gap(space::XS).children(AppPanel::actions(app, cx)).into_any_element()
             }),
-            PanelTab::Changes => changes.map(|changes| {
-                let (added, removed) = totals(changes.files());
-                line_counts(added, removed, cx).into_any_element()
+            PanelTab::Changes => files.and_then(|files| {
+                let (added, removed) = totals(&files);
+                let words = SharedString::from(format!("+{added} -{removed}"));
+                // They give way first: the tabs stay whole.
+                let fits = |width| width - TABS_ROOM >= text_width(&words, Type::Meta, window, cx);
+                self.width.is_none_or(fits).then(|| line_counts(added, removed, cx).into_any_element())
             }),
             PanelTab::Checks => self.render_run_again(cx).map(IntoElement::into_any_element),
         };
@@ -672,30 +719,37 @@ impl WorkPanel {
         h_flex().flex_none().h(BAR).pl(space::S).pr(pad).gap(space::S).child(tabs).child(div().flex_1()).children(end)
     }
 
-    /// What the ticket's work changed: what its pull request shows, or what's in its agent's folder. None until
-    /// that's read.
-    fn changes(&self, cx: &App) -> Option<ChangeList> {
-        let On::Ticket(_, ticket) = &self.on else { return None };
+    /// What the work changed: what the pull request's page shows, or for a ticket what its pull request does or what's
+    /// in its agent's folder. None until that's read.
+    fn changes(&self, cx: &App) -> Option<Cow<'_, ChangeList>> {
+        let ticket = match &self.on {
+            On::Page(_, files) => return files.list.as_ref().map(Cow::Borrowed),
+            On::Ticket(_, ticket) => ticket,
+            On::Chat(_) => return None,
+        };
         if let Some(id) = self.id {
-            return self.reviews.read(cx).git(id).map(ChangeList::of_pull_request);
+            return self.reviews.read(cx).git(id).map(ChangeList::of_pull_request).map(Cow::Owned);
         }
         let changes = &ticket.folder.as_ref()?.0.read(cx).changes;
-        Some(ChangeList::of_folder(changes.work_files(), changes))
+        Some(Cow::Owned(ChangeList::of_folder(changes.work_files(), changes)))
     }
 
     fn render_changes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(changes) = self.changes(cx) else { return gpui::Empty.into_any_element() };
         let view = cx.weak_entity();
-        let pick = move |path: &str, window: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, cx| this.open_change(path, window, cx));
+        let pick: Pick = match &self.on {
+            On::Page(_, files) => files.pick.clone(),
+            On::Ticket(..) | On::Chat(_) => Rc::new(move |path: &str, window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| this.open_change(path, window, cx));
+            }),
         };
-        match changes.render(pick, window, cx) {
+        match changes.render(move |path, window, cx| pick(path, window, cx), window, cx) {
             Some(list) => list.px(space::S).pb(space::S).into_any_element(),
             None => no_changes(None, cx).h(EMPTY).into_any_element(),
         }
     }
 
-    /// Opens the changed file at `path`: in the pull request, or as it is in the agent's folder.
+    /// Opens the file at `path` the ticket's work changed: in the pull request, or as it is in the agent's folder.
     fn open_change(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let On::Ticket(_, ticket) = &self.on else { return };
         if let Some(id) = self.id {
@@ -749,7 +803,7 @@ impl WorkPanel {
                 let chat = match &self.on {
                     On::Chat(chat) => Some(chat.thread(cx)),
                     // It always says whose it is, or that it's nobody's.
-                    On::Page(_) | On::Ticket(..) => None,
+                    On::Page(..) | On::Ticket(..) => None,
                 };
                 self.reviews.update(cx, |_, cx| PullRequests::ask(id, act, chat, cx));
                 let to = match act {
@@ -786,7 +840,7 @@ impl WorkPanel {
     /// Has the agent open a pull request for its work.
     fn ask_for_one(&self, cx: &mut Context<Self>) {
         let (thread, folder) = match &self.on {
-            On::Page(_) => return,
+            On::Page(..) => return,
             On::Chat(chat) => (chat.thread(cx), &chat.folder),
             On::Ticket(_, ticket) => {
                 let Some(((folder, _), at)) = ticket.folder.as_ref().zip(ticket.branch.as_ref()) else { return };
@@ -860,7 +914,7 @@ impl Render for WorkPanel {
         let bar = self.work(cx).filter(|_| !self.stacked).map(|work| self.render_bar(&work, cx));
         let panel = v_flex().id("work-panel").role(gpui::Role::Group).aria_label("Work").w_full();
         self.follow_app(window, cx);
-        let (On::Page(tabbed) | On::Ticket(tabbed, _)) = &self.on else {
+        let (On::Page(tabbed, _) | On::Ticket(tabbed, _)) = &self.on else {
             return bar.map_or_else(|| gpui::Empty.into_any_element(), |bar| panel.child(bar).into_any_element());
         };
         let app = tabbed.app.as_ref().map(|(app, _)| app);
@@ -873,7 +927,7 @@ impl Render for WorkPanel {
             PanelTab::Changes => self.render_changes(window, cx),
             PanelTab::Checks => self.render_checks(cx),
         };
-        let tabs = self.render_tabs(tabbed, shown, cx);
+        let tabs = self.render_tabs(tabbed, shown, window, cx);
         if self.stacked {
             // Its output scrolls in a height of its own.
             let app = app.map(|app| div().w_full().h(APP).child(app));
@@ -892,7 +946,14 @@ impl Render for WorkPanel {
             .h_full()
             .children(bar)
             .child(tabs)
-            .child(div().flex_1().min_h_0().child(div().size_full().overflow_y_scrollbar().child(content)))
+            // Each tab keeps its own place.
+            .child(
+                div()
+                    .id(("work-tab", shown as usize))
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().size_full().overflow_y_scrollbar().child(content)),
+            )
             .into_any_element()
     }
 }

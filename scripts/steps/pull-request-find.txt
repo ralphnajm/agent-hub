@@ -21,8 +21,8 @@ mark
 shot files
 key ctrl+f
 text Find in changes
-unchanged 60 138 280 700
-unchanged 360 198 900 662
+unchanged 1031 128 260 700
+unchanged 60 198 940 662
 type demo line 9
 text 1 of 2
 shot found

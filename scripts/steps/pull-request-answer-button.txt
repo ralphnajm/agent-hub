@@ -32,7 +32,7 @@ settled
 text Merge
 notext Submit review
 # A line comment is always pending: Cancel and Comment, nothing else.
-click 847 221
+click 557 221
 text Comment
 text Cancel
 notext Add single comment
@@ -43,11 +43,11 @@ text 1 comment not sent
 notext Merge
 # Deleting it leaves nothing pending.
 shot before-delete
-click 1249 278
+click 969 278
 text Merge
 notext 1 comment not sent
 # Comment again, then the button answers with it, as a thread.
-click 847 221
+click 557 221
 text Comment
 type Mention the wording again.
 key ctrl+Return

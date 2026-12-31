@@ -31,7 +31,7 @@ click Files
 text 0 / 1 viewed
 text More about the demo.
 settled
-click 847 221
+click 557 221
 text Comment
 # A box thrown away drops what was pasted into it.
 copy image/png $REPO/../inbox/reply.png
@@ -39,7 +39,7 @@ key ctrl+v
 file data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot* PNG
 click Cancel
 nofile data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot*
-click 847 221
+click 557 221
 text Comment
 type Line:
 key Return
@@ -86,7 +86,7 @@ copy image/png $REPO/../inbox/reply.png
 key ctrl+v
 file data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot* PNG
 shot reply
-click 1233 599                # Reply, beside the chip
+click 953 599                # Reply, beside the chip
 sql SELECT json_array_length(body, '$.request.threads[0].comments') FROM entities WHERE kind = 'review' AND id = 'r1' => 2
 sh test "$(ls "$REPO"/../xdg/data/agent-hub/tasks/t1/files/*/Screenshot* | wc -l)" = 3
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') LIKE '%Reply:%](<%/tasks/t1/files/%' AND body NOT LIKE '%OK: %' => 1

@@ -837,6 +837,11 @@ pull request, as it does every ticket.
   merge it (`PullRequestEvent::Ask`), so they aren't there without one. The merge of a local one counts as failed once
   that agent's turn ended after it was asked with nothing waiting for it and no claim in; a bot's turn says that only
   when it failed, as it hands work on. Close closes it here (`Verdict::Closed`) or on GitHub (`pr.close`).
+- **The files of a pull request** are the panel's Changes on its page. The page makes the list
+  (`PullRequestScreen::list_files`: the files of the diff shown, each with its `Reading`: viewed, changed since, open
+  comments) and hands it over as it draws (`WorkPanel::set_files`); a row picked goes back to `PullRequestScreen::select`.
+  It's the list chats and tickets have ([`src/ui/change_list.rs`](../src/ui/change_list.rs)). `WorkPanel::follow_page`
+  shows it as the page goes to Files and gives the Overview its tab back.
 - **The work panel in a chat** is the same view (`WorkPanel::in_chat`), whose bar and checks the files panel
   ([`src/ui/files.rs`](../src/ui/files.rs)) shows with its own tabs. Its pull request is worked out from the thread, its
   folder's branch and what's there (`work::pull_request_of`), and stored nowhere: the one the thread asked for or did

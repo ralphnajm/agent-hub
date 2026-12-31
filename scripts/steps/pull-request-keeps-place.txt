@@ -50,7 +50,7 @@ click Files
 text Changed files
 # The diff viewer prepares its highlights off the UI thread; nothing tells when they're in.
 wait 1000
-click 120 218
+click src/main.rs, modified
 text Collapse src/main.rs
 settled
 mark
@@ -59,11 +59,13 @@ shot files
 # list's count on README.md says the update is in.
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","text":"Nine thought.","path":"README.md","line":5}' "Said in thread 2 of pull request PR-1"
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","text":"Ten thought.","path":"src/main.rs","line":60}' "Said in thread 3 of pull request PR-1"
-changed 255 176 90 22
-unchanged 360 148 900 712
+text README.md, modified, 2 open comments
+changed 1180 133 60 22
+unchanged 60 148 940 712
 shot commented
 # The agent changes the file above and asks again: a new diff, shown from the file being read.
-changed 255 208 90 22
+text src/main.rs, modified, 1 open comment
+changed 1180 165 60 22
 settled
 mark
 sh printf 'A line above.\n' >> "$REPO/README.md"
@@ -71,5 +73,5 @@ sh scripts/commit-work.sh "$REPO" "Add a line above"
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the lines","summary":"A line more."}' "Pull request PR-1 on AH-1 is updated"
 log Kept the review's place at src/main.rs
 text Collapse src/main.rs
-unchanged 360 148 900 712
+unchanged 60 148 940 712
 shot recommitted

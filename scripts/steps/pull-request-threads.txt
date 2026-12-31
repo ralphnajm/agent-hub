@@ -33,12 +33,12 @@ text Changed files
 # they're in.
 wait 1000
 # Stage a comment on line 7, then one on line 3 above it.
-click 847 309
+click 557 309
 text Comment
 type Say hi instead?
 key ctrl+Return
 text 1 comment not sent
-click 847 221
+click 557 221
 text Comment
 type Greet the user by their name.
 key ctrl+Return
@@ -69,28 +69,28 @@ text Thread on src/main.rs:3 · Outdated
 wait 1000
 shot files-thread
 # The user resolves the thread the agent answered: it folds away.
-click 1227 642
+click 947 642
 sql SELECT json_extract(body, '$.request.threads[0].resolved') FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 text Thread on src/main.rs:7 · Resolved
 # Unfolded, a resolved thread offers only Reply: replying is what opens it again.
-click 1060 490
+click 770 490
 text Hub: Kept hello: it matches the README.
 notext Reopen
 notext Resolve
 shot resolved-reply-only
 # The user replies in it, and it is open again.
-click 1234 648
+click 954 648
 type Then say so in a comment above it.
 # Its reply box has no Resolve either.
 notext Resolve
-click 1233 714                # Reply
+click 953 714                # Reply
 sql SELECT coalesce(json_extract(body, '$.request.threads[0].resolved'), 0) FROM entities WHERE kind = 'review' AND id = 'r1' => 0
 text You: Then say so in a comment above it.
 text Thread on src/main.rs:7
 text Resolve
 shot reopened
 # The outdated thread unfolds with the lines it was written on.
-click 760 211
+click 460 211
 text You: Greet the user by their name.
 shot outdated
 # The agent made the requested change. Resolve with no text and keep only the original comment.

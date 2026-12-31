@@ -1,6 +1,6 @@
 # A pull request in a 900px window beside a list has no room for the panel: its button and menu are in the title bar,
-# whole, and its tabs and properties come under the text, so nothing is cut or overlaps. Merge, off, says why in the
-# menu. This fixture has a long branch name and enough code to show the split diff on opening.
+# whole, and its tabs and properties come under the text, so nothing is cut or overlaps. In Files it's beside the diff,
+# as it lists the files. Merge, off, says why in the menu. This fixture has a long branch name and enough code to show the split diff on opening.
 # setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=640); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
 # setup: printf 'fn main() {\n    println!("hello from the feature");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Change the greeting" conflict-a-long-feature-branch-for-the-review-toolbar
 # env: AR_TEST_REVIEW=Check the greeting|Changes the greeting.|src/main.rs
@@ -23,13 +23,26 @@ click Checks
 text No checks
 click Files
 textcount 2 fn main() {
-textcount 1 Copy main
+# The panel has the bar and the files; the branches are in its properties.
+notext Copy main
 notext Updating…
 notext Pinning the diff…
-fits PR-1, current page | Ready for you | Merge | More actions
-fits 0 / 1 viewed | Side by side | Unified
+fits Overview | Files | 0 / 1 viewed | Side by side | Unified | Ready for you | Merge | More actions
+fits Details | Changes | Checks | App
+text src/main.rs, modified
 settled
 shot files
+mark
+# Hidden, its button and menu are in the title bar, and the diff takes its room.
+click Hide pull request properties
+notext Changed files
+fits PR-1, current page | Ready for you | Merge | More actions | Show pull request properties
+fits Overview | Files | 0 / 1 viewed | Side by side | Unified
+changed 470 190 100 20
+settled
+shot files-hidden
+click Show pull request properties
+text Changed files
 # Without the list there's room for the panel, which can be hidden: what its properties do is in the menu then.
 click Overview
 click Hide sidebar

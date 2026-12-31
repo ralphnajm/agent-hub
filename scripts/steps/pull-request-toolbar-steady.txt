@@ -29,10 +29,10 @@ click Files
 text Changed files
 textcount 1 Copy main
 text 0 / 1 viewed
-# The title, the tabs and the branches. The panel gives the diff its room, and its button is in the title bar.
+# The title, the tabs and the branches. The panel has the button on both.
 unchanged 374 46 640 38
-unchanged 520 88 494 42
-fits demo#17, current page | Approve | More actions
+unchanged 520 88 370 42
+fits Overview | Files | Approve | More actions
 click Overview
 # Approving: only its own button changes.
 mark

@@ -41,7 +41,7 @@ click Hide sidebar
 click Files
 text More about the demo.
 settled
-click 847 221
+click 557 221
 text Comment
 shot box
 click Overview
@@ -50,7 +50,7 @@ click Files
 settled
 notext Cancel
 # With text in it, it stays through the same clicks.
-click 847 221
+click 557 221
 text Comment
 type Mention the wording.
 click Overview

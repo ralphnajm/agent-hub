@@ -27,7 +27,7 @@ click Files
 text 0 / 2 viewed
 text More about the demo.
 settled
-click 1006 221
+click 716 221
 text Comment
 type Say what the demo is for.
 key ctrl+Return

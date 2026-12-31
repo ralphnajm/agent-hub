@@ -104,7 +104,7 @@ key Escape
 text Message Hub
 click Review
 text PR-1, current page
-text Changed files
+text Side by side
 text Merge
 settled
 shot review

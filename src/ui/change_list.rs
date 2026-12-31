@@ -1,8 +1,9 @@
 //! What a piece of work changed, as a list: each file with what became of it, then the commits on their line. A chat's
 //! files panel shows it of its folder (`ui::files`), and a ticket's work panel of its pull request or its agent's folder
-//! (`ui::work_panel`).
+//! (`ui::work_panel`). On a pull request's own page it's what's read there, so each file also has whether it was
+//! viewed and its open comments.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
@@ -23,12 +24,15 @@ use ar_repo::files::{Changes, FileChange};
 use ar_store::threads::relative_time;
 use ar_tasks::pull_request_git::PullRequestGit;
 
-/// The dot of a file that isn't committed, and of a commit.
+/// The dot of a file that isn't committed or changed since it was viewed, and of a commit.
 const DOT: Pixels = px(6.);
+/// How a viewed file looks, but for what's still open on it.
+const VIEWED: f32 = 0.5;
 
 /// Opens the file at a path.
 type Pick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
+#[derive(Clone)]
 struct CommitLine {
     subject: SharedString,
     author: String,
@@ -49,11 +53,38 @@ impl CommitLine {
     }
 }
 
-#[derive(Default)]
+/// How far a file is reviewed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reading {
+    pub viewed: bool,
+    /// It was viewed, and changed since.
+    pub changed: bool,
+    /// The comments not sent yet and the threads still open.
+    pub comments: usize,
+}
+
+impl Reading {
+    /// What screen readers hear of it after the file.
+    fn words(self) -> String {
+        let viewed = if self.viewed { ", viewed" } else { "" };
+        match self.comments {
+            0 => viewed.into(),
+            count => format!("{viewed}, {}", comments(count)),
+        }
+    }
+}
+
+fn comments(count: usize) -> String {
+    format!("{count} open comment{}", if count == 1 { "" } else { "s" })
+}
+
+#[derive(Clone, Default)]
 pub struct ChangeList {
     files: Vec<FileChange>,
     /// The paths of those that aren't committed.
     uncommitted: HashSet<String>,
+    /// How far each is reviewed, by path, where that's done.
+    reading: Option<HashMap<String, Reading>>,
     /// Newest first.
     commits: Vec<CommitLine>,
     /// The path of the one that's open.
@@ -71,8 +102,13 @@ impl ChangeList {
             files: files.to_vec(),
             uncommitted: uncommitted.map(|file| file.path.clone()).collect(),
             commits: commits.collect(),
-            open: None,
+            ..Self::default()
         }
+    }
+
+    /// `files` as they're reviewed, by path. Their commits are on the page itself.
+    pub fn to_review(files: Vec<FileChange>, reading: HashMap<String, Reading>, open: Option<String>) -> Self {
+        Self { files, reading: Some(reading), open, ..Self::default() }
     }
 
     /// What a pull request shows, which is all committed.
@@ -106,7 +142,11 @@ impl ChangeList {
             v_flex()
                 .id("changes")
                 .typeset(Type::Body, cx)
-                .children(rows)
+                .when(!self.files.is_empty(), |list| {
+                    list.child(
+                        v_flex().id("changed-files").role(gpui::Role::List).aria_label("Changed files").children(rows),
+                    )
+                })
                 .when(line, |list| list.child(div().flex_none().h(px(1.)).mx(space::S).my(space::M).bg(border)))
                 .children(self.render_commits(cx)),
         )
@@ -152,8 +192,8 @@ impl ChangeList {
         Some(v_flex().id("work-commits").role(gpui::Role::List).aria_label("Commits").children(rows))
     }
 
-    /// A changed file: what became of it by its icon, its name and folder, a dot while it isn't committed, and its
-    /// lines.
+    /// A changed file: what became of it by its icon, its name and folder, its open comments, a dot while it isn't
+    /// committed or changed since it was viewed, and its lines.
     fn render_file(
         &self,
         index: usize,
@@ -165,11 +205,42 @@ impl ChangeList {
         let theme = cx.theme().clone();
         let (dir, name) = split_path(&file.path);
         let uncommitted = self.uncommitted.contains(&file.path);
-        let label = format!("{}, {}", file.path, file.kind.label().to_lowercase());
+        let reading = self.reading.as_ref().map(|reading| reading.get(&file.path).copied().unwrap_or_default());
+        let Reading { viewed, changed, comments: count } = reading.unwrap_or_default();
+        let kind = file.kind.label();
+        let label = format!("{}, {}", file.path, kind.to_lowercase());
         let label = if uncommitted { format!("{label}, not committed") } else { label };
+        let label = format!("{label}{}", reading.unwrap_or_default().words());
+        let tip = SharedString::from(match reading {
+            None => kind.to_owned(),
+            Some(_) if viewed => format!("{kind} · viewed"),
+            Some(_) => format!("{kind} · press v once viewed"),
+        });
+        let full = SharedString::from(file.path.clone());
+        let faded = |part: gpui::Div| part.when(viewed, |part| part.opacity(VIEWED));
         let (path, pick) = (file.path.clone(), pick.clone());
         let dot = div().id(("uncommitted", index)).flex_none().size(DOT).when(uncommitted, |dot| {
             dot.rounded_full().bg(theme.warning).tooltip(|window, cx| Tooltip::new("Not committed").build(window, cx))
+        });
+        let dot = dot.when(changed, |dot| {
+            let words = "Changed since you viewed";
+            dot.role(gpui::Role::Status)
+                .aria_label(words)
+                .rounded_full()
+                .bg(theme.primary)
+                .tooltip(move |window, cx| Tooltip::new(words).build(window, cx))
+        });
+        let open = (count > 0).then(|| {
+            let words = SharedString::from(comments(count));
+            h_flex()
+                .id(("open-comments", index))
+                .flex_none()
+                .gap(space::XS)
+                .typeset(Type::Meta, cx)
+                .text_color(theme.muted_foreground)
+                .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+                .child(icon(IconName::Chat, IconSize::Sm))
+                .child(SharedString::from(count.to_string()))
         });
         h_flex()
             .id(("change", index))
@@ -182,19 +253,24 @@ impl ChangeList {
             .cursor_pointer()
             .selectable(self.open.as_deref() == Some(file.path.as_str()), cx)
             .on_click(move |_, window, cx| pick(&path, window, cx))
-            .child(change_icon(file.kind, cx))
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(space::S)
+                faded(div().flex_none())
+                    .id(("change-kind", index))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(change_icon(file.kind, cx)),
+            )
+            .child(
+                faded(h_flex().flex_1().min_w_0().gap(space::S))
+                    .id(("change-name", index))
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                     .child(div().flex_shrink_0().max_w_full().truncate().child(SharedString::from(name)))
                     .child(
                         div().min_w_0().truncate().text_color(theme.muted_foreground).child(SharedString::from(dir)),
                     ),
             )
+            .children(open)
             .child(dot)
-            .child(lines.render(file, cx))
+            .child(faded(div().flex_none()).child(lines.render(file, cx)))
     }
 }
 
@@ -230,7 +306,12 @@ impl Columns {
     fn of_all(files: &[FileChange], window: &Window, cx: &App) -> Self {
         let widest = |most: Option<u32>, sign: &str| {
             let most = most.filter(|most| *most > 0);
-            most.map_or(px(0.), |most| text_width(&format!("{sign}{most}").into(), Type::Meta, window, cx))
+            // As wide as any number of so many digits: the largest may be narrower than another.
+            let widest = |digits: usize| {
+                let numbers = ('0'..='9').map(|digit| format!("{sign}{}", digit.to_string().repeat(digits)));
+                numbers.map(|number| text_width(&number.into(), Type::Meta, window, cx)).fold(px(0.), Pixels::max)
+            };
+            most.map_or(px(0.), |most| widest(most.to_string().len()))
         };
         Self {
             added: widest(files.iter().map(|file| file.additions).max(), "+"),
@@ -253,5 +334,19 @@ impl Columns {
             .gap(space::S)
             .children((self.added > none).then_some(added))
             .children((self.removed > none).then_some(removed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_says_how_far_it_is_reviewed() {
+        let read = |viewed, comments| Reading { viewed, changed: false, comments }.words();
+        assert_eq!(read(false, 0), "");
+        assert_eq!(read(true, 0), ", viewed");
+        assert_eq!(read(false, 1), ", 1 open comment");
+        assert_eq!(read(true, 2), ", viewed, 2 open comments");
     }
 }

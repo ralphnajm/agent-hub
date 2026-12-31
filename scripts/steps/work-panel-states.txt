@@ -79,12 +79,13 @@ within 60 text Ready for you
 # A comment written and not sent.
 click Files
 text Changed files
-# Files needs the room here: the button is in the title bar.
-fits PR-1, current page | Ready for you | Merge | More actions
+# The panel stays beside the diff, on Changes.
+fits Ready for you | Merge | More actions
+fits Details | Changes | Checks passed | App
 settled
 shot files
 # The file's own comment button.
-click 1194 150
+click 914 150
 text Comment on the file
 type Name the readers.
 key ctrl+Return
@@ -103,7 +104,8 @@ settled
 shot hidden
 key Escape
 click Files
-text Changed files
+text Collapse README.md
+notext Changed files
 click last Delete
 click Overview
 click Show pull request properties

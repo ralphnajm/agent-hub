@@ -368,11 +368,12 @@ icon stands only where no particular bot is meant.
     goes past something, **Merge anyway**, or can't be taken back, **Close** and merging someone else's, asks first
     ("Merge PR-12 into main anyway?") with the keyboard on Cancel.
   - What's off in the menu says why on a second line, muted 12px.
-  - **Tabs** (44px): icons, **Details**, **Checks**, whose icon and color are how the checks went, and **App**. What's done to the
-    tab shown ends their row. A check is a row of 36px: its state, its name, how long it took, and an arrow that opens
+  - **Tabs** (44px): icons, **Details**, **Changes** with a count, **Checks**, whose icon and color are how the checks
+    went, and **App**. What's done to the tab shown ends their row. A check is a row of 36px: its state, its name, how long it took, and an arrow that opens
     its log under it, or its page on GitHub.
   - Where the page has no room for it, or it's hidden, the bar's state, button and menu are in the title bar, the button
-    in a place as wide for every word. Under 720px of main area its tabs come under the page's text.
+    in a place as wide for every word. Under 720px of main area its tabs come under the page's text, but for a pull
+    request's Files, which keeps it beside the diff.
   - **In a chat** it's over the tabs of the right panel, 420px wide: **Changes** with a count, **Checks**, **App** and
     **Files**. After its icon the bar has the pull request's key, which opens it, or the branch while there's none, with
     **Create PR**. Nothing is approved or merged here: in place of those is **Review**, which opens the pull request on
@@ -386,12 +387,16 @@ icon stands only where no particular bot is meant.
   - **Changes** lists all the work since the branch left its base, rows of 32px: a file, one with a plus or one with a
     minus in the color of the change, its name and folder, a 6px warning dot while it isn't committed, and its lines in
     two columns that line up. Under a hairline are the commits on their line, with their age. The totals end the tabs'
-    row, and go first where it's narrow.
+    row, and go first where it's narrow. **On a pull request's page** it's the list of files to review, without the
+    commits: a viewed file is dimmed to half, the comments still open on it are a chat icon and their number, which stay
+    undimmed, and the dot is the accent, for one changed since it was viewed. Files opens on this tab, and the Overview
+    gets back the one it had.
 - **Pull request page**: its title, in up to two lines, over one bar of 44px that is the same on Overview and
-  Files and never wraps: the tabs, the totals and the branches ("main ← work"). What only Files uses, the viewed count
-  and the diff's layout, is over its list of files. The branches go to the properties, as **Branch** and **Into**, where
-  the bar is under 600px. The work panel is beside both tabs, from the top, and gives way in Files where it would leave
-  the diff under 700px. What only the properties do, **Open the chat**, **Link to ticket** and **Publish to GitHub**, is
+  Files and never wraps: the tabs and the branches ("main ← work"). What only Files uses, an eye with the files viewed
+  ("1/5") and the diff's layout, is at its end. The totals are the panel's. The branches go to the properties, as
+  **Branch** and **Into**, where the bar is under 600px. The work panel is beside both tabs, from the top, and lists the
+  files: nothing else is beside the diff. What only the properties do, **Open the chat**, **Link to ticket** and
+  **Publish to GitHub**, is
   in the "…" menu while they're away. A comment's writer, time and text share one surface. Side by side, a file that's only added or
   only removed is one column over the whole width. **Publish to GitHub** asks first. Its row says
   "Publishing…" and then the key on GitHub, and nothing under it moves. A reviewer is a name, with their answer once they gave one.

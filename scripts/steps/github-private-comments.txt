@@ -44,7 +44,7 @@ sql SELECT count(*) FROM outbox WHERE connector = 'github' => 0
 click Files
 text 0 / 1 viewed
 settled
-click 1006 177
+click 716 177
 text Comment goes to GitHub
 type Plumage goes in the title.
 click Comment goes to GitHub
@@ -53,7 +53,7 @@ text 1 comment not sent
 described Send back => Send only to your bots
 # With a public one beside it, the round asks for changes.
 settled
-click 1194 149
+click 914 149
 text Comment goes to GitHub
 type Say what the demo shows.
 key ctrl+Return
@@ -102,7 +102,7 @@ text You commented: The plumage comes last.
 # A round of private ones alone goes to the bots, with no verdict.
 click Files
 settled
-click 1194 149
+click 914 149
 type One more plumage.
 click Comment goes to GitHub
 key ctrl+Return

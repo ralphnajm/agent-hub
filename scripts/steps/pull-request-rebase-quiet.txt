@@ -25,7 +25,7 @@ click Hide sidebar
 click Files
 text More about the demo.
 settled
-click 847 221
+click 557 221
 text Comment
 type Mention the wording.
 key ctrl+Return

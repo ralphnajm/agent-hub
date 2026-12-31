@@ -1,0 +1,28 @@
+# In a 900px window beside the inbox, the narrowest a pull request gets: Changes is under the text of the Overview, one of
+# its files opens in Files, and there the panel stays beside the diff with its list, its button and its tabs whole.
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=640); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+# setup: cd "$REPO" && mkdir -p src/cart docs && seq 60 | sed 's/^/Old line /' > src/cart/totals.rs && seq 9 | sed 's/^/Total /' > src/cart/a_rather_long_name_for_what_adds_up_the_cart.rs && git add -A && git commit -qm "Add the cart"
+# setup: cd "$REPO" && seq 60 | sed 's/^/Demo line /' > README.md && seq 60 | sed 's/^/Guide line /' > docs/guide.md && git rm -q src/cart/totals.rs && echo Total 10 >> src/cart/a_rather_long_name_for_what_adds_up_the_cart.rs && printf 'fn main() {\n    println!("hello");\n}\n' > src/main.rs && "$ROOT/scripts/commit-work.sh" "$REPO" "Add up the cart once"
+# env: AR_TEST_START=inbox
+# env: AR_TEST_REVIEW=Add up the cart once|Adds it up once.|src/main.rs
+click Changes
+text README.md, modified
+notext Hide pull request properties
+settled
+shot overview
+click README.md, modified
+fits Overview | Files | 0 / 5 viewed | Side by side | Unified | Ready for you | Merge | More actions
+fits Details | Changes | Checks | App
+text Hide pull request properties
+key j
+key v
+text docs/guide.md, added, viewed
+text 1 / 5 viewed
+click src/cart/totals.rs, deleted
+text Collapse src/cart/totals.rs
+settled
+shot files
+click Overview
+text Changed files
+click Details
+text Author The agent

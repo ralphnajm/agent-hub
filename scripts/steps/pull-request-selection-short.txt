@@ -1,7 +1,7 @@
 # Both files fit in the viewport. The file-list highlight follows clicks and J/K.
 # setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
-# The filter is visible while the diff is still loading. Wait for both expanded files.
+# Wait for both expanded files.
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
@@ -10,19 +10,19 @@ text Collapse src/main.rs
 window
 move 800 568
 mark
-click 150 218
+click src/main.rs, modified
 move 800 568
-changed 65 173 20 60
+changed 1031 130 260 62
 # Compare the headers and line-number gutter. Code colors can arrive after this frame.
-unchanged 360 133 40 320
+unchanged 60 133 40 320
 key k
-restored 65 173 20 60
+restored 1031 130 260 62
 key j
-changed 65 173 20 60
-unchanged 360 133 40 320
+changed 1031 130 260 62
+unchanged 60 133 40 320
 # The diff cannot move, so a wheel notch leaves the selection where it is.
 scroll 800 568 1
-changed 65 173 20 60
-unchanged 360 133 40 320
+changed 1031 130 260 62
+unchanged 60 133 40 320
 key v
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1

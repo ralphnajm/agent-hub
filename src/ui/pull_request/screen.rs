@@ -4,14 +4,15 @@
 //! as compact cards, and what else happened (asked, reviewers added,
 //! threads resolved, merged), with the comment box at the end. Files shows what the work's
 //! branch changed, pinned when the review was last asked for (its head
-//! commit against where it left its base branch): the files on the left and
-//! their diffs in one scroll on the right, with the threads under their
-//! lines, comments on lines, ranges and files, and viewed marks. A comment on code always
+//! commit against where it left its base branch): the diffs of its files in
+//! one scroll, with the threads under their lines, comments on lines, ranges and files, and
+//! viewed marks. A comment on code always
 //! joins the pending round, which the work panel's button sends back. A comment on the
 //! Overview posts at once. Beside both tabs is the work panel ([`WorkPanel`]): where it
-//! stands, what's next, its checks, and its properties, which are drawn here, with its
-//! reviewers, where the operator can add another. Without room for it, its button is in the
-//! title bar and its tabs are under the Overview.
+//! stands, what's next, the files it changes, its checks, and its properties, which are
+//! drawn here, with its reviewers, where the operator can add another. Without room for it
+//! on the Overview, its button is in the title bar and its tabs are under the text; Files
+//! always has it beside the diff, as it lists the files.
 
 mod find;
 mod one_column;
@@ -45,9 +46,7 @@ use gpui_component::menu::DropdownMenu as _;
 use gpui_component::scroll::Scrollbar;
 use gpui_component::text::{MarkdownExtensions, TextView};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use one_column::OneColumn;
 
@@ -56,9 +55,10 @@ use crate::pull_requests::{PullRequests, ViewStatus};
 use crate::ui::attachments::{Clipped, cursor_to_end, editor_content};
 use crate::ui::avatar::Who;
 use crate::ui::breadcrumbs::NARROW;
+use crate::ui::change_list::{ChangeList, Reading};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
-use crate::ui::files::{Folder, kind_color, line_counts, split_path};
+use crate::ui::files::Folder;
 use crate::ui::host_mark::host_row;
 use crate::ui::hover_card::{HoverCardExt as _, Target as Link};
 use crate::ui::icons::{IconName, icon};
@@ -72,7 +72,7 @@ use crate::ui::parts::{
 use crate::ui::person_card::{with_actors_card, with_card};
 use crate::ui::privacy::{Mark, choice, private_mark, time_and_mark};
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
-use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, Type, space};
 use crate::ui::syntax;
 use crate::ui::task_files::{self, TakesFiles, attach_button, stage_into, takes_files, without_refused};
 use crate::ui::task_picker::mark_slot;
@@ -96,10 +96,6 @@ use ar_tasks::pull_request_edit::CommentRef;
 use ar_tasks::pull_request_git::{PullRequestGit, PullRequestGitAction, ThreadPlace};
 use ar_tasks::{Host, Party, PullRequest, PullRequestId, RemoteId, TaskId, ThreadRef};
 
-/// The width of the list of files.
-const FILES_WIDTH: f32 = 300.;
-/// The least the diff keeps beside the list of files and the panel: under it, the panel gives way.
-const DIFF_LEAST: f32 = 700.;
 /// How close below the top of the diff a file's header must be for the file to count as the one shown.
 const HEADER_SLACK: f32 = 48.;
 /// The width of the Overview stream's left column, where its line runs: a
@@ -453,11 +449,11 @@ enum Note {
 /// Where the work panel is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PanelPlace {
-    /// Beside the page, on both tabs.
+    /// Beside the page.
     Beside,
     /// Under the Overview's stream, where there's no room beside it.
     Below,
-    /// Not there: hidden, or Files needs the room.
+    /// Hidden.
     Away,
 }
 
@@ -841,10 +837,14 @@ impl PullRequestScreen {
             });
             drawn.ok().flatten().unwrap_or_else(|| gpui::Empty.into_any_element())
         };
+        let page = cx.weak_entity();
+        let pick = move |path: &str, _: &mut Window, cx: &mut App| {
+            let _ = page.update(cx, |this, cx| this.select(path, cx));
+        };
         let focus = cx.focus_handle();
         let panel = {
             let (reviews, focus) = (reviews.clone(), focus.clone());
-            cx.new(|cx| WorkPanel::new(id, reviews, focus, details, cx))
+            cx.new(|cx| WorkPanel::new(id, reviews, focus, details, pick, cx))
         };
         let mut this = Self {
             id,
@@ -1480,7 +1480,7 @@ impl PullRequestScreen {
     /// Selects `path` and scrolls it as close to the top as the diff allows.
     pub fn select(&mut self, path: &str, cx: &mut Context<Self>) {
         self.selected = Some(path.to_owned());
-        self.tab = ScreenTab::Files;
+        self.go_to(ScreenTab::Files, cx);
         self.scroll_selection.held.replace(Some(Vec::new()));
         self.scroll_selection.input.set(false);
         self.diff.update(cx, |diff, cx| diff.scroll_to_file(path, cx));
@@ -1657,7 +1657,7 @@ impl PullRequestScreen {
             self.drop_composer(cx);
         }
         self.commit = Some(commit);
-        self.tab = ScreenTab::Files;
+        self.go_to(ScreenTab::Files, cx);
         self.loaded = None;
         self.find_in_changes(true, cx);
         self.load(cx);
@@ -1709,7 +1709,7 @@ impl PullRequestScreen {
         if let CommentRef::Thread { thread, .. } = comment {
             self.overview_open.insert(thread);
         }
-        self.tab = ScreenTab::Overview;
+        self.go_to(ScreenTab::Overview, cx);
         self.keep_place.jump_to(row);
         cx.notify();
     }
@@ -1874,18 +1874,18 @@ impl PullRequestScreen {
     }
 
     fn split(window: &Window, cx: &App) -> Split {
-        Split::panel(Pane::ReviewProperties, px(PROPERTIES_WIDTH), workspace_width(window, cx), window, cx)
+        Split::work_panel(px(PROPERTIES_WIDTH), window, cx)
     }
 
-    /// Where the panel is. The diff has it beside it only where that leaves the lines their room.
+    /// Where the panel is. The diff has it beside it at any width, as it lists the files.
     fn place(&self, window: &Window, cx: &App) -> PanelPlace {
-        let main = workspace_width(window, cx);
-        let files = self.tab == ScreenTab::Files;
-        if main < px(NARROW) {
-            return if files { PanelPlace::Away } else { PanelPlace::Below };
+        if self.tab == ScreenTab::Overview && workspace_width(window, cx) < px(NARROW) {
+            PanelPlace::Below
+        } else if pane_visible(Pane::ReviewProperties) {
+            PanelPlace::Beside
+        } else {
+            PanelPlace::Away
         }
-        let crowded = files && main - Self::split(window, cx).width - px(FILES_WIDTH) < px(DIFF_LEAST);
-        if crowded || !pane_visible(Pane::ReviewProperties) { PanelPlace::Away } else { PanelPlace::Beside }
     }
 
     /// Tells the panel how it's shown, and what of this page is in its menu: what its properties do, while they
@@ -1935,9 +1935,7 @@ impl PullRequestScreen {
         let place = self.place(window, cx);
         self.prepare_panel(place, cx);
         let compact = (place != PanelPlace::Beside).then(|| self.panel.update(cx, WorkPanel::compact)).flatten();
-        let could_be = workspace_width(window, cx) >= px(NARROW)
-            && (place == PanelPlace::Beside || !pane_visible(Pane::ReviewProperties));
-        let toggle = could_be
+        let toggle = (place != PanelPlace::Below)
             .then(|| pane_toggle(Pane::ReviewProperties, Side::Right, "pull request properties").into_any_element());
         compact.into_iter().chain(toggle).collect()
     }
@@ -2024,161 +2022,33 @@ impl PullRequestScreen {
         });
     }
 
-    /// The changed files: how many are viewed and how the diff is laid out, then each with its
-    /// name, folder and counts.
-    fn render_file_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
+    /// The changed files as the panel lists them: how far each is reviewed, and the one the diff is at. None while
+    /// nothing changed, which the page says itself.
+    fn list_files(&self, cx: &App) -> Option<ChangeList> {
         let files = self.files();
-        let mode = |id: &'static str, glyph: IconName, tip: &'static str, mode: DiffMode, cx: &mut Context<Self>| {
-            Button::new(id)
-                .icon(icon(glyph, IconSize::Md))
-                .ghost()
-                .small()
-                .selected(self.mode == mode)
-                .accessibility_label(tip)
-                .tooltip(tip)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
-        };
-        let viewed = SharedString::from(format!("{} / {} viewed", self.viewed.len(), files.len()));
-        let head = h_flex()
-            .flex_none()
-            .h(RowHeight::List.px(cx))
-            .pl(space::L)
-            .pr(space::S)
-            .gap(space::S)
-            .when(!files.is_empty(), |this| {
-                this.child(
-                    div()
-                        .id("review-viewed-count")
-                        .role(gpui::Role::Status)
-                        .aria_label(viewed.clone())
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.muted_foreground)
-                        .child(viewed),
-                )
-            })
-            .child(div().flex_1())
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(space::XS)
-                    .child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx))
-                    .child(mode("review-unified", IconName::Rows2, "Unified", DiffMode::Unified, cx)),
-            );
-        let reviews = self.reviews.read(cx);
-        let comments = reviews.written(self.id);
-        let threads = reviews.request(self.id).map_or(&[][..], |request| request.threads.as_slice());
-        let mut list = v_flex().gap_px();
-        for (index, file) in files.iter().enumerate() {
-            let (dir, name) = split_path(&file.path);
-            let is_viewed = self.viewed.contains(&file.path);
-            let selected = self.selected.as_deref() == Some(file.path.as_str());
-            // The comments not sent yet and the threads still open.
-            let count = comments.iter().filter(|comment| comment.path == file.path).count()
-                + threads.iter().filter(|t| !t.resolved && t.path.as_deref() == Some(file.path.as_str())).count();
-            let changed =
-                reviews.viewed_status(self.id, &file.path, self.file_version(&file.path)) == ViewStatus::Changed;
-            let path = file.path.clone();
-            let full_path = SharedString::from(path.clone());
-            let viewed_tip = if is_viewed { "Viewed" } else { "Not viewed yet · press v" };
-            let (glyph, color) = if is_viewed {
-                (IconName::CircleCheck, theme.success)
-            } else {
-                (IconName::File, kind_color(file.kind, cx))
-            };
-            list = list.child(
-                h_flex()
-                    .id(("review-file", index))
-                    .h(px(30.))
-                    .px_2()
-                    .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .selectable(selected, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(&path, cx)))
-                    .child(
-                        div()
-                            .id("viewed-status")
-                            .flex_none()
-                            .tooltip(move |window, cx| Tooltip::new(viewed_tip).build(window, cx))
-                            .child(icon(glyph, IconSize::Sm).text_color(color)),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1p5()
-                            .when(is_viewed, |this| this.opacity(0.6))
-                            .child(
-                                div()
-                                    .id("file-name")
-                                    .flex_initial()
-                                    .min_w_0()
-                                    .truncate()
-                                    .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
-                                    .child(SharedString::from(name)),
-                            )
-                            .when(!dir.is_empty(), |this| {
-                                // The folder takes the space left after the name's natural width.
-                                this.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text(Text::Xs, cx)
-                                        .text_color(theme.muted_foreground)
-                                        .child(SharedString::from(dir)),
-                                )
-                            }),
-                    )
-                    .when(count > 0, |this| {
-                        this.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_0p5()
-                                .text(Text::Xs, cx)
-                                .text_color(theme.muted_foreground)
-                                .child(icon(IconName::Chat, IconSize::Sm))
-                                .child(SharedString::from(count.to_string())),
-                        )
-                    })
-                    .when(changed, |this| {
-                        this.child(
-                            div()
-                                .id("changed-since-viewed")
-                                .role(gpui::Role::Status)
-                                .aria_label("Changed since you viewed")
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .text(Text::Xs, cx)
-                                .text_color(theme.info)
-                                .child("Changed since you viewed"),
-                        )
-                    })
-                    .child(line_counts(file.additions, file.deletions, cx)),
-            );
+        if files.is_empty() {
+            return None;
         }
-        v_flex()
-            .w(px(FILES_WIDTH))
-            .flex_none()
-            .h_full()
-            .border_r_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .child(head)
-            .child(
-                div()
-                    .id("review-files")
-                    .role(gpui::Role::List)
-                    .aria_label("Changed files")
-                    .flex_1()
-                    .min_h_0()
-                    .px_2()
-                    .pb_2()
-                    .overflow_y_scroll()
-                    .child(list),
-            )
+        let reviews = self.reviews.read(cx);
+        let threads = reviews.request(self.id).map_or(&[][..], |request| request.threads.as_slice());
+        let mut open: HashMap<&str, usize> = HashMap::new();
+        let written = reviews.written(self.id).iter().map(|comment| comment.path.as_str());
+        let unresolved = threads.iter().filter(|thread| !thread.resolved).filter_map(|thread| thread.path.as_deref());
+        for path in written.chain(unresolved) {
+            *open.entry(path).or_default() += 1;
+        }
+        let reading = files.iter().map(|file| {
+            let status = reviews.viewed_status(self.id, &file.path, self.file_version(&file.path));
+            let reading = Reading {
+                viewed: self.viewed.contains(&file.path),
+                changed: status == ViewStatus::Changed,
+                comments: open.get(file.path.as_str()).copied().unwrap_or_default(),
+            };
+            (file.path.clone(), reading)
+        });
+        // The Overview is at no file.
+        let at = self.selected.clone().filter(|_| self.tab == ScreenTab::Files);
+        Some(ChangeList::to_review(files.to_vec(), reading.collect(), at))
     }
 
     /// A thread as its card shows it, saying where it is as `place`.
@@ -2580,7 +2450,13 @@ impl PullRequestScreen {
         let view = cx.entity().downgrade();
         let scroll = self.scroll_selection.clone();
         let watch = canvas(
-            move |bounds, _, _| scroll.bounds.set(bounds),
+            move |bounds: Bounds<Pixels>, window, cx| {
+                // The diff lays its lines out in the width it had last: once that changes, as the panel is hidden or
+                // resized, it's drawn again in the new one.
+                if scroll.bounds.replace(bounds).size != bounds.size {
+                    window.defer(cx, move |_, cx| cx.notify(entity));
+                }
+            },
             move |bounds, (), window, _| {
                 // A press the diff keeps to itself, on an add button, starts a drag over lines; the
                 // ones it lets through (line numbers, code) reach the bubble phase, which ends it.
@@ -3405,28 +3281,32 @@ impl Render for PullRequestScreen {
                     div().flex_none().children(self.render_commit_bar(cx)).children(self.render_stranded(cx)),
                 ))
                 .child(
-                    h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(unseen(div().flex_none().h_full().child(self.render_file_list(cx))))
-                        .child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .child(unseen(div().size_full().child(self.render_files(&self.viewed, cx))))
-                                // It stays, with what's typed, while files load.
-                                .children(self.find_bar()),
-                        ),
+                    h_flex().flex_1().min_h_0().w_full().child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(unseen(div().size_full().child(self.render_files(&self.viewed, cx))))
+                            // It stays, with what's typed, while files load.
+                            .children(self.find_bar()),
+                    ),
                 )
                 .into_any_element(),
         };
         let place = self.place(window, cx);
         self.prepare_panel(place, cx);
+        let split = Self::split(window, cx);
+        let width = (place == PanelPlace::Beside).then_some(split.width);
+        // The files there were stay until others are read.
+        let list = self.loaded.is_some().then(|| self.list_files(cx));
+        self.panel.update(cx, |panel, _| {
+            panel.width = width;
+            if let Some(list) = list {
+                panel.set_files(list);
+            }
+        });
         let beside = (place == PanelPlace::Beside).then(|| {
-            let split = Self::split(window, cx);
             (
                 property_column("review-properties", split.width, cx).child(self.panel.clone()),
                 split.handle(window, cx, None),

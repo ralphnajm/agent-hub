@@ -261,7 +261,14 @@ fn another_version_takes_the_old_ones_place_once_nothing_uses_that() {
     assert_eq!(left(dir.path()), ["1.0.0", "1.1.0"], "an agent runs with the old one");
     assert!(running.folder.join("sdk.mjs").is_file());
     drop(running);
-    new_store.remove_old();
+    // A `curl` another test is just starting holds the lock too, until it runs.
+    for _ in 0..200 {
+        new_store.remove_old();
+        if left(dir.path()) == ["1.1.0"] {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_eq!(left(dir.path()), ["1.1.0"]);
     assert!(!dir.path().join("1.0.0.lock").exists());
 

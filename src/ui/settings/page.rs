@@ -21,6 +21,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use super::sections::ScratchPads;
 use super::{Change, changes, store};
 use crate::config;
+use crate::ui::backups;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
 use crate::ui::parts::{Selectable as _, SettingRow, settings_heading, settings_line, settings_page, settings_title};
@@ -100,6 +101,8 @@ pub struct SettingsPage {
     pub(super) confirming: Option<&'static str>,
     /// What the last sweep of the scratch pads found, and whether the user had it clean up.
     pub(super) scratch_pads: Entity<crate::data::Live<ScratchPads>>,
+    /// The last backup.
+    pub(super) backups: Entity<crate::data::Live<ar_store::backups::Backups>>,
     /// What Claude Code still needs, while it's downloaded or couldn't be.
     pub(super) sdk: Entity<crate::data::Live<Option<crate::claude_sdk::Pending>>>,
     /// Whether that has had a row since the tab opened: it keeps its place then, so nothing moves.
@@ -127,6 +130,11 @@ impl SettingsPage {
         crate::integrations::read_soon(cx);
         let connections = super::sections::watch_connections(cx);
         let scratch_pads = super::sections::watch_scratch_pads(cx);
+        let last_backup = crate::data::Live::new(
+            &[<ar_store::backups::Backups as ar_data::Entity>::KIND],
+            ar_store::backups::read,
+            cx,
+        );
         let sdk = crate::data::Live::new(
             &[<crate::claude_sdk::Pending as ar_data::Entity>::KIND],
             crate::claude_sdk::pending,
@@ -153,6 +161,8 @@ impl SettingsPage {
             cx.observe(&tokens, |_, _, cx| cx.notify()),
             cx.observe(&connections, |_, _, cx| cx.notify()),
             cx.observe(&scratch_pads, |_, _, cx| cx.notify()),
+            cx.observe(&last_backup, |_, _, cx| cx.notify()),
+            cx.observe(&backups::runs(cx), |_, _, cx| cx.notify()),
             cx.observe(&sdk, |_, _, cx| cx.notify()),
             cx.observe(&browser, |_, _, cx| cx.notify()),
         ];
@@ -180,7 +190,7 @@ impl SettingsPage {
             }
             let (multiline, placeholder) = match def.kind {
                 Kind::List => (true, "One a line"),
-                Kind::Path { placeholder } => (false, placeholder),
+                Kind::Path { placeholder, .. } => (false, placeholder),
                 _ => continue,
             };
             let text = field_text(def);
@@ -233,6 +243,7 @@ impl SettingsPage {
             conflict: None,
             confirming: None,
             scratch_pads,
+            backups: last_backup,
             sdk,
             sdk_shown: false,
             highlight: None,
@@ -304,6 +315,7 @@ impl SettingsPage {
         }
         let save = match def.id.as_str() {
             "voice.openai_key" => crate::voice::save(&typed, cx),
+            "backup.password" => backups::save_password(&typed, cx),
             _ => return,
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -327,6 +339,7 @@ impl SettingsPage {
     pub(super) fn clear_secret(def: &'static Def, cx: &mut Context<Self>) {
         let clear = match def.id.as_str() {
             "voice.openai_key" => crate::voice::clear(cx),
+            "backup.password" => backups::clear_password(cx),
             _ => return,
         };
         cx.spawn(async move |this, cx| {
@@ -480,6 +493,16 @@ impl SettingsPage {
         }
         if id == "storage.scratch_pads" {
             crate::data::apply(Actor::Operator, StorageAction::CleanUp, cx);
+            return;
+        }
+        if id == "backup.now" {
+            if super::controls::has_backup_folder() {
+                backups::runs(cx).update(cx, |runs, cx| runs.start(false, cx));
+            } else {
+                backups::choose_folder(window, cx, |_, _, cx| {
+                    backups::runs(cx).update(cx, |runs, cx| runs.start(false, cx));
+                });
+            }
             return;
         }
         let Some(folder) = Self::folder(id) else { return };

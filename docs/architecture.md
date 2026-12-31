@@ -104,6 +104,43 @@ the last commit the subscribers were told of, which the cross-process catch-up r
 The entities themselves stay (but for [the inbox](#the-inbox)'s old entries, forgotten at the same time); only the record of how they changed goes. Freed pages go back
 with `PRAGMA incremental_vacuum` (the file is in incremental auto-vacuum since schema 5).
 
+### Backups
+
+**Back up** in Settings › Storage writes everything to one file, also once a day by itself
+([`src/backup.rs`](../src/backup.rs), [`src/ui/backups.rs`](../src/ui/backups.rs)).
+
+- **The file** ([`ar-backup`](../crates/ar-backup)) is a tar compressed with zstd, and with a password that encrypted by
+  [age](https://age-encryption.org), so `age -d`, `zstd -d` and `tar -x` open it without Agent Hub. `backup.json` comes
+  first (the layout's version, the app's, the schema's, the data folder's path) and `complete.json` last. A file that's cut
+  off, changed, of something else or from a newer app is told apart (`Failure`). It's written as a `.part` file and takes
+  its name once it's whole.
+- **What goes in** is a list, never the whole folder: `hub.db`, `bots/`, `trash/`, `tasks/`, `reviewed/` and the
+  `attachments/` of the threads' scratch pads. So the files that stand in for a keyring stay out, as do scratch pads,
+  chats' own folders (`no-repo/`), repos and worktrees.
+- **While the app runs**: `Hub::copy_to` copies the database as of one moment over a read connection, so no write waits
+  for it, and the rest is read off the UI thread. The copy needs the database's size in the data folder meanwhile.
+  Measured in an optimized build: 2.8 GB of very repetitive data in 3 s (6 with a password), the slowest write
+  meanwhile 14 ms.
+- **What's remembered** is one `backups` entity ([`ar_store::backups`](../crates/ar-store/src/backups.rs)): the last one,
+  the daily files still kept (only those are ever removed) and whether there's a password. Without its password in the
+  keyring no backup is written, rather than an open one.
+
+**Restoring** is offered in setup while there's no chat, ticket or bot
+([`src/backup/restore.rs`](../src/backup/restore.rs)). The backup is unpacked into `restoring/` and checked; then the app
+starts again and, before it opens `hub.db`, moves it in place. Stopped anywhere, the next start goes on, or starts over
+with the empty data. After the migrations and before anything reads the data, one action
+([`ar_tasks::restored::Settle`](../crates/ar-tasks/src/restored.rs)) puts it to rest:
+
+| What | Becomes |
+| --- | --- |
+| Every thread that isn't done, bots' too | Paused by "Agent Hub", with no end: what comes for it later (a notice, an answer, review feedback) waits as well, until the user writes in it or resumes it |
+| Automations | Off, and the events waiting for them forgotten |
+| What waited for Linear and GitHub | Failed, for the user to retry or discard. Other effects are retired, and connectors start without a cursor |
+| Connections | Disconnected; their tokens are removed from the keyring too |
+| Paths into the old data folder | Paths into this one, and the threads filed under them (bots', chats without a repo) under its key |
+
+A new way to wake an agent needs nothing here as long as it goes through the thread's delivery, which a pause holds.
+
 ### Hosted items
 
 A ticket, document or pull request that lives on a host (Linear, GitHub) carries one
@@ -345,6 +382,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-store`, `ar-tasks` |
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
+| [`ar-backup`](../crates/ar-backup) | The file a backup is: writing it, with or without a password, unpacking it, and saying what's wrong with one. See [Backups](#backups). | None |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), repos' refs, commit graphs, uncommitted changes and fetches (`git_refs`, `git_graph`, `git_search`, `git_working`, `git_fetch`), the sweep of the agents' worktrees (`worktree_sweep`), the clean-up of old scratch pads (`storage_sweep`), the processes agents and bots start (`processes`), how repos' apps are run (`apps`), and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model and the pull requests on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-doc`, `ar-repo`, `ar-store`, `ar-video` |
 | [`ar-video`](../crates/ar-video) | What kind of video a file's bytes are, and, through the machine's `ffmpeg`, its length and a still of it. | None |
@@ -353,7 +391,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-data`, `ar-store`, `ar-tasks` |
 | [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: no agent offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
 | [`ar-windows-launcher`](../crates/ar-windows-launcher) | `Agent Hub.exe`, a program of its own that starts the app on Windows with a hidden console, which the commands it runs share. | None |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-acp`, `ar-agents`, `ar-claude`, `ar-claude-sdk`, `ar-codex`, `ar-pi`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-video`, `ar-voice` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-acp`, `ar-agents`, `ar-backup`, `ar-claude`, `ar-claude-sdk`, `ar-codex`, `ar-pi`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-video`, `ar-voice` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
@@ -3122,6 +3160,8 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/mcp-secrets.json` | The values of the MCP servers' environment variables and headers, only where there's no system keyring to keep them in; mode 0600 | Unversioned |
 | `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |
 | `~/.local/share/agent-hub/chatgpt-sign-in.new.json`, `chatgpt-sign-in.json` | The [ChatGPT sign-in](#gpt-on-the-chatgpt-plan): one waiting to be kept, and the kept one where there's no system keyring; mode 0600 | 1 |
+| `~/.local/share/agent-hub/backup-password` | The password of the [backups](#backups), only where there's no system keyring to keep it in; mode 0600 | Unversioned |
+| `~/.local/share/agent-hub/backing-up/`, `restoring/`, `restored.json` | The copy of the database while a [backup](#backups) is written, and a backup unpacked for the next start with what it was made of; gone once done | The backup's |
 | `~/.local/share/agent-hub/usage.json` | The plans' usage, as Agent Hub kept it before the data layer (by agent, in version 1): imported once into `hub.db` and no longer written | 2 |
 | `~/.local/share/agent-hub/tasks/<id>/files/<file id>/<name>` | A task's attachments, copied in when added; the task's `files` in `hub.db` record each one's name, size, type, who added it and when, and its description and comments link them as `files/<file id>/<name>`. Kept while the task is deleted, so restoring it brings them back. Files pasted or dropped into a text not saved yet wait in `tasks/drafts/<draft>/files/`. Those of a pull request's text boxes share the draft `<review>-review` and move, as each text is posted, to the pull request's home: its ticket's folder, or `tasks/reviews/<review>/`. A project's descriptions and updates keep theirs in `tasks/projects/<P-n>/`, an update box's waiting in the draft `<project>-update`. A hosted text links an uploaded file by the host's address, and `hosted_file` entities in `hub.db` say which copy here each is ([Hosted items](#hosted-items)) | File-specific |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |

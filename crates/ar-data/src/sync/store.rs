@@ -119,6 +119,36 @@ impl Tx<'_> {
         }
     }
 
+    /// Keeps anything from being sent, for data restored from a backup, whose computer may have sent it since. What
+    /// waits for the connectors `kept` stays as failed for the reason `why`, for the user to send again or discard;
+    /// the rest was for that computer, and is retired. Each connector starts afresh.
+    pub fn hold_unsent(&mut self, kept: &[&str], why: &str) -> Result<(), Refused> {
+        if *self.actor != Actor::App {
+            return Err(Refused::NotAllowed("Only the app holds what wasn't sent".into()));
+        }
+        let kept = serde_json::Value::from(kept).to_string();
+        let held = self
+            .tx
+            .execute(
+                "UPDATE outbox SET state = 'failed', error = ?2
+                 WHERE state IN ('pending', 'running') AND connector IN (SELECT value FROM json_each(?1))",
+                params![kept, why],
+            )
+            .and_then(|_| {
+                self.tx.execute(
+                    "UPDATE outbox SET state = 'discarded', error = NULL
+                     WHERE state IN ('pending', 'running', 'failed')
+                     AND connector NOT IN (SELECT value FROM json_each(?1))",
+                    [kept],
+                )
+            })
+            .and_then(|_| self.tx.execute("DELETE FROM connectors", []));
+        if let Err(error) = held {
+            self.fail(error.into());
+        }
+        Ok(())
+    }
+
     fn change_unsent(&mut self, connector: &str, id: &str, sql: &str) -> Result<(), Refused> {
         if !matches!(self.actor, Actor::Operator | Actor::App) {
             return Err(Refused::NotAllowed("Only the user manages the outbox".into()));

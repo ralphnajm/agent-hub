@@ -1,0 +1,43 @@
+# What goes wrong with a backup is said: a disk without room, as one is made and as one is restored, a file that's cut
+# off, and one that isn't a backup. None leaves anything behind, and the same app goes on.
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_DISK_ROOM=$REPO/../room
+# env: AR_TEST_RESTORE_FILE=$REPO/../picked
+# setup: mkdir "$REPO/../backups" && sed -i "s|^{|{\n  \"backup\": {\"folder\": \"$(realpath "$REPO/../backups")\"},|" "$XDG/config/agent-hub/settings.json" && echo 5000 > "$REPO/../room"
+window
+settled
+key ctrl+comma
+click Storage settings
+click Back up
+within 20 textmatch Could not back up\. There's no room left on the disk of .*/backups
+shot full
+sh test -z "$(ls -A "$REPO/../backups")" && ! test -e "$XDG/data/agent-hub/backing-up"
+noentity backups id=x
+# With room again, the first daily one is made as it's turned on, and takes the failure away.
+sh rm "$REPO/../room"
+click Back up daily
+within 20 sql SELECT json_array_length(body, '$.daily') FROM entities WHERE kind = 'backups' => 1
+notext Dismiss
+sh test "$(ls "$REPO/../backups/"*.tar.zst | wc -l)" = 1 && zstd -dc "$REPO/../backups/"*.tar.zst | tar t | grep -qx hub.db
+shot daily
+sh cp "$REPO/../backups/"*.tar.zst "$REPO/../whole" && rm -rf "$XDG/data/agent-hub" "$XDG/config/agent-hub"
+crash
+enabled Restore a backup…
+sh head -c 9000 "$REPO/../whole" > "$REPO/../picked"
+click Restore a backup…
+within 20 text This backup is cut off: the end of the file is missing
+shot cut-off
+sh echo "a letter" > "$REPO/../picked"
+click Restore a backup…
+within 20 text That file isn't a backup of Agent Hub
+sh cp "$REPO/../whole" "$REPO/../picked" && echo 5000 > "$REPO/../room"
+click Restore a backup…
+within 20 textmatch There's no room left on the disk of .*/restoring
+shot no-room
+sh test ! -e "$XDG/data/agent-hub/restoring"
+enabled Restore a backup…
+sh rm "$REPO/../room"
+click Restore a backup…
+within 60 reopened
+within 20 textmatch Your data is restored\. .*
+sql SELECT count(*) FROM entities WHERE kind = 'backups' => 0

@@ -286,6 +286,27 @@ impl Tx<'_> {
         }
     }
 
+    /// Has every path in the data that starts with `from` start with `to`, for data moved to another folder or
+    /// computer. Both end with a separator. Nobody hears of it: it's for before anything reads the data.
+    pub fn move_paths(&mut self, from: &str, to: &str) -> Result<(), Refused> {
+        if *self.actor != Actor::App {
+            return Err(Refused::NotAllowed("Only the app moves its data".into()));
+        }
+        // As they are in JSON, without the quotes.
+        let written = |text: &str| {
+            let quoted = Value::from(text).to_string();
+            quoted[1..quoted.len() - 1].to_owned()
+        };
+        let (from, to) = (written(from), written(to));
+        for table in ["entities", "sequences"] {
+            let sql = format!("UPDATE {table} SET body = replace(body, ?1, ?2) WHERE instr(body, ?1)");
+            if let Err(err) = self.tx.execute(&sql, params![from, to]) {
+                self.fail(err.into());
+            }
+        }
+        Ok(())
+    }
+
     /// Queues `kind` with `payload` for the connector `connector`, after the
     /// commit. Its id (the action's number and its place) is set as it's queued.
     pub fn effect(&mut self, connector: &str, kind: &str, payload: Value) {

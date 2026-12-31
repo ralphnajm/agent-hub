@@ -3,6 +3,7 @@
 
 mod agents;
 mod app_usage;
+mod backup;
 mod bot_keys;
 mod browser;
 mod chatgpt;
@@ -136,6 +137,8 @@ fn main() -> ExitCode {
     }
     let detected = agents::with_settings_paths(ar_agents::detect(), &data::settings().settings());
     ui::run(detected, repo);
+    #[cfg(target_os = "linux")]
+    backup::restore::become_new();
     ExitCode::SUCCESS
 }
 

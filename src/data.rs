@@ -53,6 +53,8 @@ pub fn migrated() -> bool {
 /// of starting over with nothing ([`crate::ui::run_data_error`]).
 pub fn open() -> Result<(), Error> {
     let path = settings::hub_file();
+    // A backup unpacked before this start takes the place of the empty data.
+    let restored = crate::backup::restore::put_in_place()?;
     let hub = Arc::new(Hub::open(&path)?);
     let data_dir = settings::data_dir();
     let file = settings::settings_file();
@@ -90,6 +92,11 @@ pub fn open() -> Result<(), Error> {
     }
     // Data kept in an older shape takes the current one.
     MIGRATED.store(crate::migrations::run(&hub), Ordering::Release);
+    // Before anything acts on it, or it would go on where the other computer was.
+    if let Some(manifest) = restored {
+        crate::backup::restore::turn_off_daily(&hub);
+        crate::backup::restore::settle(&hub, &manifest)?;
+    }
     // From here on a change to a review raises its events: neither the imports nor the migrations did.
     ar_tasks::events::observe(&hub);
     // And its entries in the operator's inbox.

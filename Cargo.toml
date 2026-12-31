@@ -17,6 +17,7 @@ anyhow.workspace = true
 semver = { version = "1.0.28", features = ["serde"] }
 ar-acp = { path = "crates/ar-acp" }
 ar-agents = { path = "crates/ar-agents" }
+ar-backup = { path = "crates/ar-backup" }
 ar-claude = { path = "crates/ar-claude" }
 ar-claude-sdk = { path = "crates/ar-claude-sdk" }
 ar-codex = { path = "crates/ar-codex" }
@@ -78,6 +79,18 @@ opt-level = 3
 [profile.dev.package.regex-automata]
 opt-level = 3
 [profile.dev.package.regex-syntax]
+opt-level = 3
+
+# A backup's password takes 2^18 rounds of scrypt, which unoptimized is most of a minute.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
 opt-level = 3
 
 [profile.release]

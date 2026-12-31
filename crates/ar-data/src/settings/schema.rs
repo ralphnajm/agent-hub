@@ -98,8 +98,8 @@ pub enum Kind {
     Pick(Source),
     /// A number from `min` to `max`, in steps of `step`.
     Number { min: f64, max: f64, step: f64, unit: &'static str },
-    /// A file or folder, or none.
-    Path { placeholder: &'static str },
+    /// A file, or a `folder`, or none.
+    Path { placeholder: &'static str, folder: bool },
     /// Several lines of text.
     List,
     /// Keys, as GPUI writes them (`ctrl-shift-tab`); `rebindable` unless the
@@ -446,9 +446,14 @@ fn build() -> Vec<Def> {
         Def::new("agents.claude.status", Models, "Account", Kind::Subscription("claude"))
             .describe("The Claude plan its models run on, as Claude Code is signed in")
             .group(claude),
-        Def::new("agent_defaults.claude.path", Models, "Command", Kind::Path { placeholder: "Found on PATH" })
-            .hint("The Claude Code program, which also runs Claude's models on Hub")
-            .group(claude),
+        Def::new(
+            "agent_defaults.claude.path",
+            Models,
+            "Command",
+            Kind::Path { placeholder: "Found on PATH", folder: false },
+        )
+        .hint("The Claude Code program, which also runs Claude's models on Hub")
+        .group(claude),
         Def::new("agents.claude.version", Models, "Version", Kind::Info)
             .describe("Of the Claude Code program")
             .group(claude),
@@ -487,6 +492,18 @@ fn build() -> Vec<Def> {
             .hint("What the app can make again, such as the product view's web cache"),
         Def::new("storage.scratch_pads", Storage, "Old scratch pads", Kind::Action { button: "Clean up" })
             .hint("Builds and copies agents left, 14 days after their ticket closed. Documents stay"),
+        Def::new("backup.now", Storage, "Everything in one file", Kind::Action { button: "Back up" })
+            .hint("Chats, tickets, attached files and bots. Not your sign-ins, repos or worktrees")
+            .group("Backup"),
+        Def::new("backup.folder", Storage, "Folder", Kind::Path { placeholder: "None chosen", folder: true })
+            .describe("Where backups go, best on another disk")
+            .group("Backup"),
+        Def::new("backup.daily", Storage, "Back up daily", Kind::Toggle)
+            .hint("While Agent Hub runs. The last 7 are kept")
+            .group("Backup"),
+        Def::new("backup.password", Storage, "Password", Kind::Secret { placeholder: "None" })
+            .hint("Without one, anyone with the file can read it. If you forget it, nothing can open the backup")
+            .group("Backup"),
         Def::new("about.version", About, "Version", Kind::Info),
         Def::new("about.logs", About, "Logs folder", Kind::Action { button: "Open" })
             .describe("What the app did, for bug reports"),

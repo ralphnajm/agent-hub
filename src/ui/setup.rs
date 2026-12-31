@@ -1,28 +1,33 @@
 //! First-run setup: sign in to Claude, `ChatGPT` or both, then choose the repos to
 //! work on, found from where Claude Code and Codex were used before, then the
 //! MCP servers to import from those agents' own files (a step skipped when
-//! there are none).
+//! there are none). Or everything comes back from a backup, instead of any of it.
 
 use std::path::PathBuf;
 
 use gpui::{
-    AppContext as _, Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 
+use crate::backup::restore;
 use crate::repo_discovery;
 use crate::ui::assets::provider_icon;
+use crate::ui::backups;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
+use crate::ui::outcomes::{Outcome, clear, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use crate::ui::subscriptions::{self, Spot, Tone};
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::work_circle::{Look, work_circle};
 use ar_agents::{AgentKind, Provider};
+use ar_backup::Failure;
 use ar_store::mcp::Own;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +35,12 @@ enum Step {
     SignIn,
     Repos,
     Mcp,
+    /// The password of the backup to restore, in place of the others.
+    Password,
 }
+
+/// What the outcomes of restoring are about.
+const RESTORE: &str = "restore";
 
 /// The agents whose own files say what the user worked on.
 const USED_BEFORE: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
@@ -49,6 +59,15 @@ struct Repo {
     selected: bool,
 }
 
+/// A backup picked to restore.
+struct Restoring {
+    file: PathBuf,
+    password: Entity<InputState>,
+    /// The password typed wasn't its.
+    wrong: bool,
+    _typed: Subscription,
+}
+
 pub struct SetupView {
     /// Whether Hub's helper is there, which signs in to `ChatGPT`.
     has_hub: bool,
@@ -63,6 +82,12 @@ pub struct SetupView {
     mcp: Vec<Choice>,
     /// Looking for them, after the repos.
     looking: bool,
+    /// Whether there's nothing yet that a backup would take the place of.
+    restores: bool,
+    /// The backup picked, while its password is asked for.
+    restoring: Option<Restoring>,
+    /// A backup is being unpacked, up to the start with what it has.
+    unpacking: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -83,6 +108,9 @@ impl SetupView {
             searching: false,
             mcp: Vec::new(),
             looking: false,
+            restores: restore::is_offered(&crate::data::hub(cx)),
+            restoring: None,
+            unpacking: false,
             _subscriptions: [cx.observe(&claude, |_, _, cx| cx.notify()), cx.observe(&chatgpt, |_, _, cx| cx.notify())],
         }
     }
@@ -201,6 +229,129 @@ impl SetupView {
         .detach();
     }
 
+    /// Asks for the backup to restore.
+    fn pick_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(file) = backups::test_file() {
+            self.picked(file, window, cx);
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Restore".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(file) = paths.into_iter().next() else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.picked(file, window, cx));
+        })
+        .detach();
+    }
+
+    /// Restores `file`, once its password is typed if it has one.
+    fn picked(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        clear(RESTORE, cx);
+        match ar_backup::needs_password(&file) {
+            Ok(false) => self.unpack(file, None, cx),
+            Ok(true) => {
+                let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Password"));
+                password.update(cx, |password, cx| password.focus(window, cx));
+                let typed = cx.subscribe(&password, |this: &mut Self, _, event: &InputEvent, cx| match event {
+                    InputEvent::Change => {
+                        if let Some(restoring) = &mut this.restoring {
+                            restoring.wrong = false;
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.try_password(cx),
+                    _ => {}
+                });
+                self.restoring = Some(Restoring { file, password, wrong: false, _typed: typed });
+                self.step = Step::Password;
+                cx.notify();
+            }
+            Err(failure) => say(Outcome::error(backups::from_home(&failure.to_string())).about(RESTORE), cx),
+        }
+    }
+
+    fn try_password(&mut self, cx: &mut Context<Self>) {
+        let Some(Restoring { file, password, .. }) = &self.restoring else { return };
+        let (file, password) = (file.clone(), password.read(cx).value().to_string());
+        if !password.is_empty() {
+            self.unpack(file, Some(password), cx);
+        }
+    }
+
+    /// Unpacks the backup `file` off the UI thread; then the app starts again with what it has.
+    fn unpack(&mut self, file: PathBuf, password: Option<String>, cx: &mut Context<Self>) {
+        if self.unpacking {
+            return;
+        }
+        self.unpacking = true;
+        clear(RESTORE, cx);
+        cx.notify();
+        let staged = cx.background_spawn(async move { restore::stage(&file, password.as_deref()) });
+        cx.spawn(async move |this, cx| {
+            let staged = staged.await;
+            let _ = this.update(cx, |this, cx| {
+                match staged {
+                    // It stays as it is until the app is gone.
+                    Ok(()) => return backups::start_again(cx),
+                    Err(Failure::WrongPassword) if this.restoring.is_some() => {
+                        if let Some(restoring) = &mut this.restoring {
+                            restoring.wrong = true;
+                        }
+                    }
+                    Err(failure) => say(Outcome::error(backups::from_home(&failure.to_string())).about(RESTORE), cx),
+                }
+                this.unpacking = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_password(&self, restoring: &Restoring, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = restoring.file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // Its line is there from the start, so nothing moves.
+        let wrong =
+            div().id("restore-wrong").h(Text::Sm.line(cx)).text(Text::Sm, cx).text_color(cx.theme().danger).when(
+                restoring.wrong,
+                |line| {
+                    let says = SharedString::from(Failure::WrongPassword.to_string());
+                    line.role(gpui::Role::Alert).aria_label(says.clone()).child(says)
+                },
+            );
+        let empty = restoring.password.read(cx).value().is_empty();
+        step(
+            "Restore a backup",
+            SharedString::from(name),
+            v_flex()
+                .gap(space::S)
+                .child(Input::new(&restoring.password).mask_toggle().disabled(self.unpacking))
+                .child(wrong),
+            h_flex()
+                .justify_between()
+                .child(Button::new("back").label("Back").ghost().disabled(self.unpacking).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.step = Step::SignIn;
+                        this.restoring = None;
+                        cx.notify();
+                    },
+                )))
+                .child(
+                    Button::new("restore")
+                        .label("Restore")
+                        .primary()
+                        .loading(self.unpacking)
+                        .disabled(empty || self.unpacking)
+                        .on_click(cx.listener(|this, _, _, cx| this.try_password(cx))),
+                ),
+            cx,
+        )
+    }
+
     fn render_sign_in(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let rows = v_flex().gap_2().children(Provider::ALL.map(|provider| {
@@ -234,8 +385,18 @@ impl SetupView {
             .label(if ready { "Next" } else { "Skip" })
             .when(ready, ButtonVariants::primary)
             .when(!ready, ButtonVariants::ghost)
+            .disabled(self.unpacking)
             .on_click(cx.listener(|this, _, window, cx| this.show_repos(window, cx)));
-        step("Sign in", "One is enough", rows, h_flex().justify_end().child(next), cx)
+        let restore = self.restores.then(|| {
+            Button::new("restore-backup")
+                .label("Restore a backup…")
+                .ghost()
+                .loading(self.unpacking)
+                .disabled(self.unpacking)
+                .on_click(cx.listener(|this, _, window, cx| this.pick_backup(window, cx)))
+        });
+        let buttons = h_flex().justify_between().child(div().children(restore)).child(next);
+        step("Sign in", "One is enough", rows, buttons, cx)
     }
 
     fn render_repos(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -410,7 +571,7 @@ impl Render for SetupView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let number = match self.step {
-            Step::SignIn => 1,
+            Step::SignIn | Step::Password => 1,
             Step::Repos => 2,
             Step::Mcp => 3,
         };
@@ -431,6 +592,10 @@ impl Render for SetupView {
             Step::SignIn => self.render_sign_in(cx).into_any_element(),
             Step::Repos => self.render_repos(cx).into_any_element(),
             Step::Mcp => self.render_mcp(cx).into_any_element(),
+            Step::Password => match &self.restoring {
+                Some(restoring) => self.render_password(restoring, cx).into_any_element(),
+                None => self.render_sign_in(cx).into_any_element(),
+            },
         };
         v_flex()
             .size_full()

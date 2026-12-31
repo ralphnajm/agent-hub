@@ -181,14 +181,14 @@ pub fn save(host: Host, token: &str, cx: &mut App) -> Task<Result<()>> {
     cx.spawn(async move |cx| {
         let in_file = match write {
             None => {
-                write_file(host, &token)?;
+                keyring::write_file(&file(host), &token)?;
                 true
             }
             Some(write) => match write.await {
                 Ok(()) => false,
                 Err(err) => {
                     tracing::warn!("Could not write to the keyring ({err:#}): the {} is kept in a file", place.what);
-                    write_file(host, &token)?;
+                    keyring::write_file(&file(host), &token)?;
                     true
                 }
             },
@@ -271,21 +271,6 @@ pub fn sync_now_as(host: Host, actor: &Actor, cx: &mut App) {
         CLI_ALLOWED.store(true, Ordering::Release);
     }
     crate::data::apply(actor.clone(), ConnectionAction::SyncNow { host }, cx);
-}
-
-/// Writes `token` to its file, which only the user can read.
-fn write_file(host: Host, token: &str) -> Result<()> {
-    use std::io::Write as _;
-
-    let file = file(host);
-    let dir = file.parent().unwrap_or(std::path::Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    // A temporary file is the user's alone from the start.
-    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
-    temporary.write_all(token.as_bytes())?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(&file)?;
-    Ok(())
 }
 
 /// The connectors of Linear and GitHub, which check the connection.

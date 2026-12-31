@@ -1,0 +1,21 @@
+[package]
+name = "ar-backup"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "One file holding folders and a database: written, optionally under a password, and unpacked again"
+license = "MIT"
+publish = false
+
+[dependencies]
+# The password's encryption: the age format, which its own tool opens too.
+age = { version = "0.13.0", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+tar = { version = "0.4.47", default-features = false }
+tempfile.workspace = true
+tracing.workspace = true
+zstd = { version = "0.14.6", default-features = false }
+
+[lints]
+workspace = true

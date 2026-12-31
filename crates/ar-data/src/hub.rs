@@ -57,6 +57,13 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// Whether the disk had no room for what was written.
+    pub fn is_disk_full(&self) -> bool {
+        matches!(self, Self::Sql(err) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull))
+    }
+}
+
 impl From<rusqlite::Error> for Error {
     fn from(err: rusqlite::Error) -> Self {
         Self::Sql(err)
@@ -177,6 +184,15 @@ impl Hub {
         let Some(path) = &self.path else { return Ok(None) };
         let conn = self.writer();
         Ok(Some(migrate::backup(&conn, path, migrate::version(&conn)?)?))
+    }
+
+    /// Copies the database as it is now to `target`, which mustn't be there yet, while everything goes on:
+    /// it's read as of one moment, over a read connection, and no write waits for it.
+    pub fn copy_to(&self, target: &Path) -> Result<(), Error> {
+        self.read(|read| {
+            read.conn.execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
+            Ok(())
+        })
     }
 
     /// Removes the copies made beside the database before it was migrated, once

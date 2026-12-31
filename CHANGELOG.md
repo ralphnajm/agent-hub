@@ -9,6 +9,8 @@ notes of its GitHub release.
 
 ### Added
 
+- Back up everything to one file: **Back up** in Settings > Storage writes your chats, tickets, attached files and bots to a folder you pick, while your agents go on working. Turn on **Back up daily** to have it done each day Agent Hub runs, with the last 7 kept, and set a password so that nobody else can read the file. Your sign-ins are never in it, nor are your repos, their worktrees or the files of chats without a repo.
+- **Restore a backup** at the first start on a new or emptied computer. Everything is there to read, and nothing goes on by itself: chats and bots are paused until you write to them or press Resume, automations and daily backups are off, and Linear and GitHub stay disconnected until you connect them again. Changes that hadn't reached Linear or GitHub are listed there as not sent, to send again or discard.
 - Codex can ask you questions with options to pick from, as Claude Code and Hub do. They take the message box's place, are an entry in the inbox and wait as long as you need, also after a restart. Codex goes on once you answer; write something else instead and it goes on with that. What it asks while it works for a bot goes to the bot.
 - Claude Code and Codex show tickets and pull requests as cards in a chat, as Hub does: each with where it stands now, and buttons to open it, start it or reply. Cards in earlier chats stay as they are.
 - Codex is told when a long command it left running ends, such as a build, with its last lines, also after a restart. Any agent can ask for that when it starts a process.

@@ -124,6 +124,14 @@ impl Default for Appearance {
     }
 }
 
+/// Where backups go, and whether one is made each day.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Backup {
+    pub folder: Option<PathBuf>,
+    pub daily: bool,
+}
+
 /// Settings for the agent’s executable.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -162,6 +170,7 @@ pub struct Settings {
     pub channel: Option<Channel>,
     pub general: General,
     pub appearance: Appearance,
+    pub backup: Backup,
     /// The model that new chats and tickets without one start on, by its id:
     /// one of `default_agent`'s. None leaves it to Agent Hub's own agent.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -193,6 +202,7 @@ impl Default for Settings {
             channel: None,
             general: General::default(),
             appearance: Appearance::default(),
+            backup: Backup::default(),
             default_model: None,
             default_agent: None,
             permission_mode: PermissionMode::default(),

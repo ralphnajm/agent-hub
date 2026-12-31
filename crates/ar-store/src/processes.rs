@@ -533,6 +533,16 @@ pub enum ProcessAction {
     Prune { before: i64 },
 }
 
+impl ProcessAction {
+    /// Has nobody left to tell that a process ended, in an action's transaction.
+    pub(crate) fn forget_notices(tx: &mut Tx<'_>) -> Result<(), Refused> {
+        for process in tx.read().filter::<Process>("json_extract(body, '$.notice')", &[]).map_err(invalid)? {
+            tx.put(&Process { notice: false, ..process });
+        }
+        Ok(())
+    }
+}
+
 impl Action for ProcessAction {
     fn name(&self) -> &'static str {
         match self {

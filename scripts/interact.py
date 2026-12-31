@@ -13,6 +13,8 @@ in the window, from its top left, in pixels:
 
     wait 500                  milliseconds, for cases with no observable condition
     window                    wait for this window to be mapped and painted
+    reopened                  wait for this window to go and the app's next one, when the app
+                              starts itself again: what follows goes on in that one
     text some text            wait for a visible accessibility name matching the text
     notext some text          wait for it to be absent from the accessibility tree
     textcount N some text     wait for exactly N matches in the accessibility tree
@@ -690,7 +692,27 @@ def holds(pattern, text):
     return f"no file matching {pattern} holds {text!r}"
 
 
+def note(window):
+    """Marks the window, to tell it from one after it, which can have the same id."""
+    kind = intern(display, b"CARDINAL", 0)
+    change_property(display, window, intern(display, b"INTERACT_SEEN", 0), kind, 8, 0, b"1", 1)
+    sync(display, 0)
+
+
+def noted(window):
+    """Whether it's the window marked, and still there."""
+    if window not in children(root):
+        return False
+    kind, form, count, remains, data = L(), I(), L(), L(), P()
+    get_property(display, window, intern(display, b"INTERACT_SEEN", 0), 0, 1, 0, 0, c.byref(kind), c.byref(form),
+                 c.byref(count), c.byref(remains), c.byref(data))
+    if data.value:
+        free(data)
+    return kind.value != 0
+
+
 def run(steps, window, out, name):
+    note(window)
     set_focus(display, window, 2, 0)
     raise_window(display, window)
     settle()
@@ -736,6 +758,17 @@ def run(steps, window, out, name):
                     lambda: None if viewable(window) and painted(window) else "the window isn't ready", timeout
                 ):
                     raise AssertionError(error)
+            elif verb == "reopened":
+                if error := eventually(lambda: "the window is still there" if noted(window) else None, timeout):
+                    raise AssertionError(error)
+                window = find_window(stretched(timeout))
+                if window is None:
+                    raise AssertionError("no window showed again")
+                note(window)
+                set_focus(display, window, 2, 0)
+                raise_window(display, window)
+                settle()
+                left, top = origin(window)
             elif verb in ("text", "notext", "textcount", "textmatch", "enabled", "disabled"):
                 from gi.repository import GLib
 

@@ -717,6 +717,17 @@ pub(crate) fn pause_all(tx: &mut Tx<'_>, bot: &str) -> Result<(), Refused> {
     Ok(())
 }
 
+/// Has nothing left to tell `bot` of its failed scripts, in an action's transaction.
+pub(crate) fn forget_notices(tx: &mut Tx<'_>, bot: &str) -> Result<(), Refused> {
+    let len = tx.read().seq_len::<Run>(bot).map_err(invalid)?;
+    for (index, mut run) in tx.read().seq_range::<Run>(bot, len.saturating_sub(RECENT_RUNS)..len).map_err(invalid)? {
+        if run.notice.take().is_some() {
+            tx.put_at(bot, index, &run);
+        }
+    }
+    Ok(())
+}
+
 /// Drops the events waiting for the automations of `bot`, which was deleted.
 pub(crate) fn drop_waiting(tx: &mut Tx<'_>, bot: &str) -> Result<(), Refused> {
     for automation in of(&tx.read(), bot).map_err(invalid)? {

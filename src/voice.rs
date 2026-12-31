@@ -144,7 +144,7 @@ pub fn save(key: &str, cx: &mut App) -> Task<Result<()>> {
         return Task::ready(Err(err));
     }
     if file_only() || state().in_file {
-        let saved = write_file(&key);
+        let saved = keyring::write_file(&key_file(), &key);
         if saved.is_ok() {
             *state() = State { key: Known::Read(Some(key)), in_file: true };
             changed(cx);
@@ -157,7 +157,7 @@ pub fn save(key: &str, cx: &mut App) -> Task<Result<()>> {
             Ok(()) => false,
             Err(err) => {
                 tracing::warn!("Could not write to the keyring ({err:#}): the OpenAI API key is kept in a file");
-                write_file(&key)?;
+                keyring::write_file(&key_file(), &key)?;
                 true
             }
         };
@@ -185,21 +185,6 @@ pub fn clear(cx: &mut App) -> Task<Result<()>> {
         cx.update(changed);
         Ok(())
     })
-}
-
-/// Writes the key to its file, which only the user can read.
-fn write_file(key: &str) -> Result<()> {
-    use std::io::Write as _;
-
-    let file = key_file();
-    let dir = file.parent().unwrap_or(std::path::Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    // A temporary file is the user's alone from the start.
-    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
-    temporary.write_all(key.as_bytes())?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(&file)?;
-    Ok(())
 }
 
 /// The text the test hook hears, in debug builds.

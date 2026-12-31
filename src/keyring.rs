@@ -89,6 +89,20 @@ pub fn write(item: Item, bytes: &[u8], cx: &App) -> Task<anyhow::Result<()>> {
     system::write(item, bytes, cx)
 }
 
+/// Writes `value` to `file`, which only the user can read: what stands in for the keyring without one.
+pub fn write_file(file: &std::path::Path, value: &str) -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    let dir = file.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    // A temporary file is the user's alone from the start.
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(value.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(file)?;
+    Ok(())
+}
+
 /// Removes `item` from the keyring.
 pub fn delete(item: Item, cx: &App) -> Task<anyhow::Result<()>> {
     system::delete(item, cx)

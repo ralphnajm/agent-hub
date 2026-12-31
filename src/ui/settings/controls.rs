@@ -16,6 +16,7 @@ use serde_json::Value;
 use super::page::{Conflict, Field, SettingsPage, size_label};
 use super::store;
 use super::{integrations, sections, subscriptions};
+use crate::ui::backups;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::models;
 use crate::ui::parts::{Segments, SettingRow, Tab, path_text};
@@ -141,7 +142,15 @@ impl SettingsPage {
             Kind::Toggle => Switch::new(id("toggle"))
                 .checked(value.as_bool().unwrap_or_default())
                 .accessibility_label(def.label.clone())
-                .on_click(cx.listener(move |this, on: &bool, _, cx| this.set(def, Value::Bool(*on), cx)))
+                .on_click(cx.listener(move |this, on: &bool, window, cx| {
+                    if *on && def.id == "backup.daily" && !has_backup_folder() {
+                        // Off until there's one.
+                        backups::choose_folder(window, cx, |this, _, cx| this.set(def, Value::Bool(true), cx));
+                        cx.notify();
+                        return;
+                    }
+                    this.set(def, Value::Bool(*on), cx);
+                }))
                 .into_any_element(),
             Kind::Choice(options) if options.len() <= SEGMENTS => {
                 let choices = options.iter().enumerate().map(|(index, option)| {
@@ -219,6 +228,13 @@ impl SettingsPage {
                     let (text, ready) = sections::scratch_pads_text(pads, crate::clock::now());
                     (Some(text), ready)
                 });
+                let backs_up = def.id == "backup.now";
+                let running = backs_up && backups::runs(cx).read(cx).is_running();
+                let status = if backs_up {
+                    backups::last_text(self.backups.read(cx).get(), crate::clock::now())
+                } else {
+                    status
+                };
                 let size = self.sizes.get(def.id.as_str()).map(|bytes| size_label(*bytes));
                 let question =
                     scratch_pads.as_ref().map_or_else(|| "Clear them?".to_owned(), sections::scratch_pads_question);
@@ -259,7 +275,11 @@ impl SettingsPage {
                         )
                     })
                     .child({
-                        let button = Button::new(id("action")).label(*button).small().disabled(!ready);
+                        let button = Button::new(id("action"))
+                            .label(*button)
+                            .small()
+                            .loading(running)
+                            .disabled(!ready || running);
                         let button = if confirming { button.danger() } else { button.outline() };
                         button.on_click(cx.listener(move |this, _, window, cx| {
                             if asks && !confirming {
@@ -300,14 +320,10 @@ impl SettingsPage {
     fn render_secret(&self, def: &'static Def, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = |part: &str| SharedString::from(format!("{part}-{}", def.id));
-        let saved = match def.id.as_str() {
-            "voice.openai_key" => {
-                crate::voice::read_soon(cx);
-                crate::voice::has_key()
-            }
-            _ => None,
-        };
-        match saved {
+        if def.id == "voice.openai_key" {
+            crate::voice::read_soon(cx);
+        }
+        match secret_saved(def, cx) {
             // The keyring hasn't answered yet.
             None => div().text_color(theme.muted_foreground).child("…").into_any_element(),
             Some(true) => h_flex()
@@ -335,7 +351,11 @@ impl SettingsPage {
                 let empty = field.as_ref().is_none_or(|input| input.read(cx).value().trim().is_empty());
                 h_flex()
                     .gap_1()
-                    .child(div().w(px(FIELD)).children(field.map(|input| Input::new(&input))))
+                    .child(div().w(px(FIELD)).children(field.map(|input| {
+                        // A slip in a password shows only once it's too late.
+                        let input = Input::new(&input);
+                        if def.id == "backup.password" { input.mask_toggle() } else { input }
+                    })))
                     .child(
                         Button::new(id("save"))
                             .label("Save")
@@ -535,9 +555,10 @@ impl SettingsPage {
     }
 
     fn choose_path(def: &'static Def, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = matches!(def.kind, Kind::Path { folder: true, .. });
         let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !folder,
+            directories: folder,
             multiple: false,
             prompt: Some("Choose".into()),
         });
@@ -572,7 +593,7 @@ impl SettingsPage {
                 .map(|text| text.lines().next().unwrap_or_default().to_owned()),
             Kind::List => value.as_array().map(|items| format!("{}", items.len())),
             Kind::Info => self.info(&def.id),
-            Kind::Secret { .. } => match crate::voice::has_key() {
+            Kind::Secret { .. } => match secret_saved(def, cx) {
                 Some(true) => Some("Saved".to_owned()),
                 Some(false) => Some("Not set".to_owned()),
                 None => None,
@@ -585,6 +606,20 @@ impl SettingsPage {
             Kind::McpServers | Kind::Subscription(_) | Kind::Action { .. } => None,
         }
     }
+}
+
+/// Whether the secret `def` is kept; none while the keyring hasn't answered.
+fn secret_saved(def: &Def, cx: &App) -> Option<bool> {
+    match def.id.as_str() {
+        "voice.openai_key" => crate::voice::has_key(),
+        "backup.password" => backups::runs(cx).read(cx).has_password(),
+        _ => None,
+    }
+}
+
+/// Whether there's a folder for backups.
+pub(super) fn has_backup_folder() -> bool {
+    store().read(|settings| settings.backup.folder.is_some())
 }
 
 /// `keys` drawn as keys; "First to ninth thread" stands for all nine.

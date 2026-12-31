@@ -72,6 +72,7 @@ pub mod pull_request_git;
 pub mod pull_request_threads;
 pub mod query;
 pub mod remote;
+pub mod restored;
 pub mod review_delivery;
 pub mod reviews;
 pub mod routing;

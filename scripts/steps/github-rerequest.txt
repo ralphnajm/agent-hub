@@ -45,5 +45,8 @@ text Waiting on you · 1
 text demo#19 Bring the notes up to date
 key j
 key Return
-text Review requested
+text Checks failed
+# The check isn't a required one: it can be approved all the same.
+click More actions
+text Approve
 shot rerequested

@@ -6,9 +6,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
-    Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, ElementId, FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TextRun, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -41,6 +41,8 @@ pub struct Tab {
     count: Option<usize>,
     /// The icon before its label.
     glyph: Option<IconName>,
+    /// Its icon's own color, where that says something.
+    color: Option<Hsla>,
     closes: bool,
 }
 
@@ -52,12 +54,14 @@ impl Tab {
             face: Face::Label(label.into()),
             count: None,
             glyph: None,
+            color: None,
             closes: false,
         }
     }
 
     pub fn icon(id: impl Into<ElementId>, name: impl Into<SharedString>, glyph: IconName) -> Self {
-        Self { id: id.into(), name: name.into(), face: Face::Icon(glyph), count: None, glyph: None, closes: false }
+        let face = Face::Icon(glyph);
+        Self { id: id.into(), name: name.into(), face, count: None, glyph: None, color: None, closes: false }
     }
 
     /// How many there are of what it shows.
@@ -69,6 +73,12 @@ impl Tab {
     /// Leads its label with an icon.
     pub fn led(mut self, glyph: IconName) -> Self {
         self.glyph = Some(glyph);
+        self
+    }
+
+    /// Gives an icon's tab the color of what it stands for.
+    pub fn colored(mut self, color: Option<Hsla>) -> Self {
+        self.color = color;
         self
     }
 
@@ -391,7 +401,8 @@ impl RenderOnce for Tabs {
                         }
                         Face::Icon(glyph) => {
                             let tip = name.clone();
-                            this.child(icon(glyph, IconSize::Md))
+                            let glyph = icon(glyph, IconSize::Md);
+                            this.child(tab.color.map_or(glyph.clone(), |color| glyph.text_color(color)))
                                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         }
                     })

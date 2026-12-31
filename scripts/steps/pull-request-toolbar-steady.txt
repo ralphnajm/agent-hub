@@ -29,34 +29,35 @@ click Files
 text Changed files
 textcount 1 Copy main
 text 0 / 1 viewed
-# The title, then the branches up to Merge and the answer.
-unchanged 374 46 900 38
-unchanged 560 88 714 42
+# The title, the tabs and the branches. The panel gives the diff its room, and its button is in the title bar.
+unchanged 374 46 640 38
+unchanged 520 88 494 42
+fits demo#17, current page | Approve | More actions
 click Overview
 # Approving: only its own button changes.
 mark
 click Approve
-disabled Approved
-unchanged 374 46 900 38
-unchanged 374 88 710 42
+notext Approve
+unchanged 374 46 640 84
+# The state and the menu keep their places beside where the button was.
+unchanged 1022 46 60 34
+unchanged 1262 46 30 34
 within 30 entity review remote.key=demo#17 status=open request.answer.verdict.type=approved
 # A merge that takes its time.
 sh touch "$XDG/state/github-merge-hold" "$XDG/state/github-merge-refuse"
 move 700 600
 mark
+click More actions
 click Merge
 text Merge demo#17 into main?
 click last Merge
-text Merging…
 disabled Merging…
 notext Merge demo#17 into main?
-settled 374 46 580 84
-unchanged 374 46 580 84
-unchanged 1096 88 190 42
+settled 374 46 640 84
+unchanged 374 46 640 84
 shot merging
 sh rm "$XDG/state/github-merge-hold"
-text Retry merge
-settled 374 46 580 84
-unchanged 374 46 580 84
-unchanged 1096 88 190 42
+text Couldn't merge: Base branch policy prohibits the merge.
+settled 374 46 640 84
+unchanged 374 46 640 84
 shot refused

@@ -19,7 +19,7 @@ textmatch Pull request PR-1 · .*
 click AH-1 Check the demo
 text Open pull request
 click Open pull request
-text Approve
+text Merge
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
@@ -29,7 +29,7 @@ text 0 / 2 viewed
 text More about the demo.
 settled
 # A fresh review answers with Approve.
-text Approve
+text Merge
 notext Submit review
 # A line comment is always pending: Cancel and Comment, nothing else.
 click 847 221
@@ -39,20 +39,20 @@ notext Add single comment
 notext Start review
 type Mention the wording.
 key ctrl+Return
-text Request changes · 1
-notext Approve
+text 1 comment not sent
+notext Merge
 # Deleting it leaves nothing pending.
 shot before-delete
 click 1249 278
-text Approve
-notext Request changes · 1
+text Merge
+notext 1 comment not sent
 # Comment again, then the button answers with it, as a thread.
 click 847 221
 text Comment
 type Mention the wording again.
 key ctrl+Return
-text Request changes · 1
-click Request changes · 1
+text 1 comment not sent
+click Send back
 entity review id=r1 status=open request.waiting_on=author
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Pull request PR-1: changes requested%Mention the wording again.%' => 1
 sql SELECT json_extract(body, '$.request.threads[0].comments[0].text') FROM entities WHERE kind = 'review' AND id = 'r1' => Mention the wording again.

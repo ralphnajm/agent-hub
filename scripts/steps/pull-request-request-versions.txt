@@ -20,18 +20,15 @@ text Changed files
 click Overview
 textmatch Hub asked you to review · [0-9a-f]{7}
 enabled Merge
-notext This branch has conflicts with main
+notext Conflicts with main: README.md
 # Advance only the target. The merge base and head haven't changed.
 sh git -C "$REPO" worktree add "$XDG/main" main
 sh printf '# Main branch\n\nA repo for the UI checks.\n' > "$XDG/main/README.md"
 sh git -C "$XDG/main" commit -qam "Change the title on main"
-text This branch has conflicts with main
-text README.md
-disabled Merge
+text Conflicts with main: README.md
+text Fix
+notext Merge
 shot conflicts
-click Merge
-# Disabled, it doesn't ask.
-notext Merge PR-1 into main?
 entity review id=r1 status=open
 # Update without a target. Both versions keep the complete comparison from their request.
 sh printf 'One more tip.\n' >> "$REPO/tips.md"
@@ -47,6 +44,6 @@ sh head=$(git -C "$REPO" rev-parse HEAD); target=$(git -C "$REPO" rev-parse main
 # and the two recorded versions stay as requested.
 sh cp "$XDG/main/README.md" "$REPO/README.md"
 sh scripts/commit-work.sh "$REPO" "Resolve the title conflict"
-notext This branch has conflicts with main
-enabled Merge
+text 1 commit behind main
+notext Conflicts with main: README.md
 sh python3 scripts/mcp-call.py "hello there" pull_request_get '{"id":"r1"}' | diff "$XDG/review-get" -

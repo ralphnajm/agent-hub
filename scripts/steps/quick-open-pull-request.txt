@@ -2,7 +2,7 @@
 # Elsewhere it doesn't.
 # setup: seq 90 | sed 's/^/Demo line /' > "$REPO/README.md" && printf 'fn main() {\n    println!("hello");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
-text Approve
+text Merge
 key ctrl+p
 text README.md · demo
 notext README.md · PR-1

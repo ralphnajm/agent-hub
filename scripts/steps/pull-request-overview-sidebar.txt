@@ -1,5 +1,5 @@
 # The Overview's properties sit in a column beside the conversation, as a
-# ticket's do: Status, Author, Ticket, the chat, when it was opened, and the
+# ticket's do: Author, Ticket, the chat, when it was opened, and the
 # reviewers, with a toggle in the title bar to hide the column. A
 # local review first, then a GitHub pull request.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Greet by name"
@@ -32,9 +32,8 @@ item OK: Look at Review r1
 click last Review r1
 text PR-1, current page
 text You pushed 1 commit
-text Approve
+text Merge
 # The column is beside the conversation.
-text Status
 text Author
 text Author Hub
 text Reviewer You
@@ -57,18 +56,16 @@ text Author Hub
 # The ticket opens from its row.
 click Ticket AH-1: Check the greeting, In development
 text AH-1, current page
-# A GitHub pull request: the same column, with its author and no Close button.
+# A GitHub pull request: the same column, with its author whose failing check is the state.
 click Pull requests
 text demo#17 Import the demo patch
 key j
 key j
 key Return
-text Status
 text Author You
 text Ticket
 text Link to ticket
 textcount 1 Copy main
 textmatch Opened .*
-text Approve
-notext Close
+text Checks failed
 shot github

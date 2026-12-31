@@ -1,5 +1,5 @@
-# A GitHub pull request in a 900px window shows the one decision to make: Approve, then Merge in
-# its place once it's approved. The rest is in the menu.
+# A GitHub pull request in a 900px window has the one thing to do in the title bar: Approve, then
+# nothing once it's approved, with Merge in the menu.
 # setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
 # setup: printf '\nThe GitHub pull request adds this line.\nSecond line of the patch.\n' >> "$XDG/../github-source/README.md" && git -C "$XDG/../github-source" commit -qam "A GitHub change"
 # setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
@@ -18,18 +18,20 @@ click Pull requests
 within 30 text demo#19 Bring the notes up to date
 click demo#17 Import the demo patch
 text demo#17, current page
-text Approve
-fits Overview | Files | More actions | Approve
+fits demo#17, current page | Approve | More actions
+fits Overview | Files
 notext Merge
-text Into
+text main ← github-feature
 click Approve
 within 30 entity review remote.key=demo#17 status=open request.answer.verdict.type=approved
-fits Overview | Files | Merge
-notext More actions
+notext Approve
 sh touch "$XDG/state/github-merge-hold" "$XDG/state/github-merge-refuse"
 move 450 600
 mark
 shot approved
+click More actions
+settled
+shot menu
 click Merge
 text Merge demo#17 into main?
 click last Merge
@@ -39,5 +41,6 @@ settled 268 46 290 84
 unchanged 268 46 290 84
 shot merging
 sh rm "$XDG/state/github-merge-hold"
-fits Overview | Files | Retry merge
+fits demo#17, current page | Couldn't merge: Base branch policy prohibits the merge. | More actions
+textcount 2 Retry
 unchanged 268 46 290 84

@@ -22,7 +22,7 @@ click Open pull request
 click Files
 text Collapse README.md
 click Overview
-notext commit behind main
+notext 1 commit behind main
 # The target moves on while the branch stays where it was.
 sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main"
 within 30 text 1 commit behind main
@@ -33,7 +33,7 @@ notext Collapse elsewhere.txt
 # The author rebases; the review follows and the notice goes.
 sh cd "$REPO" && git -c user.name=Demo -c user.email=demo@example.com rebase -q main work
 click Overview
-within 30 notext commit behind main
+within 30 notext 1 commit behind main
 click Files
 text Collapse README.md
 notext Collapse elsewhere.txt

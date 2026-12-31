@@ -7,13 +7,12 @@
 //! commit against where it left its base branch): the files on the left and
 //! their diffs in one scroll on the right, with the threads under their
 //! lines, comments on lines, ranges and files, and viewed marks. A comment on code always
-//! joins the pending round; the one answer button in the top bar reads
-//! Approve with nothing pending and Request changes · N with N pending, and
-//! sends the round as that verdict. A comment on the Overview posts at once.
-//! Its reviewers, whom it waits on, head the Overview, where the operator can
-//! add another.
+//! joins the pending round, which the work panel's button sends back. A comment on the
+//! Overview posts at once. Beside both tabs is the work panel ([`WorkPanel`]): where it
+//! stands, what's next, its checks, and its properties, which are drawn here, with its
+//! reviewers, where the operator can add another. Without room for it, its button is in the
+//! title bar and its tabs are under the Overview.
 
-mod checks;
 mod find;
 mod one_column;
 mod publish;
@@ -43,7 +42,7 @@ use gpui_component::diff::{
 };
 use gpui_component::input::{Input, InputContent, InputEvent, InputState, TextareaState};
 use gpui_component::menu::DropdownMenu as _;
-use gpui_component::scroll::{ScrollableElement as _, Scrollbar};
+use gpui_component::scroll::Scrollbar;
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
@@ -52,11 +51,11 @@ use gpui_component::{
 
 use one_column::OneColumn;
 
-use super::state_mark;
 use crate::data::Live;
 use crate::pull_requests::{PullRequests, ViewStatus};
 use crate::ui::attachments::{Clipped, cursor_to_end, editor_content};
 use crate::ui::avatar::Who;
+use crate::ui::breadcrumbs::NARROW;
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
@@ -77,6 +76,7 @@ use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
 use crate::ui::syntax;
 use crate::ui::task_files::{self, TakesFiles, attach_button, stage_into, takes_files, without_refused};
 use crate::ui::task_picker::mark_slot;
+use crate::ui::work_panel::{Extra, WorkPanel};
 use ar_data::Entity as _;
 use ar_repo::diff::FileDiff;
 use ar_repo::files::FileChange;
@@ -98,6 +98,8 @@ use ar_tasks::{Host, Party, PullRequest, PullRequestId, RemoteId, TaskId, Thread
 
 /// The width of the list of files.
 const FILES_WIDTH: f32 = 300.;
+/// The least the diff keeps beside the list of files and the panel: under it, the panel gives way.
+const DIFF_LEAST: f32 = 700.;
 /// How close below the top of the diff a file's header must be for the file to count as the one shown.
 const HEADER_SLACK: f32 = 48.;
 /// The width of the Overview stream's left column, where its line runs: a
@@ -422,10 +424,6 @@ struct Lands {
     /// The local branch it merges into.
     base: String,
     head: String,
-    /// How many commits of `base` the branch lacks, while the review follows the branches.
-    behind: Option<usize>,
-    /// The files merging it into `base` would conflict on, as the git connector last found.
-    conflicts: Option<Vec<String>>,
 }
 
 impl Lands {
@@ -435,9 +433,7 @@ impl Lands {
         let head = snapshot.branch.clone()?;
         let stored = snapshot.base_branch.clone()?;
         let base = git.and_then(|git| git.base.as_ref()).map_or(stored, |tip| tip.branch.clone());
-        let behind = git.and_then(|git| git.behind_target.as_ref().map(|behind| behind.commits));
-        let conflicts = git.and_then(|git| git.conflicts.clone());
-        Some(Self { base, head, behind, conflicts })
+        Some(Self { base, head })
     }
 }
 
@@ -452,6 +448,17 @@ enum Note {
     Written { index: usize, comment: LineComment, shown: Arc<Shown> },
     Thread(ThreadCard),
     Composer { label: String, input: Entity<TextareaState>, editing: bool, goes: Option<Goes> },
+}
+
+/// Where the work panel is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelPlace {
+    /// Beside the page, on both tabs.
+    Beside,
+    /// Under the Overview's stream, where there's no room beside it.
+    Below,
+    /// Not there: hidden, or Files needs the room.
+    Away,
 }
 
 /// What's being rewritten in place: the title, the summary or one posted comment.
@@ -710,12 +717,8 @@ pub struct PullRequestScreen {
     waiting: Option<String>,
     /// The diffs asked of the git connector, as they stand.
     content: Entity<Live<Vec<ContentRequest>>>,
-    /// What the checks connector read of the repo's checks, and how each ran.
-    checks: Entity<Live<ar_tasks::pull_request_checks::Book>>,
-    /// The checks whose logs are open, by name.
-    checks_open: HashSet<String>,
-    /// Show the empty section when opened from the header.
-    show_empty_checks: bool,
+    /// Where it stands and what's next, with its properties and checks.
+    panel: Entity<WorkPanel>,
     /// Has the git connector follow its branches while it's shown.
     on_screen: Option<crate::connectors::OnScreen>,
     /// Where the work lands, read with the branches; none without them.
@@ -751,8 +754,6 @@ pub struct PullRequestScreen {
     /// The Overview's scroll, and what holds the reader's place in it as it changes.
     overview_scroll: ScrollHandle,
     keep_place: KeepPlace,
-    /// Its properties come under the Overview's stream, where there's no room beside it.
-    pub properties_below: bool,
     add_drag: Rc<AddDrag>,
     /// The search of the changes, while its bar is open.
     find: Option<find::Find>,
@@ -787,7 +788,7 @@ impl PullRequestScreen {
             input
         });
         let content = Live::new(&[ContentRequest::KIND], ar_store::git_content::all_requests, cx);
-        let mut subscriptions = vec![
+        let subscriptions = vec![
             cx.observe(&reviews, |this, _, cx| {
                 if Some(this.seen_now(cx)) != this.seen {
                     this.load(cx);
@@ -832,8 +833,19 @@ impl PullRequestScreen {
                 }
             }),
         ];
-        let checks_book = Live::new(ar_tasks::pull_request_checks::KINDS, ar_tasks::pull_request_checks::book, cx);
-        subscriptions.push(cx.observe(&checks_book, |_, _, cx| cx.notify()));
+        let page = cx.weak_entity();
+        let details = move |window: &mut Window, cx: &mut App| {
+            let drawn = page.update(cx, |this, cx| {
+                let review = this.reviews.read(cx).get(this.id).cloned();
+                review.map(|review| this.render_properties(&review, crate::clock::now(), window, cx).into_any_element())
+            });
+            drawn.ok().flatten().unwrap_or_else(|| gpui::Empty.into_any_element())
+        };
+        let focus = cx.focus_handle();
+        let panel = {
+            let (reviews, focus) = (reviews.clone(), focus.clone());
+            cx.new(|cx| WorkPanel::new(id, reviews, focus, details, cx))
+        };
         let mut this = Self {
             id,
             thread,
@@ -848,9 +860,7 @@ impl PullRequestScreen {
             seen: None,
             waiting: None,
             content,
-            checks: checks_book,
-            checks_open: HashSet::new(),
-            show_empty_checks: false,
+            panel,
             on_screen: Some(crate::connectors::OnScreen::new(id)),
             lands: None,
             copy: CopyFeedback::new(cx),
@@ -872,10 +882,9 @@ impl PullRequestScreen {
             scroll_selection: Rc::default(),
             overview_scroll: ScrollHandle::new(),
             keep_place: KeepPlace::default(),
-            properties_below: false,
             add_drag: Rc::default(),
             find: None,
-            focus: cx.focus_handle(),
+            focus,
             tabs: cx.focus_handle(),
             loading: Task::ready(()),
             _subscriptions: subscriptions,
@@ -1451,18 +1460,6 @@ impl PullRequestScreen {
         self.reviews.update(cx, |_, cx| PullRequests::rewrite_comment(id, comment, None, private, cx));
     }
 
-    /// What shows while the git connector hasn't pinned what the review's
-    /// last request asked for (it can't be approved or merged then): that
-    /// it's pinning, or why it couldn't.
-    fn pinning(&self, cx: &App) -> Option<String> {
-        let request = self.reviews.read(cx).request(self.id).filter(|request| request.unpinned())?;
-        Some(
-            request
-                .pin_error()
-                .map_or_else(|| "Pinning the diff…".to_owned(), |error| format!("Couldn't pin the diff: {error}")),
-        )
-    }
-
     /// Marks the version of `path` now there viewed, folding it, or takes the mark back.
     pub fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
         let Some(blob) = self.file_version(path).map(str::to_owned) else { return };
@@ -1777,79 +1774,6 @@ impl PullRequestScreen {
         cx.notify();
     }
 
-    /// The header's answer button: approves with nothing pending, otherwise
-    /// requests changes with what is. With nothing in it for GitHub, no verdict goes there.
-    fn answer_round(&self, cx: &mut Context<Self>) {
-        let verdict = if self.reviews.read(cx).pending(self.id) == 0 {
-            Verdict::Approved
-        } else if self.sends_only_private(cx) {
-            Verdict::Commented
-        } else {
-            Verdict::ChangesRequested
-        };
-        if verdict == Verdict::Approved
-            && self.reviews.read(cx).get(self.id).is_some_and(|review| {
-                review.awaits_agent_merge()
-                    || (review.host() == PullRequestHost::Github && review.approved_by(&Actor::Operator))
-            })
-        {
-            return;
-        }
-        self.answer(verdict, cx);
-    }
-
-    /// Whether all that's pending stays in Agent Hub, for the bots.
-    fn sends_only_private(&self, cx: &App) -> bool {
-        self.on_github(cx) && self.reviews.read(cx).only_private(self.id)
-    }
-
-    /// Sends what was written with `verdict`. Plain comments keep the screen open.
-    fn answer(&self, verdict: Verdict, cx: &mut Context<Self>) {
-        if !self.open(cx)
-            || (verdict == Verdict::Merge && self.conflicts().is_some())
-            || (verdict.merges() && self.held(cx).is_some())
-        {
-            return;
-        }
-        let id = self.id;
-        self.reviews.update(cx, |reviews, cx| reviews.answer(id, verdict, cx));
-    }
-
-    /// Merges though the merge gate stops it: the operator's call, recorded on the timeline.
-    fn answer_anyway(&self, cx: &mut Context<Self>) {
-        if !self.open(cx) || self.conflicts().is_some() || self.is_publishing(cx) {
-            return;
-        }
-        let id = self.id;
-        self.reviews.update(cx, |reviews, cx| reviews.answer_anyway(id, cx));
-    }
-
-    /// Asks before the pull request is merged as `by`, which can't be taken back.
-    fn confirm_merge(&self, by: MergeBy, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(review) = self.reviews.read(cx).get(self.id) else { return };
-        let into = self
-            .lands
-            .as_ref()
-            .map(|lands| lands.base.clone())
-            .or_else(|| review.request.merges().map(|(_, base)| base.to_owned()));
-        let anyway = by == MergeBy::Anyway;
-        let question = Question {
-            id: "merge",
-            glyph: IconName::GitMerge,
-            title: merge_question(&review.key(), into.as_deref(), anyway).into(),
-            text: review.title.clone().into(),
-            yes: if anyway { "Merge anyway" } else { "Merge" },
-        };
-        let id = self.id;
-        let view = cx.weak_entity();
-        question.ask(window, cx, move |cx| match &by {
-            MergeBy::Agent => drop(view.update(cx, |this, cx| this.answer(Verdict::Merge, cx))),
-            MergeBy::Anyway => drop(view.update(cx, |this, cx| this.answer_anyway(cx))),
-            MergeBy::Host => crate::ui::github_sync::land(id, true, cx),
-            MergeBy::HostAgain(effect) => crate::ui::github_sync::retry(effect.clone(), cx),
-        });
-    }
-
     /// Posts the comment written on the Overview at once, as one in the conversation.
     fn keep_overall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.overall.read(cx).value().trim().to_owned();
@@ -1888,7 +1812,7 @@ impl PullRequestScreen {
         } else if self.tab == ScreenTab::Overview && self.overall.read(cx).focus_handle(cx).is_focused(window) {
             self.keep_overall(window, cx);
         } else {
-            self.answer_round(cx);
+            self.panel.update(cx, |panel, cx| panel.press(window, cx));
         }
     }
 
@@ -1946,12 +1870,73 @@ impl PullRequestScreen {
         cx.stop_propagation();
     }
 
-    /// What the top bar has on the right: the checks, and hiding the properties.
-    pub fn header_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let checks = self.render_checks_button(cx).map(IntoElement::into_any_element);
-        let properties = (!self.properties_below)
+    fn split(window: &Window, cx: &App) -> Split {
+        Split::panel(Pane::ReviewProperties, px(PROPERTIES_WIDTH), workspace_width(window, cx), window, cx)
+    }
+
+    /// Where the panel is. The diff has it beside it only where that leaves the lines their room.
+    fn place(&self, window: &Window, cx: &App) -> PanelPlace {
+        let main = workspace_width(window, cx);
+        let files = self.tab == ScreenTab::Files;
+        if main < px(NARROW) {
+            return if files { PanelPlace::Away } else { PanelPlace::Below };
+        }
+        let crowded = files && main - Self::split(window, cx).width - px(FILES_WIDTH) < px(DIFF_LEAST);
+        if crowded || !pane_visible(Pane::ReviewProperties) { PanelPlace::Away } else { PanelPlace::Beside }
+    }
+
+    /// Tells the panel how it's shown, and what of this page is in its menu: what its properties do, while they
+    /// aren't there.
+    fn prepare_panel(&self, place: PanelPlace, cx: &mut Context<Self>) {
+        let extras = if place == PanelPlace::Away { self.extras(cx) } else { Vec::new() };
+        self.panel.update(cx, |panel, _| {
+            panel.stacked = place == PanelPlace::Below;
+            panel.extras = extras;
+        });
+    }
+
+    fn extras(&self, cx: &mut Context<Self>) -> Vec<Extra> {
+        let view = cx.weak_entity();
+        let extra = |label: SharedString, glyph, off, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let view = view.clone();
+            let run = move |window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |this, cx| run(this, window, cx));
+            };
+            Extra { label, glyph, off, run: Rc::new(run) }
+        };
+        let mut extras = Vec::new();
+        if self.thread.is_some() {
+            extras.push(extra("Open the chat".into(), IconName::Chats, None, |this, _, cx| {
+                if let Some((thread, _)) = this.thread.clone() {
+                    cx.emit(ScreenEvent::OpenThread(thread));
+                }
+            }));
+        }
+        if self.reviews.read(cx).get(self.id).is_some_and(|review| review.ticket().is_none()) {
+            extras.push(extra("Link to ticket".into(), IconName::Link, None, |this, window, cx| {
+                this.link_ticket(window, cx);
+            }));
+        }
+        if let Some(publish) = self.publish(cx) {
+            let (label, off) = (publish.label().into(), publish.held().map(SharedString::from));
+            extras.push(extra(label, IconName::GitPullRequest, off, |this, window, cx| {
+                this.confirm_publish(window, cx);
+            }));
+        }
+        extras
+    }
+
+    /// What the top bar has on the right: the panel's button and menu while the panel isn't beside the page, and
+    /// what hides it.
+    pub fn header_actions(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let place = self.place(window, cx);
+        self.prepare_panel(place, cx);
+        let compact = (place != PanelPlace::Beside).then(|| self.panel.update(cx, WorkPanel::compact)).flatten();
+        let could_be = workspace_width(window, cx) >= px(NARROW)
+            && (place == PanelPlace::Beside || !pane_visible(Pane::ReviewProperties));
+        let toggle = could_be
             .then(|| pane_toggle(Pane::ReviewProperties, Side::Right, "pull request properties").into_any_element());
-        checks.into_iter().chain(properties).collect()
+        compact.into_iter().chain(toggle).collect()
     }
 
     /// The title over the tabs, so it's there on each: up to two lines, all of it on hover, and
@@ -1982,64 +1967,6 @@ impl PullRequestScreen {
                     })
                     .child(title),
             ),
-        )
-    }
-
-    /// That the branch has fallen behind the one the work lands in: the
-    /// review still shows only the branch's own changes, and a rebase catches it up.
-    fn render_behind(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let lands = self.lands.as_ref()?;
-        let behind = lands.behind?;
-        let commits = if behind == 1 { "1 commit".to_owned() } else { format!("{behind} commits") };
-        let text = SharedString::from(format!("{commits} behind {}", lands.base));
-        let theme = cx.theme();
-        Some(
-            h_flex()
-                .id("review-behind")
-                .role(gpui::Role::Status)
-                .aria_label(text.clone())
-                .gap_1p5()
-                .text_color(theme.warning)
-                .child(icon(IconName::TriangleAlert, IconSize::Sm))
-                .child(text),
-        )
-    }
-
-    fn conflicts(&self) -> Option<(String, &[String])> {
-        let lands = self.lands.as_ref()?;
-        let files = lands.conflicts.as_deref()?;
-        Some((format!("This branch has conflicts with {}", lands.base), files))
-    }
-
-    fn render_conflicts(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let (reason, files) = self.conflicts()?;
-        let theme = cx.theme();
-        let reason = SharedString::from(reason);
-        Some(
-            v_flex()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .id("review-conflicts")
-                        .role(gpui::Role::Status)
-                        .aria_label(reason.clone())
-                        .gap_1p5()
-                        .text_color(theme.warning)
-                        .child(icon(IconName::TriangleAlert, IconSize::Sm))
-                        .child(reason),
-                )
-                .children(files.iter().enumerate().map(|(index, path)| {
-                    let path = SharedString::from(path.clone());
-                    div()
-                        .id(("review-conflict-path", index))
-                        .role(gpui::Role::ListItem)
-                        .aria_label(path.clone())
-                        .pl_5()
-                        .text(Text::Sm, cx)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.muted_foreground)
-                        .child(path)
-                })),
         )
     }
 
@@ -2096,7 +2023,7 @@ impl PullRequestScreen {
 
     /// The changed files: how many are viewed and how the diff is laid out, then each with its
     /// name, folder and counts.
-    fn render_file_list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_file_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let files = self.files();
         let mode = |id: &'static str, glyph: IconName, tip: &'static str, mode: DiffMode, cx: &mut Context<Self>| {
@@ -2110,8 +2037,6 @@ impl PullRequestScreen {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
         let viewed = SharedString::from(format!("{} / {} viewed", self.viewed.len(), files.len()));
-        // The bar has no room for them.
-        let totals = Self::bar_is_narrow(window, cx).then(|| self.render_totals(cx)).flatten();
         let head = h_flex()
             .flex_none()
             .h(RowHeight::List.px(cx))
@@ -2130,7 +2055,6 @@ impl PullRequestScreen {
                         .child(viewed),
                 )
             })
-            .children(totals)
             .child(div().flex_1())
             .child(
                 h_flex()
@@ -2728,7 +2652,6 @@ impl PullRequestScreen {
     /// what happened to it in order, with the threads where they started.
     fn render_overview(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let checks = self.render_checks(cx);
         let Some(task) = self.reviews.read(cx).get(self.id).cloned() else {
             return empty_state(IconName::Eye, "No pull request", "The pull request isn't there anymore.", None, cx)
                 .into_any_element();
@@ -2738,12 +2661,6 @@ impl PullRequestScreen {
         let mut body = v_flex().gap_6().w_full().max_w(px(820.)).mx_auto().px_6().py_6();
         let keep = &self.keep_place;
         let can_edit = self.can_edit_review(cx);
-        let state: Vec<AnyElement> = (self.render_behind(cx).map(IntoElement::into_any_element).into_iter())
-            .chain(self.render_conflicts(cx).map(IntoElement::into_any_element))
-            .collect();
-        if !state.is_empty() {
-            body = body.child(keep.anchor("head", v_flex().gap_2().children(state)));
-        }
         let view = cx.entity().downgrade();
         if let Some(Editing::Summary(input)) = &self.editing {
             let (cancel, save) = (view.clone(), view.clone());
@@ -2827,9 +2744,6 @@ impl PullRequestScreen {
         if !items.is_empty() {
             body = body.child(keep.anchor("notes", section("Notes", cx).child(v_flex().gap_2().children(items))));
         }
-        if let Some(checks) = checks {
-            body = body.child(keep.anchor("checks", checks));
-        }
         let moments = self.render_stream(task, now, cx);
         let comment_box = self.takes_comments(cx).then(|| keep.anchor("comment-box", self.render_comment_box(cx)));
         if !moments.is_empty() || comment_box.is_some() {
@@ -2848,31 +2762,17 @@ impl PullRequestScreen {
             );
         }
         let scroll = div().id("review-overview").size_full().overflow_y_scroll().track_scroll(&self.overview_scroll);
-        let properties = self.render_properties(task, now, window, cx);
-        if self.properties_below {
-            body = body.pb_2();
-            let properties = properties.w_full().px(space::L);
+        if self.place(window, cx) == PanelPlace::Below {
+            // Its rows start where the text does.
+            let panel = div().px(space::S).child(self.panel.clone());
             return keep
-                .column(&self.overview_scroll, scroll.child(body).child(keep.anchor("properties", properties)))
+                .column(&self.overview_scroll, scroll.child(body.pb_2()).child(keep.anchor("properties", panel)))
                 .into_any_element();
         }
-        let main = keep.column(&self.overview_scroll, scroll.child(body));
-        let split = Split::panel(Pane::ReviewProperties, px(PROPERTIES_WIDTH), workspace_width(window, cx), window, cx);
-        h_flex()
-            .relative()
-            .size_full()
-            .items_start()
-            .child(div().flex_1().min_w_0().h_full().child(main))
-            .when(pane_visible(Pane::ReviewProperties), |row| {
-                row.child(
-                    property_column("review-properties", split.width, cx).child(properties).overflow_y_scrollbar(),
-                )
-                .child(split.handle(window, cx, None))
-            })
-            .into_any_element()
+        keep.column(&self.overview_scroll, scroll.child(body)).into_any_element()
     }
 
-    /// The review's properties, as rows like a ticket's: its status, who made it, the ticket and
+    /// The review's properties, as rows like a ticket's: who made it, the ticket and
     /// chat it's about, the branches where the bar has no room for them, and when it was opened;
     /// then whom it waits on.
     fn render_properties(&self, review: &PullRequest, now: i64, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -2936,7 +2836,7 @@ impl PullRequestScreen {
                 .child(div().min_w_0().truncate().child(SharedString::from(title)))
         });
         // Beside the tabs where there's room: once on the page either way.
-        let branches = self.lands.as_ref().filter(|_| !Self::branches_in_bar(window, cx)).map(|lands| {
+        let branches = self.lands.as_ref().filter(|_| !self.branches_in_bar(window, cx)).map(|lands| {
             let branch = |name, glyph, id: &'static str, branch: &str| {
                 let chip = CopyFeedback::chip(&self.copy, id.into(), branch.to_owned(), cx);
                 fact(name, cx).child(mark_slot(muted(glyph))).child(chip)
@@ -2953,27 +2853,16 @@ impl PullRequestScreen {
             .role(gpui::Role::ListItem)
             .aria_label(SharedString::from(format!("Opened {ago}")))
             .child(div().min_w_0().truncate().child(SharedString::from(ago)));
-        let (glyph, color) = state_mark(review, cx);
-        let state = SharedString::from(review.state_label());
-        let status = fact("Status", cx)
-            .child(mark_slot(icon(glyph, IconSize::Md).text_color(color)))
-            .id("review-status")
-            .role(gpui::Role::Status)
-            .aria_label(state.clone())
-            .tooltip({
-                let state = state.clone();
-                move |window, cx| Tooltip::new(state.clone()).build(window, cx)
-            })
-            .child(div().min_w_0().truncate().child(state));
         let host = match &review.remote {
             Some(remote) => Some(host_row("review-host", remote, Some(&review.key()), cx).into_any_element()),
             None => self.render_publish(cx),
         };
         facts(cx)
+            // The panel's tabs are over it.
+            .pt(space::S)
             .child(
                 property_section("Properties", cx)
                     .children(host)
-                    .child(status)
                     .child(author_row)
                     .child(ticket)
                     .children(chat)
@@ -3517,7 +3406,7 @@ impl Render for PullRequestScreen {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(unseen(div().flex_none().h_full().child(self.render_file_list(window, cx))))
+                        .child(unseen(div().flex_none().h_full().child(self.render_file_list(cx))))
                         .child(
                             div()
                                 .relative()
@@ -3531,7 +3420,17 @@ impl Render for PullRequestScreen {
                 )
                 .into_any_element(),
         };
-        v_flex()
+        let place = self.place(window, cx);
+        self.prepare_panel(place, cx);
+        let beside = (place == PanelPlace::Beside).then(|| {
+            let split = Self::split(window, cx);
+            (
+                property_column("review-properties", split.width, cx).child(self.panel.clone()),
+                split.handle(window, cx, None),
+            )
+        });
+        let (column, handle) = beside.unzip();
+        h_flex()
             .id("review-screen")
             .relative()
             .flex_1()
@@ -3564,9 +3463,18 @@ impl Render for PullRequestScreen {
             }))
             .bg(theme.background)
             .text(Text::Sm, cx)
-            .children(self.render_title(cx))
-            .child(self.render_toolbar(window, cx))
-            .child(div().flex_1().min_h_0().child(content))
+            .items_start()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .children(self.render_title(cx))
+                    .child(self.render_toolbar(window, cx))
+                    .child(div().flex_1().min_h_0().child(content)),
+            )
+            .children(column)
+            .children(handle)
     }
 }
 
@@ -3577,66 +3485,6 @@ fn event_anchor(index: usize, event: &PullRequestEvent) -> String {
         _ => None,
     };
     remote.and_then(|remote| remote.id.as_ref()).map_or_else(|| format!("event:{index}"), |id| format!("remote:{id}"))
-}
-
-/// Who merges a pull request the operator says to merge, and how.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum MergeBy {
-    /// Its author's agent.
-    Agent,
-    /// The same, though the merge gate stops it.
-    Anyway,
-    /// GitHub.
-    Host,
-    /// GitHub, which refused it before: the unsent change to send again.
-    HostAgain(String),
-}
-
-/// What's asked before something that can't be taken back.
-struct Question {
-    /// Tells its buttons from another's.
-    id: &'static str,
-    glyph: IconName,
-    title: SharedString,
-    text: SharedString,
-    /// What the button that does it says.
-    yes: &'static str,
-}
-
-impl Question {
-    fn ask(self, window: &mut Window, cx: &mut App, run: impl Fn(&mut App) + 'static) {
-        let run = Rc::new(run);
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (by_click, by_key) = (run.clone(), run.clone());
-            // Enter is the dialog's OK wherever the keyboard is in it. It starts on Cancel, where it
-            // has to cancel: a second Enter on Merge would merge otherwise.
-            let cancel = Button::new(SharedString::from(format!("cancel-{}", self.id))).label("Cancel");
-            let cancel = div()
-                .on_action(|_: &Confirm, window, cx| window.close_dialog(cx))
-                .child(cancel.on_click(|_, window, cx| window.close_dialog(cx)));
-            let ok = Button::new(SharedString::from(format!("confirm-{}", self.id))).label(self.yes).primary();
-            let ok = ok.on_click(move |_, window, cx| {
-                window.close_dialog(cx);
-                by_click(cx);
-            });
-            dialog
-                .title(self.title.clone())
-                .icon(icon(self.glyph, IconSize::Md))
-                .description(self.text.clone())
-                .footer(DialogFooter::new().child(cancel).child(ok))
-                .on_ok(move |_, _, cx| {
-                    by_key(cx);
-                    true
-                })
-        });
-    }
-}
-
-/// What's asked before pull request `key` is merged into branch `into`.
-fn merge_question(key: &str, into: Option<&str>, anyway: bool) -> String {
-    let into = into.map_or_default(|base| format!(" into {base}"));
-    let anyway = if anyway { " anyway" } else { "" };
-    format!("Merge {key}{into}{anyway}?")
 }
 
 /// The file of `new` a reader of `selected` in `old` stays at when the diff is replaced:
@@ -4330,6 +4178,7 @@ fn render_note(note: &Note, view: &WeakEntity<PullRequestScreen>, cx: &App) -> A
                                 .ghost()
                                 .small()
                                 .tooltip("Edit")
+                                .accessibility_label("Edit")
                                 .on_click(move |_, window, cx| {
                                     let target = target.clone();
                                     let _ = edit.update(cx, |this, cx| this.compose(target, Some(index), window, cx));
@@ -4339,6 +4188,7 @@ fn render_note(note: &Note, view: &WeakEntity<PullRequestScreen>, cx: &App) -> A
                     .child(
                         Button::new(("comment-delete", index))
                             .icon(icon(IconName::Trash, IconSize::Sm))
+                            .accessibility_label("Delete")
                             .ghost()
                             .small()
                             .tooltip("Delete")
@@ -4369,13 +4219,6 @@ mod tests {
             comment_preview("Use **the `offset`** from [the result](https://example.com).\n\nMore."),
             "Use the offset from the result."
         );
-    }
-
-    #[test]
-    fn a_merge_is_asked_about_by_key_and_branch() {
-        assert_eq!(merge_question("PR-12", Some("main"), false), "Merge PR-12 into main?");
-        assert_eq!(merge_question("demo#17", Some("release"), true), "Merge demo#17 into release anyway?");
-        assert_eq!(merge_question("PR-12", None, false), "Merge PR-12?");
     }
 
     #[test]

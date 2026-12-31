@@ -502,10 +502,7 @@ impl WorkspaceView {
         let one_column = self.one_column(window, cx);
         let page = match step {
             PageStep::Ticket { id } => self.render_ticket(TaskId(*id), window, cx),
-            PageStep::PullRequest { .. } => self.review_page().cloned().map(|screen| {
-                screen.update(cx, |screen, _| screen.properties_below = one_column);
-                screen.into_any_element()
-            }),
+            PageStep::PullRequest { .. } => self.review_page().cloned().map(IntoElement::into_any_element),
             PageStep::Document { key } => {
                 document_key(key).and_then(|key| self.pages.documents.get(&key).cloned()).map(|page| {
                     page.update(cx, |page, _| page.one_column = one_column);
@@ -527,7 +524,8 @@ impl WorkspaceView {
         match step {
             PageStep::Ticket { id } => self.ticket_actions(TaskId(*id), window, cx),
             PageStep::PullRequest { .. } => {
-                self.review_page().cloned().map_or_default(|screen| screen.update(cx, |s, cx| s.header_actions(cx)))
+                let screen = self.review_page().cloned();
+                screen.map_or_default(|screen| screen.update(cx, |s, cx| s.header_actions(window, cx)))
             }
             PageStep::Document { key } => {
                 document_key(key).and_then(|key| self.plan_decision_controls(key, window, cx)).into_iter().collect()

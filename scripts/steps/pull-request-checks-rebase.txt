@@ -1,6 +1,6 @@
-# A review is held to less for approving than for merging. A failed required check disables Approve,
-# which says why. A branch behind its base is approved all the same (only merging waits for the
-# rebase), and the author is told to rebase first; an open comment box doesn't stop it, and its text
+# A review is held to less for approving than for merging. A failed required check
+# takes Merge away. A branch behind its base can be merged all the same, from the menu: the author
+# is told to rebase first; an open comment box doesn't stop it, and its text
 # is posted afterwards. The rebase keeps the approval, and the merge isn't recorded as one without
 # the gate.
 # setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"test ! -f BROKEN"}]}' > .agent-hub/checks.json && git add -A && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Add the checks" && printf '\nMore about the demo.\n' >> README.md && touch BROKEN && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more" conflict-work
@@ -19,18 +19,22 @@ click List
 click AH-1 Check the demo
 text Open pull request
 click Open pull request
-within 60 textmatch Can't merge yet.*check unit failed.*
-disabled Approve
-described Approve => The merge gate: check unit failed
+within 60 text Checks failed: check unit failed
+notext Merge
 shot failed
 sh cd "$REPO" && rm BROKEN && git add -A && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Fix the check"
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Fixed."}' "is updated"
-within 60 text Ready to merge
+within 60 text Ready for you
+enabled Merge
 sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main" && git checkout -q conflict-work
-within 60 textmatch Can't merge yet.*behind main by 1 commit.*
-enabled Approve
-text Merge anyway
+within 60 text 1 commit behind main
+text Update
+click More actions
+text Merge
+notext Merge anyway
+settled
 shot behind
+key Escape
 # A comment box, first left empty: a click elsewhere closes it, and does its own job.
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
@@ -41,7 +45,7 @@ click 847 221
 text Comment
 shot box
 click Overview
-text Checks
+text Timeline
 click Files
 settled
 notext Cancel
@@ -50,13 +54,13 @@ click 847 221
 text Comment
 type Mention the wording.
 click Overview
-text Checks
+text Timeline
 click Files
 text Cancel
 settled
-enabled Approve
 shot written
-click Approve
+click More actions
+click Merge
 entity review id=r1 status=open request.answer.verdict.type=approved
 item conflict-work is 1 commit behind main: rebase it onto main before merging.
 # The text wasn't sent with the answer, and is still in its box: it's posted now.
@@ -64,7 +68,9 @@ text Cancel
 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%Mention the wording.%' => 0
 shot approved
 click Comment
-text Request changes · 1
+click More actions
+text Send back
+key Escape
 # The pull request is still open; a line comment is drafted for another round.
 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%Mention the wording.%' => 0
 click Overview

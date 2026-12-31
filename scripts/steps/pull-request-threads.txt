@@ -37,16 +37,16 @@ click 847 309
 text Comment
 type Say hi instead?
 key ctrl+Return
-text Request changes · 1
+text 1 comment not sent
 click 847 221
 text Comment
 type Greet the user by their name.
 key ctrl+Return
-text Request changes · 2
+text 2 comments not sent
 shot commented
 # Requesting changes keeps the review open: it waits on its author now, and
 # nothing on the ticket stands out.
-click Request changes · 2
+click Send back
 entity review id=r1 status=open request.waiting_on=author
 entity task id=t1 status=in_development
 text Changes requested
@@ -109,7 +109,7 @@ text You reopened the thread on src/main.rs:7
 shot overview
 # Approving asks the agent to squash-merge the branch into main as one
 # commit and reports it, and the ticket is done with its one review.
-click Approve
+click Merge
 within 30 entity task id=t1 status=done
 entity review id=r1 request.answer.verdict.type=approved
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
@@ -124,7 +124,7 @@ click Open pull request
 click Files
 text Changed files
 text Collapse src/main.rs
-notext Approve
+notext Merge
 click Overview
 text You approved
 text Merged

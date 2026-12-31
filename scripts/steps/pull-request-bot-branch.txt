@@ -29,6 +29,6 @@ within 15 entity review id=r1 request.pin.pinned=true
 # The diff is the branch's.
 click Pull requests
 click 200 105
-text Approve
+text Merge
 click Files
 text More about the demo.

@@ -35,14 +35,15 @@ key Return
 item OK: Look at Review r1
 click last Review r1           # in the reply
 text PR-1, current page
-text Approve
+text Merge
 click Overview
 text Reviewer Watcher
 text Reviewer You
 # Who added them is in the timeline, and nobody answered yet.
 notext added by Watcher
-# The one there is the pull request's own state.
-textcount 1 Review requested
+# It's your turn, whoever else is asked.
+text Ready for you
+notext Review requested
 text Watcher asked you to review
 text Add reviewer
 shot reviewers

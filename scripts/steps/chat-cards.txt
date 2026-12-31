@@ -34,7 +34,7 @@ shot hover
 move 1000 720
 notext Ticket AH-2 Greet by name · To do
 # A review's card offers no verdict: it's answered on its own screen.
-notext Approve
+notext Merge
 notext Request changes
 # A reply sends its message to the agent as the user, and the card says it's sent.
 click Start the next three

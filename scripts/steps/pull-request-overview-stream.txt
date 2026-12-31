@@ -36,7 +36,7 @@ sql SELECT json_extract(body, '$.request.timeline[3].text') FROM entities WHERE 
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","text":"Is this line too long?","path":"README.md","line":3}' "Said in thread 1 of pull request PR-1"
 click last pull request PR-1  # in the reply to the bot's comment
 text PR-1, current page
-text Approve
+text Merge
 click Overview
 text You pushed 1 commit
 text Say more about the demo
@@ -75,7 +75,7 @@ shot commit
 click Back to all changes
 notext Back to all changes
 click Overview
-click Approve
+click Merge
 within 30 entity review id=r1 request.answer.verdict.type=approved
 # The agent merges the approved work; its review reopens on the whole stream.
 within 30 sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work

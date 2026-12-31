@@ -33,6 +33,7 @@
 //! - [`routing`]: the agent a task that names none starts with.
 //! - [`routing_history`]: what ran on each task and how the work turned out.
 //! - [`widgets`]: cards in agents' messages, bound to the tickets and reviews they name.
+//! - [`work`]: where a piece of work stands and what to do next, for the work panel.
 
 pub mod connection;
 pub mod data;
@@ -74,6 +75,7 @@ pub mod sync;
 pub mod tasks;
 pub mod trash;
 pub mod widgets;
+pub mod work;
 
 #[cfg(test)]
 mod data_tests;

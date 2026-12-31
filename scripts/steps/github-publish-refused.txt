@@ -25,8 +25,8 @@ click last Publish
 within 30 text Couldn't publish PR-1: origin has other commits on work
 # It's as it was, and can be published again.
 text Publish to GitHub
-text Approve
-enabled Approve
+text Merge
+enabled Merge
 settled
 shot refused
 sh test "$(git -C "$XDG/../origin.git" rev-parse work)" = "$(cat "$XDG/state/theirs")"

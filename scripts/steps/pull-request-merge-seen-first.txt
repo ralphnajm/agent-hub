@@ -21,8 +21,6 @@ click Files
 text Changed files
 text 0 / 1 viewed
 click Merge
-text Merge PR-1 into main?
-click last Merge
 within 30 sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of late-work
 log The work of pull request PR-1 is on its base branch
 within 30 item Merge the work of late-work. AH-1 is done.

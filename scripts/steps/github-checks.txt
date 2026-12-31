@@ -22,27 +22,34 @@ key j
 key j
 key Return
 text demo#17 Import the demo patch
-text Approve
-# A failing required check: its row says GitHub and failed, the gate says why, and Merge waits.
-within 30 text CI / tests, failed
+# A failing required check: the state says which, there's nothing to do but in the menu, and Merge waits there.
+within 30 text Checks failed: GitHub check CI / tests failed
+notext Approve
+click Checks failed
+text CI / tests, failed
 text lint, passed
-text Can't merge yet: GitHub check CI / tests failed
+settled
 shot failing
 sql SELECT count(*) FROM entities WHERE kind = 'check_run' AND json_extract(body, '$.source') = 'github' => 2
-click Merge
-# Nothing is queued: the button is disabled (a plain wait, since nothing can be observed).
-wait 1500
-notext Merge demo#17 into main?
+click More actions
+text Approve
+text Merge: Can't merge yet: GitHub check CI / tests failed
+settled
+shot menu
+key Escape
 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.merge' => 0
 # The check starts again: Merge waits on it until the on-screen read sees it.
 sh printf pending > "$XDG/state/github-checks"
 within 30 text CI / tests, running
-within 30 text Can't merge yet: waiting for GitHub check CI / tests
+within 30 text Checks running: waiting for GitHub check CI / tests
+# Its author waits on a review meanwhile.
+text Approve
 # It passes: nothing stops the merge, and Merge sends it.
 sh printf passing > "$XDG/state/github-checks"
 within 30 text CI / tests, passed
-within 30 text Ready to merge
+within 30 text Ready for you
 shot passing
+click More actions
 click Merge
 text Merge demo#17 into main?
 click last Merge

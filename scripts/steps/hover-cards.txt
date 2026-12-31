@@ -85,16 +85,16 @@ notext Ticket AH-2 Write the card tests · To do
 move 1150 382                 # its chat, in the properties
 text Chat Show the links · Idle
 shot page-thread
-# The review screen’s tab row links its thread, and its properties its ticket.
+# The pull request's properties link its thread and its ticket.
 click Open pull request
 text Ticket AH-1: Check the greeting, In review
 settled
-move 992 110                    # its thread
+move 1200 258                  # its thread
 text Chat Show the links · Idle
 shot review-thread
 move 500 700                  # off its card, which lies over the ticket
 notext Chat Show the links · Idle
-move 1216 278                  # its ticket, among its properties
+move 1216 222                  # its ticket, among its properties
 text Ticket AH-1 Check the greeting · In review
 notext Chat Show the links · Idle
 shot review-ticket

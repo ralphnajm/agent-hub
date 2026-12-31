@@ -22,7 +22,7 @@ textmatch Pull request PR-1 · .*
 click AH-1 Check the demo
 text Open pull request
 click Open pull request
-text Approve
+text Merge
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
@@ -48,7 +48,7 @@ key ctrl+v
 file data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot* PNG
 shot composer
 key ctrl+Return
-text Request changes · 1
+text 1 comment not sent
 settled
 shot pending-line
 click Overview
@@ -61,13 +61,13 @@ key ctrl+v
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND json_extract(body, '$.draft.overall') LIKE 'Overall:%](<files/%' => 1
 shot overall
 restart
-text Request changes · 1
+text 1 comment not sent
 settled
 shot restored
 click Comment
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin.review_comment.review') = 1 AND json_extract(body, '$.text') LIKE '%Overall:%](<%/tasks/t1/files/%' => 1
 file data/agent-hub/tasks/t1/files/*/Screenshot* PNG
-click Request changes · 1
+click Send back
 entity review id=r1 status=open request.waiting_on=author
 item OK: Pull request PR-1: changes requested
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE '%Line:%](<%/tasks/t1/files/%' => 1

@@ -43,8 +43,8 @@ click 847 309
 text Comment
 type Say **hi** instead?
 key ctrl+Return
-text Request changes · 1
-click Request changes · 1
+text 1 comment not sent
+click Send back
 entity review id=r1 status=open request.waiting_on=author
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of pull request PR-1"
 # It changes the commented line too, so the thread is outdated.

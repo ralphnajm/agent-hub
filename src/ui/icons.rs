@@ -189,6 +189,7 @@ icon_names! {
     User => "user",
     UserPlus => "user-plus",
     Video => "video-camera",
+    Wrench => "wrench",
     X => "x",
 }
 

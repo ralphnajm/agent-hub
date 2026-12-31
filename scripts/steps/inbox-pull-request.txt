@@ -13,7 +13,7 @@ click Inbox, 1 unread
 shot list
 click PR-1 Say more about the demo, unread
 text PR-1, current page
-text Approve
+text Merge
 entity inbox_entry subject=pull_request:r1 unread=false what.type=review_requested
 settled
 shot pull-request
@@ -29,7 +29,7 @@ entity inbox_entry subject=pull_request:r1 unread=false n=2 what.type=commented
 settled
 shot comment
 # Next to the list the pull request's own controls work, and what's done there is no news.
-click Approve
+click Merge
 within 10 entity review id=r1 reviewers.0.party.id=operator
 sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 1
 entity inbox_entry subject=pull_request:r1 unread=false

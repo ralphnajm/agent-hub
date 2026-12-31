@@ -779,8 +779,20 @@ pull request, as it does every ticket.
 - **Host and ticket.** `PullRequest::host()` chooses the host's behavior. The properties pane
   shows Local or GitHub, and an unlinked pull request on either host can be linked to a ticket
   here. A local pull request linked from a thread still updates in place when that thread asks
-  for another review without naming a ticket. The header's checks button opens the Overview's Checks section for local work, or the
-  checks page on GitHub.
+  for another review without naming a ticket.
+- **The work panel.** Where a pull request stands, the one thing to do next and what's in the "…" menu are one pure
+  function, [`ar_tasks::work::work`](../crates/ar-tasks/src/work.rs), over a `Seen` made of what's stored (the pull
+  request, what the git and checks connectors read, what waits to go to GitHub, the comments not sent, and its agent).
+  It's worked out each time and stored nowhere. The first state that fits wins: merged, closed, merging, merge failed,
+  comments not sent, draft, conflict, checks failed, changes requested, checks running, behind, waiting on others, ready.
+  Whose code it is picks the word: a local pull request, and one on GitHub from the operator's account, has Merge;
+  someone else's has Approve. `PullRequests::work` reads it for any view, and `WorkPanel`
+  ([`src/ui/work_panel.rs`](../src/ui/work_panel.rs)) shows it. **Merge** on a local one is the operator's approval
+  (`Verdict::Approved`), held to what approving is, which has its agent merge it; on GitHub it queues `pr.merge`.
+  **Fix**, **Update** and **Retry** send a message (`work::message`) to the thread that did the work, or was asked to
+  merge it (`PullRequestEvent::Ask`), so they aren't there without one. The merge of a local one counts as failed once
+  that agent's turn ended after it was asked with nothing waiting for it and no claim in; a bot's turn says that only
+  when it failed, as it hands work on. Close closes it here (`Verdict::Closed`) or on GitHub (`pr.close`).
 - **Publishing to GitHub** ([`hosted::publish`](../crates/ar-tasks/src/hosted/publish.rs)). The operator alone makes a
   local pull request one on GitHub (`PublishAction::Start`, with the head and the threads they were shown). It goes out
   as two effects, each queued by the acknowledgement of the one before: `branch.push`, sent by a connector that does
@@ -909,8 +921,8 @@ pull request, as it does every ticket.
   agent asked again meanwhile) is dropped and the newest fills its own timeline event. Until the
   pin of the last request lands the pull request is unpinned: it can't be approved or merged, from the
   screen, a card or a tool (the rules refuse `Verdict::Approved`, `Verdict::Merge` and
-  `Op::ReviewMerged` with a message saying so, and the screen shows "Pinning the diff…" with
-  Approve and Merge disabled). Its merge can't be reported either: `report_merge` and
+  `Op::ReviewMerged` with a message saying so, and the work panel has
+  Merge disabled, which says so). Its merge can't be reported either: `report_merge` and
   `report_work_merge` (for its ticket) refuse at once, saying why
   (`ReviewRequest::unpinned_merge_reason`, `Tasks::work_merge_refusal`); a claim recorded
   before its author asked again waits to be checked against the branches pinned then. A failed
@@ -918,8 +930,8 @@ pull request, as it does every ticket.
   then (or the one asked for before); a claim waiting on it is rejected with that reason.
 - **Merging.** The git connector checks the live target and head commits with
   [`git merge-tree --write-tree`](https://git-scm.com/docs/git-merge-tree), using a temporary
-  object store, as it reads the pull request (`PullRequestGit::conflicts`). When either tip moves it checks again. The Overview lists conflicting files
-  and disables Merge while conflicts remain. Resolving them is the agent's job.
+  object store, as it reads the pull request (`PullRequestGit::conflicts`). When either tip moves it checks again. The work panel says which files conflict,
+  has Fix, which asks the agent to resolve them, and offers no merge while conflicts remain.
   Approving work on a branch of its own doesn't finish the ticket yet: the answer
   the agent gets (`sync::merge_instructions`) tells it to squash-merge the branch into its base
   as one commit (no merge commit, no push) and to report the commit with `pull_request_review`
@@ -936,8 +948,8 @@ pull request, as it does every ticket.
   seconds (the tool server waits 10) it says the check goes on, and a claim that doesn't hold
   then reaches the agent as a message. When the branch doesn't apply, the agent doesn't merge: it rebases,
   commits and calls `pull_request_open` again, which voids the approval, so the reviewer sees the
-  resolution first. "Merge" on the pull request screen (`Verdict::Merge`) asks for
-  the same without a review. A ticket has no Merge of its own: when the user tells its agent to skip the
+  resolution first. "Merge anyway" on the pull request screen (`Verdict::Merge`, after
+  `Op::OverrideGate`) asks for the same past the merge gate. A ticket has no Merge of its own: when the user tells its agent to skip the
   review, the agent merges where they say and finishes the ticket with `task_complete` (an outcome, or the
   squash commit of its worktree branch, claimed and verified the same way, `report_work_merge`). When the thread that asked is gone, the app starts one in the
   repo for the ticket's agent to do the merge.
@@ -968,9 +980,9 @@ pull request, as it does every ticket.
   `request_changes`, `close`), quoting the user's words in `note`. The timeline says
   "Approved by you in chat (recorded by <agent>)".
 - **Pending reviews.** A comment on a line, range or file always joins the pending round, as
-  do replies in existing threads. The pull request screen has one answer button: **Approve** with
-  nothing pending, **Request changes · N** with N pending, each sending the round at once with
-  no dialog. A comment in the Overview box posts immediately as a plain conversation comment.
+  do replies in existing threads. While there's one, the work panel's button is **Send back**, which sends the
+  round at once with no dialog, as a request for changes; as comments when all of it is private, or on the operator's
+  own pull request on GitHub, where nobody requests changes of themselves. A comment in the Overview box posts immediately as a plain conversation comment.
   The `Commented` verdict and a draft's summary and overall text stay in the data layer for
   agents and old drafts; the UI doesn't offer them. Drafts are local and survive a restart.
 - **Who hears what.** A submitted round goes to the author in one turn, with the verdict,
@@ -1056,7 +1068,7 @@ a pull request, whose connector writes into the same list.
 
 **The merge gate** ([`ar_tasks::pull_request_checks::gate`](../crates/ar-tasks/src/pull_request_checks.rs)):
 one pure function, used by the data layer's task action for every route that approves or merges
-(the Merge and Approve buttons, `pull_request_review` with `approve`, an agent recording the operator's
+(the Merge, Merge anyway and Approve buttons, `pull_request_review` with `approve`, an agent recording the operator's
 approval), and told which of the two it's asked for (`Gate`). Both are refused with
 `The merge gate refuses pull request PR-n: <reasons>…` unless the checks were read for the pull request's
 current head and each required check passed (or was skipped) on that head; a check still queued or
@@ -1078,7 +1090,7 @@ it) of a pull request that was never approved through the gate stands but is rec
 polling beyond the sync's pacer). `StoreReviews` stores each check run or status as a
 `CheckRun { source: github }` of the head it was read for (`HostedPullRequest.checks_head` says which
 head; runs of another head or no longer listed go; local runs are never touched), so the
-Checks section lists them after the repo's own, each row opening its run. A token that can't read
+Checks tab lists them after the repo's own, each row opening its run. A token that can't read
 checks still reads the pull request, with none. The **hosted gate**
 (`pull_request_checks::hosted_gate`, used by `github_edits::land`) applies to **Merge** only, never to
 approving or Close, as on GitHub: a required check still queued, running or not passed, a rollup
@@ -1086,8 +1098,8 @@ still `EXPECTED` (required checks that haven't reported), or more checks than we
 rollup isn't green, refuses the merge with its reason. Optional checks never stop it, and there's
 no *Merge anyway* for a pull request: GitHub enforces its own rules.
 
-The pull request screen's Overview shows a Checks section (each run's state, source, time and a log
-opened by clicking its row, Run again, and the gate's reasons or "Ready to merge"); the repo's
+The work panel's Checks tab shows each run's state, time and a log opened by clicking its row, with Run
+again; what stops a merge is in the state's tooltip; the repo's
 Settings has the gate switches, each check with its Required switch, and a form to add one,
 editing the file in the repo's checkout; `repo_checks_get` and `repo_checks_set` read and write
 it for agents in the checkout they work in (so it lands on their branch). Runs and their copies

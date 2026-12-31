@@ -1,33 +1,46 @@
-# Merge can't be taken back, so it asks first, with the pull request and the branch it goes into: cancelled, nothing
-# happened; pressed from the keyboard, it asks too.
-# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
-# env: AR_TEST_REVIEW=Say more about the demo|One more line.|README.md
-text Approve
-click Merge
-text Merge PR-1 into main?
+# Merge anyway goes past what stops a merge, so it asks first, with the pull request and the branch it goes into:
+# cancelled, nothing happened. Merge itself is one click, or Ctrl+Enter, and asks nothing.
+# setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"test ! -f BROKEN"}]}' > .agent-hub/checks.json && git add -A && git commit -qm "Add the checks"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && touch "$REPO/BROKEN" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Say more about the demo","summary":"One more line."}' "Pull request PR-1 is open for the operator"
+click Pull requests
+click PR-1 Say more about the demo
+within 60 text Checks failed: check unit failed
+click More actions
+click Merge anyway
+text Merge PR-1 into main anyway?
 settled
 shot asks
 click Cancel
-notext Merge PR-1 into main?
-click Merge
-text Merge PR-1 into main?
+notext Merge PR-1 into main anyway?
+click More actions
+click Merge anyway
+text Merge PR-1 into main anyway?
 key Escape
-notext Merge PR-1 into main?
-# The page is still there, with nothing asked of the agent.
-text Approve
-entity review id=r1 status=open request.answer=null
-click Overview
-key Tab Tab Return
-text Merge PR-1 into main?
-entity review id=r1 status=open request.answer=null
-# Cancel has the keyboard, so a second Enter merges nothing; Merge is the next one.
+notext Merge PR-1 into main anyway?
+# Cancel has the keyboard, so Enter merges nothing.
+click More actions
+click Merge anyway
+text Merge PR-1 into main anyway?
 key Return
-notext Merge PR-1 into main?
+notext Merge PR-1 into main anyway?
 entity review id=r1 status=open request.answer=null
+# Ctrl+Enter does what the button does only where that answers the pull request: it asks nobody to fix it.
 click Overview
-key Tab Tab Return
-text Merge PR-1 into main?
-key Tab Return
+key ctrl+Return
+notext Asked the agent to fix PR-1
+# Its agent fixes it, and Merge needs no question.
+sh cd "$REPO" && git rm -q BROKEN && git commit -qm "Fix it"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Say more about the demo","summary":"Fixed."}' "is updated"
+within 60 text Ready for you
+enabled Merge
+click Overview
+key ctrl+Return
+notext Merge PR-1 into main?
 text Asked for the merge of PR-1
 within 30 entity review id=r1 status=closed
-sh test "$(git -C "$REPO" rev-list --count main)" = 2
+sh test "$(git -C "$REPO" rev-list --count main)" = 3

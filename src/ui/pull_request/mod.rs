@@ -37,6 +37,7 @@ use ar_tasks::model::{PullRequestItem, PullRequestState};
 use ar_tasks::pull_request::PullRequestNews;
 use ar_tasks::pull_request_git::{self, ClaimOutcome, Claimed, MergeClaim, PinAsk, PullRequestGitAction};
 use ar_tasks::pull_request_threads::Texts;
+use ar_tasks::work::{self, Act};
 use ar_tasks::{Actor, NewPullRequest, Op, Party, PullRequest, PullRequestId, PullRequestRef, Role, TaskId, ThreadRef};
 
 /// What `pull_request_open` answers a new review that names no target, with
@@ -538,7 +539,7 @@ impl WorkspaceView {
                     let key = self.tasks.tasks().review(*id).map_or_else(|| id.to_string(), PullRequest::key);
                     let done = match &answer.verdict {
                         Verdict::ChangesRequested => Some(format!("Requested changes on {key}")),
-                        Verdict::Merge => applied
+                        Verdict::Merge | Verdict::Approved => applied
                             .reviews
                             .iter()
                             .any(|(review, _, news)| {
@@ -547,13 +548,13 @@ impl WorkspaceView {
                             .then(|| format!("Asked for the merge of {key}")),
                         Verdict::Closed => Some(format!("Closed {key}")),
                         Verdict::Chose(choice) => Some(format!("Answered {key}: {choice}")),
-                        // The page says approved itself, and Merge is often clicked next.
-                        Verdict::Approved | Verdict::Commented => None,
+                        // The page says approved itself.
+                        Verdict::Commented => None,
                     };
                     // The merge request is asynchronous in any view. Other answers only
                     // need saying where they leave the review in place.
                     let beside = self.rail() == super::board::Rail::Reviews && self.sidebar.review == Some(id.0);
-                    if let Some(done) = done.filter(|_| beside || answer.verdict == Verdict::Merge) {
+                    if let Some(done) = done.filter(|_| beside || answer.verdict.merges()) {
                         say(Outcome::success(done), cx);
                     }
                     // A plain comment (not offered in the UI) keeps the screen open.
@@ -622,6 +623,19 @@ impl WorkspaceView {
                     Err(err) => {
                         say(Outcome::error(err.to_string()), cx);
                     }
+                }
+            }
+            PullRequestEvent::Ask { id, act } => {
+                let (tasks, reviews) = (self.tasks.tasks(), self.reviews.read(cx));
+                let asked = tasks.review(*id).zip(reviews.seen(*id, cx)).and_then(|(review, seen)| {
+                    // Who's told to merge is whoever was asked for it; the rest is for who did the work.
+                    let requester = || tasks.requester(*id).filter(|_| *act == Act::Retry);
+                    let thread = requester().or_else(|| Some(reviews.agent(*id)?.thread.clone()))?;
+                    let for_bot = tasks.works_for_bot(&thread).is_some();
+                    Some((work::message(*act, review, &seen, for_bot)?, thread))
+                });
+                if let Some((text, thread)) = asked {
+                    self.deliver_review(&thread, *id, text, cx);
                 }
             }
             PullRequestEvent::OverrideGate { id } => {

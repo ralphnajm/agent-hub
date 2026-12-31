@@ -62,7 +62,7 @@ shot reply-box
 key ctrl+Return
 settled
 shot replied
-click Request changes · 2
+click Send back
 within 30 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.review' AND state = 'done' => 1
 # One upload for each file, its address in what was sent, and no local path anywhere in it.
 sh test "$(wc -l < "$XDG/state/github-uploads")" = 3

@@ -30,7 +30,7 @@ textmatch Pull request PR-1 · .*
 click AH-1 Check the demo
 text Open pull request
 click Open pull request
-text Approve
+text Merge
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
@@ -42,8 +42,8 @@ click 847 221
 text Comment
 type Mention the wording.
 key ctrl+Return
-text Request changes · 1
-click Request changes · 1
+text 1 comment not sent
+click Send back
 entity review id=r1 status=open request.waiting_on=author
 # The bot's chat gets the round, with what to do about it; the worker's thread gets nothing.
 within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Pull request PR-1: changes requested%Mention the wording.%Note in your memory%' => 1

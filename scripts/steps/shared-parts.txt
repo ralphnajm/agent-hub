@@ -3,13 +3,12 @@
 # request, off while there's nothing to send.
 # setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1
-text Approve
+text Merge
 # A pull request's box.
 click Overview
 text You pushed 1 commit
 # Its facts are under one heading, each by its name.
 text Properties
-text Status
 text Author
 text Opened
 disabled Comment

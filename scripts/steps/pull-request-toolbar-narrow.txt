@@ -1,58 +1,60 @@
-# An unlinked request in a 900px window: the branches are in the Overview's
-# properties, the totals over the list of files, and all but Approve in a menu,
-# in one row that's the same on both tabs. This fixture has a long branch name
-# and enough code to show the split diff on opening.
+# A pull request in a 900px window beside a list has no room for the panel: its button and menu are in the title bar,
+# whole, and its tabs and properties come under the text, so nothing is cut or overlaps. Merge, off, says why in the
+# menu. This fixture has a long branch name and enough code to show the split diff on opening.
 # setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=640); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
 # setup: printf 'fn main() {\n    println!("hello from the feature");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Change the greeting" conflict-a-long-feature-branch-for-the-review-toolbar
 # env: AR_TEST_REVIEW=Check the greeting|Changes the greeting.|src/main.rs
-text Branch
-text Into
 textcount 1 Copy main
 textcount 1 Copy conflict-a-long-feature-branch-for-the-review-toolbar
-notext main ← conflict-a-long-feature-branch-for-the-review-toolbar
-notext Host Local
-text Link to ticket
-fits Overview | Files | More actions | Approve
-notext Merge
+fits PR-1, current page | Ready for you | Merge | More actions
+fits Overview | Files | main ← conflict-a-long-feature-branch-for-the-review-toolbar
+# There's nothing to hide: the properties are under the text, where they don't repeat the branches.
+notext Hide pull request properties
+notext Into
+settled
 shot overview
+scroll 580 400 20
+text Details
+text Author The agent
+text Reviewer You
+settled
+shot properties
+click Checks
+text No checks
 click Files
 textcount 2 fn main() {
-notext Copy main
-notext Copy conflict-a-long-feature-branch-for-the-review-toolbar
+textcount 1 Copy main
 notext Updating…
-fits Overview | Files | More actions | Approve
+notext Pinning the diff…
+fits PR-1, current page | Ready for you | Merge | More actions
 fits 0 / 1 viewed | Side by side | Unified
+settled
 shot files
-# At the same window size there's less room when the pull request list is open.
-key Escape
-click Pull requests
-click PR-1 Check the greeting
-click Files
-textcount 2 fn main() {
-fits Overview | Files | More actions | Approve
-fits 0 / 1 viewed | Side by side | Unified
-shot with-sidebar
-# The ticket is linked from the menu only while the properties are hidden.
-click More actions
-text Merge
-notext Link to ticket
-key Escape
-notext Merge
+# Without the list there's room for the panel, which can be hidden: what its properties do is in the menu then.
+click Overview
+click Hide sidebar
+fits PR-1, current page | Hide pull request properties
+fits Overview | Files | Ready for you | Merge | More actions
+click Details
+text Branch
+text Into
+text Link to ticket
+settled
+shot beside
 click Hide pull request properties
+fits PR-1, current page | Ready for you | Merge | More actions | Show pull request properties
 click More actions
 text Link to ticket
-shot menu
+settled
+shot hidden
 key Escape
 click Show pull request properties
-# The fixture agent leaves branches named "conflict" unmerged. The status bar still
-# confirms the request, while the review and the base branch stay as they were.
+# main changes the same line: Merge is off, and says why.
+sh cd "$REPO" && git worktree add -q "$XDG/main" main && printf 'fn main() {\n    println!("hello from main");\n}\n' > "$XDG/main/src/main.rs" && git -C "$XDG/main" commit -qam "Greet from main"
+within 30 text Conflicts with main: src/main.rs
+notext Merge
 click More actions
-click Merge
-text Merge PR-1 into main?
-click last Merge
-text Asked for the merge of PR-1
-notext Merged PR-1
-fits Overview | Files | More actions | Approve
-entity review id=r1 status=open
-sh test "$(git -C "$REPO" rev-list --count main)" = 1
-shot asked
+text Merge: It conflicts with main
+settled
+shot conflict
+key Escape

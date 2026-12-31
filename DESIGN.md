@@ -59,7 +59,9 @@ bounds, and nothing else does: a click never brings blue. Checked is said with a
 | Danger | `#d07277` | `#c9404f` | failed, removed lines, destructive actions |
 
 Text on the accent is `primary.foreground` (`#1b1e23` dark, white light). Meaning colors are for icons, small text and thin borders;
-never for large fills.
+never for large fills, with one exception: the work panel's bar takes its state's color at 14% while something stands
+in the way or it's the user's turn, and **Merge** or **Approve** is then solid green (`button.success`), the only button
+that is.
 
 The lanes of a repo's commit graph take the theme's `chart.1` to `chart.5` in turn: data colors, which
 tell one line from the next and carry no status. Nothing else in the chrome uses them.
@@ -351,16 +353,27 @@ icon stands only where no particular bot is meant.
   row says what Enter does ("Run with Claude Opus 5.6"), then the providers; models, **Older models** and efforts are each
   a step behind a row, with a back row on top. A model is named by its own name, never as a default, and it's no property
   of the ticket: **Ran on** says what ran, under the agent's state, once it has.
+- **Work panel** (`ui::work_panel`, 280px wide unless it's resized): where a piece of work stands and what to do next.
+  - **Bar** (44px): the state's icon in its color, a number where it counts something, and faces: those it waits on,
+    else who asked. At the right edge the one thing to do next, 28px high, and the "…" menu with the rest, **Close**
+    last. The state in words, and what's behind it, is the icon's tooltip, and nowhere on the page. With nothing for the
+    user to do there's no button, and its place stays empty. The bar is as high in every state, and nothing in it moves.
+  - **Merge** for the work of the user's agents and their own, **Approve** for someone else's. Merge is one click. What
+    goes past something, **Merge anyway**, or can't be taken back, **Close** and merging someone else's, asks first
+    ("Merge PR-12 into main anyway?") with the keyboard on Cancel.
+  - What's off in the menu says why on a second line, muted 12px.
+  - **Tabs** (44px): icons, **Details** and **Checks**, whose icon and color are how the checks went. What's done to the
+    tab shown ends their row. A check is a row of 36px: its state, its name, how long it took, and an arrow that opens
+    its log under it, or its page on GitHub.
+  - Where the page has no room for it, or it's hidden, the bar's state, button and menu are in the title bar, the button
+    in a place as wide for every word. Under 720px of main area its tabs come under the page's text.
 - **Pull request page**: its title, in up to two lines, over one bar of 44px that is the same on Overview and
-  Files and never wraps: the tabs, the totals and the branches ("main ← work") on the left, Merge and the answer at
-  the right edge. What only Files uses, the viewed count and the diff's layout, is over its list of files. As the main
-  area narrows, the branches go to the properties under 800px, as **Branch** and **Into**. Under 720px the totals go
-  over the list of files, and all but the one decision to make goes into a "…" menu left of it: the answer, or Merge once it's
-  approved on GitHub, in the same place and as wide. Nothing in the bar moves while an answer or a merge runs: a button
-  keeps its width as its label changes. **Link to ticket** is the value of an empty Ticket property, and in the menu while the
-  properties are hidden. A comment's writer, time and text share one surface. Side by side, a file that's only added or
-  only removed is one column over the whole width. Merge asks first ("Merge PR-12 into main?"), with the keyboard on
-  Cancel, and so does **Publish to GitHub**, which is in the menu while the properties are hidden. Its row says
+  Files and never wraps: the tabs, the totals and the branches ("main ← work"). What only Files uses, the viewed count
+  and the diff's layout, is over its list of files. The branches go to the properties, as **Branch** and **Into**, where
+  the bar is under 600px. The work panel is beside both tabs, from the top, and gives way in Files where it would leave
+  the diff under 700px. What only the properties do, **Open the chat**, **Link to ticket** and **Publish to GitHub**, is
+  in the "…" menu while they're away. A comment's writer, time and text share one surface. Side by side, a file that's only added or
+  only removed is one column over the whole width. **Publish to GitHub** asks first. Its row says
   "Publishing…" and then the key on GitHub, and nothing under it moves. A reviewer is a name, with their answer once they gave one.
 - **Pull request rows**: the title, then its key, time, repo and ticket. The state shows only where the list's heading
   doesn't say it.

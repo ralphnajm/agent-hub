@@ -1,5 +1,5 @@
 # A review shows committed work, even when the checkout has pending edits.
-# "Merge" on the tab row merges it without a review: the agent
+# Merge approves and merges it, in one click: the agent
 # squash-merges the branch into main as one commit and reports it, the review
 # closes as merged and the ticket is done. The ticket's page shows its review
 # in the Review row, never as a task of its own.
@@ -26,7 +26,7 @@ text Display options
 click AH-1 Check the demo
 textcount 1 Open pull request
 notext Merge                   # merging happens in the review
-notext Approve
+notext Merge
 notext Cancel task
 # The path has the only copy button.
 textcount 1 Copy ticket ID
@@ -39,8 +39,6 @@ text Changed files
 text Merge
 shot files
 click Merge
-text Merge PR-1 into main?
-click last Merge
 text Asked for the merge of PR-1
 notext Merged PR-1
 shot asked
@@ -59,7 +57,7 @@ click Files
 text Changed files
 text Collapse README.md
 click Overview
-text You asked for the merge, without a review
+text You approved
 # Merged, its conversation still takes comments, as a merged pull request's does.
 text Leave a comment…
 shot overview

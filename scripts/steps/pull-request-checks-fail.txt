@@ -1,5 +1,5 @@
-# A failing required check blocks the merge: Approve is disabled, the tooltip says why, and the
-# agent's own pull_request_review is refused with the reason. The operator can Merge anyway, which the
+# A failing required check blocks the merge: the bar says which and has Fix in Merge's place, and the
+# agent's own pull_request_review is refused with the reason. The operator can Merge anyway, in the menu, which asks and which the
 # review's timeline records; the check's log shows what it printed.
 # setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"echo broken >&2; exit 3"}]}' > .agent-hub/checks.json && git add -A && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Add the checks" && printf '\nMore about the demo.\n' >> README.md && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
 click 835 444
@@ -16,13 +16,17 @@ click Display options
 click List
 click AH-1 Check the demo
 click Open pull request
-within 60 textmatch Can't merge yet.*
+within 60 text Checks failed: check unit failed
+click Checks failed
 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'check_run' => failed
 sql SELECT json_extract(body, '$.exit_code') FROM entities WHERE kind = 'check_run' => 3
 text unit, failed
-disabled Approve
+notext Merge
+click More actions
 text Merge anyway
+settled
 shot blocked
+key Escape
 # pull_request_get tells an agent the same.
 sh python3 scripts/mcp-call.py "review the demo" pull_request_get '{"id":"PR-1"}' "Merge gate: stopped by check unit failed"
 click unit, failed
@@ -31,8 +35,10 @@ file **/check-*.log broken
 sh python3 scripts/mcp-call.py "review the demo" pull_request_review '{"pull_request":"PR-1","verdict":"approve","note":"The user said to merge it."}' > "$XDG/gate.txt" 2>&1; grep -q "failed: The merge gate refuses pull request PR-1: .*check unit failed" "$XDG/gate.txt" || { cat "$XDG/gate.txt"; false; }
 entity review id=r1 status=open
 # Re-running a check runs it again.
-click Run again
+click last Run again
 within 30 sql SELECT json_extract(body, '$.attempt') FROM entities WHERE kind = 'check_run' => 1
+within 30 text Checks failed: check unit failed
+click More actions
 click Merge anyway
 text Merge PR-1 into main anyway?
 click last Merge anyway

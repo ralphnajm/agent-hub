@@ -18,7 +18,7 @@ entity review id=r1 on.ticket=t1
 textmatch Pull request PR-1 · .*
 click AH-1 Check the demo
 click Open pull request
-text Approve
+text Merge
 text Edit summary
 click Edit summary
 key ctrl+a

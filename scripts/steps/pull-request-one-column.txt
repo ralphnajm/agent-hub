@@ -4,7 +4,7 @@
 # setup: seq 60 | sed 's/.*/\/\/ Book & is on the shelf with its title, its author and the day it came, and goes on past the edge of the whole diff to say needle_&/' > "$REPO/src/shelf.rs" && printf 'mod shelf;\n\nfn main() {\n    println!("the shelf");\n}\n' > "$REPO/src/main.rs" && git -C "$REPO" rm -q README.md && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Keep books on a shelf|Adds the shelf.|src/shelf.rs
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-text Approve
+text Merge
 click Pull requests
 click PR-1 Keep books on a shelf
 click Files
@@ -20,7 +20,7 @@ click 704 221
 text Comment on line L3
 type Keep this in the docs.
 key ctrl+Return
-text Request changes · 1
+text 1 comment not sent
 sql SELECT json_extract(body, '$.draft.comments[0].path') || ' ' || json_extract(body, '$.draft.comments[0].line') || ' ' || json_extract(body, '$.draft.comments[0].old_side') FROM entities WHERE kind = 'review_draft' => README.md 3 1
 settled
 shot removed
@@ -33,7 +33,7 @@ text Comment on lines R2–R4
 type Sort these.
 shot box
 key ctrl+Return
-text Request changes · 2
+text 2 comments not sent
 sql SELECT json_extract(body, '$.draft.comments[1].path') || ' ' || json_extract(body, '$.draft.comments[1].line') || ' ' || json_extract(body, '$.draft.comments[1].end_line') || ' ' || json_extract(body, '$.draft.comments[1].old_side') FROM entities WHERE kind = 'review_draft' => src/shelf.rs 2 4 0
 # Nothing is under the pointer that would change.
 move 500 600

@@ -66,6 +66,9 @@ if [ "${1:-}" = --run-held ]; then
         export PATH="$dir/bin:$PATH"
         export HOME="$dir/home"
         export GIT_CONFIG_GLOBAL="$HOME/.gitconfig" GIT_CONFIG_NOSYSTEM=1
+        # The fixture is inside this checkout: work in a folder of it that's no repository, such as a chat without
+        # a repo, must never find the real one and write there.
+        export GIT_CEILING_DIRECTORIES="$dir:$base"
         export XDG_CONFIG_HOME="$dir/xdg/config" XDG_DATA_HOME="$dir/xdg/data"
         export XDG_STATE_HOME="$dir/xdg/state" XDG_CACHE_HOME="$dir/xdg/cache"
         # Ignore overrides that can point Git and the agents back at the operator's files.

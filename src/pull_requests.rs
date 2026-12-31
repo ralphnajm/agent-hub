@@ -25,8 +25,10 @@ use ar_tasks::files;
 use ar_tasks::hosted::github_edits::{self, Outgoing};
 use ar_tasks::hosted::publish;
 use ar_tasks::model::{LineComment, PullRequestFile, ReviewAnswer, ReviewReply, ReviewRequest, Verdict};
+use ar_tasks::pull_request_checks::{self, Book};
 use ar_tasks::pull_request_git::{self, PullRequestGit};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
+use ar_tasks::work::{self, Act, Agent, Facts, Seen, Work};
 use ar_tasks::{FileStore, Party, PullRequest, PullRequestId, PullRequestOn, PullRequestRef, TaskId, Tasks};
 
 /// What the operator did on a review.
@@ -42,6 +44,8 @@ pub enum PullRequestEvent {
     AddReviewer { id: PullRequestId, party: Party },
     /// Rewrote its title or summary.
     EditReview { id: PullRequestId, title: Option<String>, summary: Option<String> },
+    /// Asked the agent that did the work for something: to fix, update or merge it.
+    Ask { id: PullRequestId, act: Act },
     /// Lets the review through the merge gate at its head anyway.
     OverrideGate { id: PullRequestId },
     /// Rewrote one of the operator's posted comments, or (without text) deleted it.
@@ -127,6 +131,11 @@ pub struct PullRequests {
     /// What waits to go out to GitHub, by review.
     outgoing: BTreeMap<PullRequestId, Outgoing>,
     _outgoing: Entity<Live<BTreeMap<PullRequestId, Outgoing>>>,
+    /// What the checks connector read of each repo's checks, and how each ran.
+    checks: Entity<Live<Book>>,
+    /// The agent behind each open review.
+    agents: BTreeMap<PullRequestId, Agent>,
+    _agents: Entity<Live<BTreeMap<PullRequestId, Agent>>>,
     /// The repos whose pull requests can be made on GitHub, with their names there.
     on_github: Entity<Live<BTreeMap<PathBuf, String>>>,
 }
@@ -155,9 +164,23 @@ impl PullRequests {
             cx.notify();
         })
         .detach();
+        let checks = Live::new(pull_request_checks::KINDS, pull_request_checks::book, cx);
+        cx.observe(&checks, |_, _, cx| cx.notify()).detach();
+        let agents = Live::new(work::KINDS, work::agents, cx);
+        cx.observe(&agents, |this: &mut Self, agents, cx| {
+            // Threads change all the time; what's behind a pull request seldom does.
+            if this.agents != *agents.read(cx).get() {
+                this.agents.clone_from(agents.read(cx).get());
+                cx.notify();
+            }
+        })
+        .detach();
         let on_github = Live::new(publish::REPO_KINDS, publish::repos, cx);
         cx.observe(&on_github, |_, _, cx| cx.notify()).detach();
         Self {
+            checks,
+            agents: agents.read(cx).get().clone(),
+            _agents: agents,
             on_github,
             outgoing: outgoing.read(cx).get().clone(),
             _outgoing: outgoing,
@@ -171,6 +194,33 @@ impl PullRequests {
             git: git.read(cx).get().clone(),
             _git: git,
         }
+    }
+
+    /// The repos' checks and how each ran.
+    pub fn checks<'a>(&self, cx: &'a App) -> &'a Book {
+        self.checks.read(cx).get()
+    }
+
+    /// The thread whose agent did review `id`'s work.
+    pub fn agent(&self, id: PullRequestId) -> Option<&Agent> {
+        self.agents.get(&id)
+    }
+
+    /// What says where review `id` stands.
+    pub fn seen(&self, id: PullRequestId, cx: &App) -> Option<Seen> {
+        Some(Seen::of(Facts {
+            review: self.get(id)?,
+            git: self.git(id),
+            checks: self.checks(cx),
+            outgoing: &self.outgoing(id),
+            unsent: self.pending(id),
+            agent: self.agent(id),
+        }))
+    }
+
+    /// Where review `id` stands and what's to be done about it.
+    pub fn work(&self, id: PullRequestId, cx: &App) -> Option<Work> {
+        Some(work::work(&self.seen(id, cx)?))
     }
 
     /// What of review `id` waits to go out to GitHub.
@@ -460,6 +510,11 @@ impl PullRequests {
     pub fn answer_anyway(&self, id: PullRequestId, cx: &mut Context<Self>) {
         cx.emit(PullRequestEvent::OverrideGate { id });
         self.answer(id, Verdict::Merge, cx);
+    }
+
+    /// Asks the agent that did the work of review `id` for `act`.
+    pub fn ask(id: PullRequestId, act: Act, cx: &mut Context<Self>) {
+        cx.emit(PullRequestEvent::Ask { id, act });
     }
 
     pub fn submitted(&mut self, id: PullRequestId, cx: &mut Context<Self>) {

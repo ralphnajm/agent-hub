@@ -31,8 +31,8 @@ click 1006 221
 text Comment
 type Say what the demo is for.
 key ctrl+Return
-click Request changes · 1
-text Approve
+click Send back
+text Changes requested
 click Overview
 click Leave a comment…
 type Plumage on the whole.
@@ -80,3 +80,9 @@ settled
 shot found
 key Return
 text demo#21, current page
+# It's the operator's own there: Merge is one click, with no question.
+within 60 text Ready for you
+click Merge
+notext Merge demo#21 into main?
+within 5 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.merge' => 1
+sh sleep 2; grep -c '^mutation Merge$' "$XDG/state/fake-github.ops" | grep -qx 1

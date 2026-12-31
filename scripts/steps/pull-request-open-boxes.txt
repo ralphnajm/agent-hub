@@ -17,7 +17,7 @@ click Display options
 click List
 click AH-1 Check the demo
 click Open pull request
-text Approve
+text Merge
 # An untouched summary box: the click elsewhere closes it and opens Files.
 click Edit summary
 text Cancel
@@ -37,7 +37,7 @@ click Files
 text More about the demo.
 click Overview
 text Cancel
-enabled Approve
+enabled Merge
 # Several updates in a row, and the thread resolved meanwhile.
 sh printf '\nTwo.\n' >> "$REPO/README.md" && scripts/commit-work.sh "$REPO" "Two"
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Two."}' "is updated"
@@ -48,7 +48,7 @@ sh printf '\nFour.\n' >> "$REPO/README.md" && scripts/commit-work.sh "$REPO" "Fo
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Four."}' "is updated"
 within 30 entity review id=r1 request.pin.ask=4 request.pin.pinned=true
 text Cancel
-within 30 enabled Approve
+within 30 enabled Merge
 settled
 shot updated
 # Ctrl+Enter outside a box answers, with a box open.

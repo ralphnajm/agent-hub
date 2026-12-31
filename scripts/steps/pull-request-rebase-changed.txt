@@ -21,7 +21,7 @@ click Display options
 click List
 click AH-1 Check the demo
 click Open pull request
-text Approve
+text Merge
 settled
 click 102 61                  # Overview
 textmatch Hub asked you to review again · [0-9a-f]{7}

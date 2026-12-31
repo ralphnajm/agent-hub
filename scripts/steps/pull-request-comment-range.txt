@@ -4,7 +4,7 @@
 # a comment, on the lines it's on.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
-text Approve
+text Merge
 # With the sidebar hidden, the coordinates below are from the left of the window.
 click Hide sidebar
 click Files
@@ -64,7 +64,7 @@ changed 880 212 400 18
 unchanged 880 190 400 18
 type Who is "you"?
 key ctrl+Return
-text Request changes · 1
+text 1 comment not sent
 restored 880 190 400 40
 shot kept
 # Editing it highlights its line again; saving drops the highlight.

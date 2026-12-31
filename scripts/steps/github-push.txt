@@ -47,10 +47,9 @@ within 2 entity review remote.key=demo#17 reviewers.0.party.id=operator reviewer
 within 30 entity review remote.key=demo#17 status=open request.answer.verdict.type=approved
 sql SELECT count(*) FROM entities WHERE kind = 'thread' => 0
 click demo#17 Import the demo patch
-text Approved
-# The button says so too, and can't be pressed again.
-disabled Approved
+# It's not the operator's turn any more: there's no button, and Merge is in the menu.
 notext Approve
+notext Merge
 # Both reviewers stay listed. Only Pat is still asked for a review.
 entity review remote.key=demo#17 reviewers.0.party.id=operator reviewers.0.answer.type=approved
 text Reviewer You
@@ -58,19 +57,22 @@ text Reviewer Pat Contributor
 sql SELECT count(*) FROM entities, json_each(body, '$.reviewers') WHERE kind = 'review' AND entities.id = 'q1' AND value ->> '$.answer' IS NULL => 1
 # Merge is refused by GitHub: the status bar gives its reason, the review stays open.
 sh touch "$XDG/state/github-merge-refuse"
+click More actions
+notext Approve
 click Merge
+# Someone else's asks first.
 text Merge demo#17 into main?
 click last Merge
-# The status bar names the refusal and offers Retry; the Merge button offers Retry merge.
-text Retry
-text Retry merge
+# The status bar names the refusal and offers Retry, and so does the panel.
+text Couldn't merge: Base branch policy prohibits the merge.
+textcount 2 Retry
 notext Merged #17 on GitHub
 notext Merging…
 sql SELECT state || ' ' || error FROM outbox WHERE connector = 'github' AND kind = 'pr.merge' => failed Base branch policy prohibits the merge.
 entity review remote.key=demo#17 status=open
 # Allowed again, Retry in the status bar merges: the review is merged.
 sh rm "$XDG/state/github-merge-refuse"
-click Retry
+click last Retry
 within 30 text Merged #17 on GitHub
 within 30 entity review remote.key=demo#17 status=closed request.merged.commit=cccccccccccccccccccccccccccccccccccccccc
 sh grep -q '^mutation Merge$' "$XDG/state/fake-github.ops"

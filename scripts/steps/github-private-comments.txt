@@ -49,17 +49,18 @@ text Comment goes to GitHub
 type Plumage goes in the title.
 click Comment goes to GitHub
 key ctrl+Return
-text Send · 1
+text 1 comment not sent
+described Send back => Send only to your bots
 # With a public one beside it, the round asks for changes.
 settled
 click 1194 149
 text Comment goes to GitHub
 type Say what the demo shows.
 key ctrl+Return
-text Request changes · 2
+text 2 comments not sent
 settled
 shot round
-click Request changes · 2
+click Send back
 within 30 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.review' AND state = 'done' => 1
 sh grep -q 'Say what the demo shows' "$XDG/state/github-mutations.jsonl"
 sh grep -q 'REQUEST_CHANGES' "$XDG/state/github-mutations.jsonl"
@@ -105,8 +106,8 @@ click 1194 149
 type One more plumage.
 click Comment goes to GitHub
 key ctrl+Return
-click Send · 1
-text Approve
+click Send back
+notext Send back
 sql SELECT count(*) FROM outbox WHERE connector = 'github' => 1
 sql SELECT count(*) FROM entities, json_each(body, '$.request.timeline') WHERE kind = 'review' AND value ->> 'private' = 1 AND value ->> 'event' = 'submitted' => 1
 click Overview

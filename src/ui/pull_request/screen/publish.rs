@@ -1,12 +1,13 @@
 //! Publishing a local pull request to GitHub: a row of the properties where one on GitHub has its host's (in
-//! the bar's menu while they're hidden), and what's asked first. What goes is `ar_tasks::hosted::publish`'s
+//! the work panel's menu while they're away), and what's asked first. What goes is `ar_tasks::hosted::publish`'s
 //! to say; until GitHub has it, the pull request is a local one, which only can't be approved or merged.
 
 use gpui::{AnyElement, App, Context, IntoElement as _, SharedString, StatefulInteractiveElement as _, Window};
 
-use super::{PullRequestScreen, Question};
+use super::PullRequestScreen;
 use crate::ui::host_mark::publish_row;
 use crate::ui::icons::IconName;
+use crate::ui::question::Question;
 use ar_tasks::Host;
 use ar_tasks::hosted::publish::{Offer, PublishAction, offer};
 
@@ -26,6 +27,15 @@ pub(super) enum Publish {
 impl Publish {
     pub(super) fn label(&self) -> &'static str {
         if matches!(self, Self::Going) { "Publishing…" } else { "Publish to GitHub" }
+    }
+
+    /// Why it can't be now.
+    pub(super) fn held(&self) -> Option<String> {
+        match self {
+            Self::Ready { .. } => None,
+            Self::Held(why) => Some(why.clone()),
+            Self::Going => Some("It's on its way".into()),
+        }
     }
 
     pub(super) fn offer(&self) -> Option<&Offer> {
@@ -58,11 +68,6 @@ impl PullRequestScreen {
         let reviews = self.reviews.read(cx);
         reviews.get(self.id).is_some_and(|review| review.remote.is_none())
             && reviews.outgoing(self.id).publishing().is_some_and(|sent| !sent.failed)
-    }
-
-    /// Why it can't be approved or merged now, whatever is said of it.
-    pub(super) fn held(&self, cx: &App) -> Option<String> {
-        if self.is_publishing(cx) { Some("Publishing to GitHub…".into()) } else { self.pinning(cx) }
     }
 
     pub(super) fn render_publish(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

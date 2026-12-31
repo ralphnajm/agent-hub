@@ -22,7 +22,7 @@ click List
 textmatch Pull request PR-1 · .*
 click AH-1 Check the demo
 click Open pull request
-text Approve
-click Approve
+text Merge
+click Merge
 within 35 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%The operator answered pull request PR-1 (Check the demo) of AH-1: approved%' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%Squash-merge%' => 0

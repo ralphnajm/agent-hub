@@ -1,12 +1,12 @@
 # Open the conversation’s review card and use its shortcuts without clicking inside the review.
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 # setup: seq 120 | sed 's/^/Demo line /' > "$REPO/README.md" && seq 120 | sed 's/^/Code line /' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
-text Approve
+text Merge
 click 392 19
 notext Changed files
 click 620 106
 text PR-1, current page
-text Approve
+text Merge
 click Files
 text Changed files
 key j k v
@@ -14,5 +14,5 @@ sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"
 key j v
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
 key Escape
-notext Approve
+notext Merge
 notext Changed files

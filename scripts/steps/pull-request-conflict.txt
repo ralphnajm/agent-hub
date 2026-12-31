@@ -22,14 +22,20 @@ click AH-1 Check the demo
 click Open pull request
 click Files
 text Changed files
-click Approve
+click Merge
 entity review id=r1 status=open request.answer.verdict.type=approved
 within 30 item Couldn't merge: conflict-work doesn't apply to main.
 # Nothing landed, and the ticket is with its agent.
 sh test "$(git -C "$REPO" rev-list --count main)" = 1
 entity task id=t1 status=in_development
-text Approved
+# The agent stopped without merging it: Retry asks it again.
+click Open pull request
+within 30 text Couldn't merge: the agent stopped without merging it
+text Retry
 shot approved
+click Retry
+item Pull request PR-1 is approved and isn't merged yet.
+within 30 text Couldn't merge: the agent stopped without merging it
 # The approval can still be discussed and withdrawn before the branch lands.
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"PR-1","text":"Hold the merge."}'
 entity review id=r1 status=open request.answer.verdict.type=approved
@@ -44,7 +50,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'review' AND id = 'r1' AND json_e
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'task' => 1
 entity task id=t1 status=in_review
-text Waiting on you
+text Ready for you
 sh test "$(git -C "$REPO" rev-list --count main)" = 1
 shot asked-again
 # Cancelling the ticket closes its local pull request and says why.

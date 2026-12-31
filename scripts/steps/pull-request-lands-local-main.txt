@@ -39,8 +39,6 @@ click Copy main
 clipboard main
 text Copied
 click Merge
-text Merge PR-1 into main?
-click last Merge
 within 30 entity review id=r1 status=closed
 entity task id=t1 status=done
 sh test "$(git -C "$REPO" log -1 --format=%s main)" = "Merge the work of work"

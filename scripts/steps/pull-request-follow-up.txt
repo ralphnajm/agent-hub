@@ -34,7 +34,7 @@ click 1195 149
 text Comment
 type Please update the payment test.
 key ctrl+Return
-text Request changes · 1
+text 1 comment not sent
 click 600 748
 key ctrl+Return
 entity review id=r1 request.waiting_on=author status=open

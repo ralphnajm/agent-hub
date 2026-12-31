@@ -16,8 +16,8 @@ click Display options
 click List
 click AH-1 Check the demo
 click Open pull request
-enabled Approve
-click Approve
+enabled Merge
+click Merge
 entity review id=r1 status=open request.answer.verdict.type=approved
 # The folder goes to another branch, main moves on, and the branch is rebased in a worktree.
 sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main" && git checkout -q -b other

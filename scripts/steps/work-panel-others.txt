@@ -1,0 +1,74 @@
+# The work panel on a pull request that waits on a bot has the bot's face, no button, and Merge in its menu; on someone
+# else's from GitHub it has their face and Approve, which doesn't merge, with Merge in its menu too.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Review.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/helper/memory" && printf '%s' '{"version":3,"id":"helper","name":"Helper","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/helper/bot.json" && printf 'Help.' > "$XDG/data/agent-hub/bots/helper/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
+# setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
+# setup: printf '\nThe GitHub pull request adds this line.\nSecond line of the patch.\n' >> "$XDG/../github-source/README.md" && git -C "$XDG/../github-source" commit -qam "A GitHub change"
+# setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../github-source.insteadOf" https://github.com/fixture/demo.git
+# setup: mkdir -p "$XDG/state" && printf initial > "$XDG/state/github-stage" && printf passing > "$XDG/state/github-checks" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+window
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+within 30 entity review remote.key=demo#19
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Say more about the demo","assignee":"bot:helper"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" task_complete '{"outcome":"Says more."}'
+click Conversations
+click Watcher
+text Message Watcher
+sh python3 scripts/mcp-call.py "Watcher chat" pull_request_open '{"ticket":"t1","target":"main","title":"Say more about the demo","summary":"The README says what the demo is for."}' "Pull request PR-1 is open for the bot helper"
+click Pull requests
+click PR-1 Say more about the demo
+text PR-1, current page
+text Waiting on Helper
+notext Merge
+notext Approve
+settled
+shot bot
+click More actions
+text Merge
+text Close
+settled
+shot bot-menu
+key Escape
+# Someone else's.
+click demo#17 Import the demo patch
+within 30 text Ready for you
+text Approve
+notext Merge
+settled
+shot approve
+click More actions
+text Merge
+text GitHub
+text Close
+settled
+shot approve-menu
+key Escape
+click Checks passed
+settled
+shot checks
+click Approve
+# Approved it stays open: it's its author's again, and nothing merged it.
+within 30 entity review remote.key=demo#17 status=open request.answer.verdict.type=approved
+text Waiting on Grace Hopper
+notext Approve
+settled
+shot approved
+sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.merge' => 0
+# The operator's own: nothing to approve.
+click demo#19 Bring the notes up to date
+text demo#19, current page
+notext Approve
+settled
+shot own

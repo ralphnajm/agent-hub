@@ -1,0 +1,120 @@
+# The work panel's bar on the pull request page says where the work stands and has the one thing to do next, through
+# the states of an agent's own work: checks running, checks failed and Fix, a conflict and Fix, behind and Update,
+# comments not sent and Send back, ready and Merge, which approves and merges with no question, and merged.
+# setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"while [ -f \"$HOLD\" ]; do sleep 0.2; done; test ! -f BROKEN","env":{"HOLD":"'"$XDG/state/hold"'"}},{"name":"docs","command":"false","paths":["docs/**"]}]}' > .agent-hub/checks.json && git add -A && git commit -qm "Add the checks"
+# setup: mkdir -p "$XDG/state" && touch "$XDG/state/hold" && cd "$REPO" && printf '\nMore about the demo.\n' >> README.md && touch BROKEN && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more" work
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Say more about the demo","summary":"The README says what the demo is for."}' "Pull request PR-1 is open for the operator"
+click Pull requests
+click PR-1 Say more about the demo
+within 30 text Checks running: waiting for check unit
+# Nothing to do: no button, and what's hidden elsewhere isn't said here.
+notext Merge
+notext Approve
+notext Pinning the diff…
+click Checks running
+text unit, running
+text docs, skipped
+settled 960 90 330 300
+shot running
+click More actions
+text Merge anyway
+text Close
+shot running-menu
+key Escape
+# It fails: the bar has Fix, which asks the agent that did the work.
+sh rm "$XDG/state/hold"
+within 30 text Checks failed: check unit failed
+text unit, failed
+text Fix
+notext Merge
+settled
+shot failed
+click unit, failed
+text Check log
+shot log
+click unit, failed
+click More actions
+settled
+shot failed-menu
+key Escape
+click Fix
+text Asked the agent to fix PR-1
+item Pull request PR-1: its checks failed: check unit failed. Read them with pull_request_get and fix what's wrong. Commit it, then call pull_request_open again.
+# The agent (here the steps) does, and main changes the same line meanwhile: a conflict.
+sh cd "$REPO" && git rm -q BROKEN && git commit -qm "Fix the check" && git checkout -q main && printf '\nSomething else about the demo.\n' >> README.md && git commit -qam "Say something else" && git checkout -q work
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Say more about the demo","summary":"Fixed."}' "is updated"
+within 30 text Conflicts with main: README.md
+click Details
+text Fix
+settled
+shot conflict
+# Merge is off in the menu, and says why.
+click More actions
+text Merge: It conflicts with main
+settled
+shot conflict-menu
+key Escape
+sh cd "$REPO" && git rebase -q -X theirs main work
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Say more about the demo","summary":"Rebased."}' "PR-1"
+within 60 text Ready for you
+text Merge
+text Checks passed
+settled
+shot ready
+# main moves on: Update asks for a rebase.
+sh cd "$REPO" && git checkout -q main && echo elsewhere > elsewhere.txt && git add -A && git commit -qm "Elsewhere on main" && git checkout -q work
+within 30 text 1 commit behind main
+text Update
+settled
+shot behind
+click Update
+text Asked the agent to rebase PR-1
+sh cd "$REPO" && git rebase -q main work
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Say more about the demo","summary":"Rebased."}' "silently"
+within 60 text Ready for you
+# A comment written and not sent.
+click Files
+text Changed files
+# Files needs the room here: the button is in the title bar.
+fits PR-1, current page | Ready for you | Merge | More actions
+settled
+shot files
+# The file's own comment button.
+click 1194 150
+text Comment on the file
+type Name the readers.
+key ctrl+Return
+text 1 comment not sent
+text Send back
+click Overview
+settled
+shot comments
+# With the panel hidden it's in the title bar too, with what the properties do in its menu.
+click Hide pull request properties
+fits PR-1, current page | 1 comment not sent | Send back | More actions | Show pull request properties
+click More actions
+text Open the chat
+text Link to ticket
+settled
+shot hidden
+key Escape
+click Files
+text Changed files
+click last Delete
+click Overview
+click Show pull request properties
+within 30 text Ready for you
+click Merge
+# One click: no question.
+notext Merge PR-1 into main?
+text Asked for the merge of PR-1
+entity review id=r1 reviewers.0.answer.type=approved
+within 30 entity review id=r1 status=closed request.merged.subject="Merge the work of work"
+text Merged
+notext Merge
+settled
+shot merged

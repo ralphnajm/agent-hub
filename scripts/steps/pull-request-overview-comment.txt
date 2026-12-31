@@ -2,7 +2,7 @@
 # It keeps the review open and appears in the timeline without a thread.
 # setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
-text Approve
+text Merge
 click Overview
 # The commits come in after the page and move the composer down.
 text You pushed 1 commit
@@ -28,5 +28,5 @@ sql SELECT count(*) FROM entities WHERE kind = 'review_draft' => 0
 text Leave a comment…
 entity review id=r1 status=open
 noentity review id=r1 request.waiting_on=author
-text Approve
+text Merge
 shot posted

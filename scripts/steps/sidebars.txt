@@ -60,7 +60,7 @@ shot inbox-keys
 # Pull requests.
 click Pull requests
 click PR-1 Check the demo
-within 20 text Approve
+within 20 text Merge
 move 700 600
 settled
 shot pull-requests

@@ -23,14 +23,14 @@ text Waiting on you · 2
 text PR-1 Check the demo
 text PR-2 Check the footer
 notext Done
-notext Approve
+notext Merge
 shot list
 # A review opens beside the list.
 click PR-2 Check the footer
-within 20 text Approve
+within 20 text Merge
 shot open
 # Approving ends it: it leaves Waiting on you for Done, collapsed.
-click Approve
+click Merge
 within 30 entity review id=r2 status=closed
 shot answered
 # Both are of the one branch, which is merged now: nothing waits on you, and both are done,
@@ -56,5 +56,5 @@ key BackSpace
 text PR-1 Check the demo
 # A review opens from the history.
 click PR-2 Check the footer
-within 20 text Open the chat: second chat
+within 20 text Chat second chat
 shot opened

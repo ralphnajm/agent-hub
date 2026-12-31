@@ -42,7 +42,7 @@ text Pull request PR-1 Check who signs in · Review requested
 shot card
 # Each opens, from the list and from the graph; the others are under "+1".
 click last Open pull request PR-1
-text Approve
+text Merge
 settled
 shot pull-request
 key Escape
@@ -76,7 +76,7 @@ settled
 shot ticket
 key Escape
 click Open pull request PR-1
-text Approve
+text Merge
 key Escape
 click last Repos
 click Open ticket WW-9514
@@ -91,7 +91,7 @@ click Merge the greeting
 text Commit Merge the greeting
 click 1064 116
 text Merged
-notext Approve
+notext Merge
 key Escape
 click last Repos
 # A ticket the chat takes on shows by itself, before the chat.

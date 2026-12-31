@@ -2062,7 +2062,7 @@ impl Render for WorkspaceView {
             _ if reviews => {
                 let actions = self.review_page().cloned();
                 let actions =
-                    actions.map_or_default(|screen| screen.update(cx, |screen, cx| screen.header_actions(cx)));
+                    actions.map_or_default(|screen| screen.update(cx, |screen, cx| screen.header_actions(window, cx)));
                 Some(self.render_path(actions, window, cx))
             }
             _ if repos => Some(self.render_repos_header(window, cx)),

@@ -43,7 +43,7 @@ textcount 1 Open pull request
 click Open pull request
 click Files
 text Changed files
-click Approve
+click Merge
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed request.answer.verdict.type=approved
 # Back on the ticket, the same row says it's merged, once.

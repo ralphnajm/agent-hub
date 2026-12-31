@@ -17,7 +17,7 @@ textmatch (demo#17|PR-1) Import the demo patch
 key j
 key Return
 notext Host Local
-within 60 text Checks passing
+within 60 text Checks passed
 click Link to ticket
 type AH-1
 click Link ticket

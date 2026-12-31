@@ -4,7 +4,7 @@
 # setup: seq 90 | sed 's/^/Demo line /' > "$REPO/README.md" && { printf 'fn main() {\n    println!("demo");\n}\n'; seq 60 | sed 's/.*/\/\/ Comment & goes on well past the edge of a column, as some do, to say at its end what a wide needle_& is/'; } > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-text Approve
+text Merge
 key ctrl+f
 # Nothing to wait for: this checks that no bar comes on the Overview.
 wait 500

@@ -1,5 +1,5 @@
 # A repo with a checks file (.agent-hub/checks.json, committed on main) gets its checks run on a
-# review's pinned head: the Overview's Checks section shows each with its state, a check whose
+# review's pinned head: the panel's Checks tab shows each with its state, a check whose
 # path filters match nothing the review changes is skipped, and with the required ones passed (and
 # nothing to fetch or rebase) the review is ready to merge: Merge works, the agent squash-merges.
 # setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"echo unit ok"},{"name":"docs","command":"false","paths":["docs/**"]},{"name":"lint","command":"echo linting","required":false}]}' > .agent-hub/checks.json && git add -A && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Add the checks" && printf '\nMore about the demo.\n' >> README.md && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
@@ -17,13 +17,9 @@ click Display options
 click List
 click AH-1 Check the demo
 click Open pull request
-within 60 text Checks passing
-click Files
-text Changed files
-click Checks passing
-notext Changed files
-text Checks
-within 60 text Ready to merge
+within 60 text Checks passed
+within 60 text Ready for you
+click Checks passed
 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'check_run' AND json_extract(body, '$.name') = 'unit' => passed
 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'check_run' AND json_extract(body, '$.name') = 'docs' => skipped
 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'check_run' AND json_extract(body, '$.name') = 'lint' => passed
@@ -34,11 +30,10 @@ shot checks
 # A row opens the check's log.
 click unit, passed
 text Check log
+text Run unit again
 file **/check-*.log unit ok
 shot log
 click Merge
-text Merge PR-1 into main?
-click last Merge
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed
 sql SELECT count(*) FROM entities WHERE kind = 'review' AND json_extract(body, '$.request.timeline') LIKE '%merged_without_gate%' => 0

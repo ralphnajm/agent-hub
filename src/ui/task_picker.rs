@@ -1277,17 +1277,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// A chip showing a property of `target`, which opens its picker.
-    pub(super) fn property_chip(
-        &self,
-        field: Field,
-        target: Target,
-        content: AnyElement,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.chip(field, target, content, None, false, cx)
-    }
-
     /// A chip, or a `wide` one: a row of a ticket's properties. `name` is what screen readers call it,
     /// where its text doesn't say it.
     pub(super) fn chip(

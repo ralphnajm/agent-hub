@@ -8,7 +8,7 @@ type Write the release notes
 key Return                    # on to the description
 type Gather what changed
 mark
-click 435 325                 # the Priority chip
+click Priority               # the Priority chip
 changed 415 405 100 35
 click 443 427                 # High
 shot filled
@@ -20,5 +20,11 @@ key n                         # N opens the dialog too
 text Ticket title
 shot n-key
 type Plan the next release
+click Repo: demo                    # the repo, over the title
+text No repo
+shot repo-menu
+click No repo
+shot no-repo
 key ctrl+Return
 entity task "title=Plan the next release" status=to_do priority=normal
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.title') = 'Plan the next release' AND json_extract(body, '$.repo') IS NULL => 1

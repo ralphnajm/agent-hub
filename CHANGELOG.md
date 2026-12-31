@@ -126,6 +126,7 @@ notes of its GitHub release.
 - A bot's settings say when its automations run in the words Upcoming uses, such as "Weekdays at 10:00". The edit box still takes the code.
 - One word for each thing: "chat" and "ticket" wherever some places said thread, conversation or task, and "ago" in every sentence with a time.
 - A long title wraps in New ticket instead of scrolling out of its box.
+- New ticket has the repo once, at the top, where you now pick it. It's gone from the row of properties.
 - Picking a commit in Repos keeps the last one on screen until the new one is read, instead of growing its header a moment later, and opening a repo no longer flashes "Reading…".
 - Setup shows its progress as dots, and a project without updates and a repo without a commit picked say so in the middle.
 - Upcoming says less: an automation is its name and when it runs next, such as "Tomorrow 09:00 · repeats". Click it for what it does, its schedule in words and how many runs it has left. Its past runs and their output are no longer there; a bot is still told when its script fails.

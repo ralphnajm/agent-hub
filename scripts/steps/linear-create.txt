@@ -19,7 +19,7 @@ click Tickets
 click New ticket
 text Ticket title
 type Made in Linear
-click 820 327             # the host chip
+click Create in: Local                 # the host chip
 click Linear · WW Workgenius
 shot host
 key ctrl+Return
@@ -32,7 +32,7 @@ sh printf reject > "$XDG/state/linear-send-mode"
 click New ticket
 text Ticket title
 type Refused in Linear
-click 820 327             # the host chip
+click Create in: Local                 # the host chip
 click Linear · WW Workgenius
 key ctrl+Return
 notext Ticket title

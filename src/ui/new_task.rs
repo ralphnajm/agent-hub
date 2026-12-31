@@ -7,7 +7,7 @@ use std::path::Path;
 
 use gpui::{
     AnyElement, AppContext as _, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
@@ -360,17 +360,30 @@ impl WorkspaceView {
     fn render_new_task_card(&self, form: &NewTaskForm, expanded: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let props = &form.props;
-        let repo = props.repo.as_deref().map_or_else(|| "No repo".to_owned(), path_name);
-        let chip = |this: &Self, field, mark: AnyElement, label: String, muted: bool, cx: &mut Context<Self>| {
-            let content = Self::chip_content(mark, label, muted, cx);
-            this.property_chip(field, Target::Draft, content, cx)
-        };
+        let chip =
+            |this: &Self, field, name: &str, mark: AnyElement, label: String, muted: bool, cx: &mut Context<Self>| {
+                // "Priority" while it has none, and "Blocked by AH-3", say what they are already.
+                let said = if label.starts_with(name) { label.clone() } else { format!("{name}: {label}") };
+                let content = Self::chip_content(mark, label, muted, cx);
+                this.chip(field, Target::Draft, content, Some(said), false, cx)
+            };
+        // Over the title, not among the others: it says where the ticket goes.
+        let repo = chip(
+            self,
+            Field::Repo,
+            "Repo",
+            icon(IconName::Repo, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+            props.repo.as_deref().map_or_else(|| "No repo".to_owned(), path_name),
+            props.repo.is_none(),
+            cx,
+        );
         let (status_glyph, status_color) = status_icon(props.status, cx);
         let (priority_glyph, priority_color) = priority_mark(props.priority, cx);
         let chips = vec![
             chip(
                 self,
                 Field::Status,
+                "Status",
                 icon(status_glyph, IconSize::Sm).text_color(status_color).into_any_element(),
                 props.status.label().to_owned(),
                 false,
@@ -379,6 +392,7 @@ impl WorkspaceView {
             chip(
                 self,
                 Field::Priority,
+                "Priority",
                 icon(priority_glyph, IconSize::Sm).text_color(priority_color).into_any_element(),
                 if props.priority == Priority::Normal {
                     "Priority".to_owned()
@@ -391,6 +405,7 @@ impl WorkspaceView {
             chip(
                 self,
                 Field::Assignee,
+                "Assignee",
                 Self::assignee_avatar(&props.assignee, IconSize::Md, cx),
                 if props.assignee == Assignee::Unassigned {
                     "Assignee".to_owned()
@@ -402,15 +417,8 @@ impl WorkspaceView {
             ),
             chip(
                 self,
-                Field::Repo,
-                icon(IconName::Repo, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
-                repo.clone(),
-                props.repo.is_none(),
-                cx,
-            ),
-            chip(
-                self,
                 Field::Project,
+                "Project",
                 icon(IconName::Cube, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
                 props
                     .in_project
@@ -422,6 +430,7 @@ impl WorkspaceView {
             chip(
                 self,
                 Field::Labels,
+                "Labels",
                 match ar_tasks::labels::of(self.tasks.tasks().labels(), &props.labels).as_slice() {
                     [one] => crate::ui::labels::dot(&one.color, cx).into_any_element(),
                     _ => icon(IconName::Tag, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
@@ -437,6 +446,7 @@ impl WorkspaceView {
             chip(
                 self,
                 Field::BlockedBy,
+                "Blocked by",
                 icon(IconName::Hand, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
                 match props.blocked_by.as_slice() {
                     [] => "Blocked by".to_owned(),
@@ -451,13 +461,14 @@ impl WorkspaceView {
         // Only once it's in one, from a milestone's column: it's otherwise set on the ticket.
         if let Some(milestone) = props.milestone.and_then(|id| self.tasks.milestone(id)) {
             let mark = icon(IconName::Milestone, IconSize::Sm).text_color(theme.muted_foreground).into_any_element();
-            chips.push(chip(self, Field::Milestone, mark, milestone.name.clone(), false, cx));
+            chips.push(chip(self, Field::Milestone, "Milestone", mark, milestone.name.clone(), false, cx));
         }
-        // Beside the repo, where Linear is connected with a team on.
+        // Beside the project, where Linear is connected with a team on.
         if props.linear_team.is_some() || !self.linear_teams(cx).is_empty() {
             let host = chip(
                 self,
                 Field::Host,
+                "Create in",
                 match &props.linear_team {
                     Some(_) => crate::ui::assets::host_icon(Host::Linear).size(IconSize::Sm.px()).into_any_element(),
                     None => {
@@ -471,7 +482,7 @@ impl WorkspaceView {
                 props.linear_team.is_none(),
                 cx,
             );
-            chips.insert(5, host);
+            chips.insert(4, host);
         }
         let create_more = form.create_more;
         v_flex()
@@ -503,17 +514,7 @@ impl WorkspaceView {
             .child(
                 h_flex()
                     .gap_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .px_2()
-                            .h_7()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme.border)
-                            .child(icon(IconName::Repo, IconSize::Sm).text_color(theme.muted_foreground))
-                            .child(SharedString::from(repo)),
-                    )
+                    .child(repo)
                     .child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
                     .child(div().font_weight(FontWeight::MEDIUM).child("New ticket"))
                     .child(div().flex_1())

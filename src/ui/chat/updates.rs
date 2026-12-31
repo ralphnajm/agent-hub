@@ -26,7 +26,13 @@ use ar_tasks::{TaskId, ThreadRef};
 pub(super) fn is_update(origin: Origin) -> bool {
     matches!(
         origin,
-        Origin::Thread | Origin::Task | Origin::App | Origin::Command | Origin::Worker | Origin::ReviewRound
+        Origin::Thread
+            | Origin::Task
+            | Origin::App
+            | Origin::Automation { .. }
+            | Origin::Command
+            | Origin::Worker
+            | Origin::ReviewRound
     )
 }
 

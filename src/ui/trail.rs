@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use ar_store::ui_state::{ChatRef, PageStep, SectionPage, SidebarSection, Trail};
 use ar_tasks::documents::DocId;
-use ar_tasks::{PullRequestId, TaskId, ThreadRef};
+use ar_tasks::{BotPostId, PullRequestId, TaskId, ThreadRef};
 
 /// The path of every section that has one.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -93,6 +93,10 @@ pub(crate) fn ticket(id: TaskId) -> PageStep {
 
 pub(crate) fn pull_request(id: PullRequestId) -> PageStep {
     PageStep::PullRequest { id: id.0 }
+}
+
+pub(crate) fn post(id: BotPostId) -> PageStep {
+    PageStep::Post { id: id.0 }
 }
 
 pub(crate) fn document(key: DocId) -> PageStep {

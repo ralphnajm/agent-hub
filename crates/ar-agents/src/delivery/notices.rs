@@ -28,6 +28,7 @@ pub struct BotNotice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant, reason = "a bot has a few at a time")]
 pub enum NoticeKind {
     Message(String),
     /// A ticket was assigned to the bot.

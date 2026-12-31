@@ -1961,6 +1961,7 @@ mod tests {
             name: None,
             env: Vec::new(),
             wake: false,
+            answers: None,
         };
         hub.apply(&ActorKind::App, &plain).unwrap();
         let other = AutomationAction::RunScript {

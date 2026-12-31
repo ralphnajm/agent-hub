@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use ar_agents::delivery::Addressee;
 use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
 
 /// The connector's name.
@@ -112,6 +113,9 @@ pub struct Wake {
     /// The seconds it may run, when its agent gave it a limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
+    /// Whom the turn that left it running answered, when that isn't the chat: what comes of it is for them too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Addressee>,
 }
 
 /// What a process that's a repo's app belongs to: the folder it was started for, whichever of the
@@ -375,6 +379,13 @@ pub fn awaited(read: &Reader<'_>, thread: &str) -> Result<bool, Error> {
         .any(|process| process.wake.is_some() && !process.is_held() && (process.status.is_live() || process.notice)))
 }
 
+/// Whom the commands thread `thread` waits on ([`awaited`]) are for, but for those the chat is told of.
+pub fn awaited_for(read: &Reader<'_>, thread: &str) -> Result<Vec<Addressee>, Error> {
+    let found = of_thread(read, thread)?;
+    let awaited = |process: &&Process| !process.is_held() && (process.status.is_live() || process.notice);
+    Ok(found.iter().filter(awaited).filter_map(|process| process.wake.as_ref()?.answers).collect())
+}
+
 /// The commands left running in the background that someone waits on: live,
 /// or ended and not told of yet. In the order they were made.
 pub fn background(read: &Reader<'_>) -> Result<Vec<Process>, Error> {
@@ -449,7 +460,7 @@ pub struct Held {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessAction {
     /// Starts `command` in `folder` for thread `thread`: a new process, `p<n>`. With `wake`, the
-    /// thread's agent is told when it ends.
+    /// thread's agent is told when it ends, for whom the turn `answers`.
     Start {
         thread: String,
         command: String,
@@ -457,14 +468,15 @@ pub enum ProcessAction {
         name: Option<String>,
         env: Vec<(String, String)>,
         wake: bool,
+        answers: Option<Addressee>,
     },
     /// Starts `command` as [`Self::Start`] does, to tell the thread's agent when it ends.
-    Background { thread: String, command: String, folder: PathBuf, shell: Vec<String> },
+    Background { thread: String, command: String, folder: PathBuf, shell: Vec<String>, answers: Option<Addressee> },
     /// The command `id` ([`reserve`]) runs on as process `pid`, while the turn that called it waits.
     Hold(Held),
     /// The turn no longer waits on the command `id`: its agent was given the first `seen` bytes of
-    /// its log, and is told of its end. Refused once it has ended.
-    HandOver { id: String, seen: u64 },
+    /// its log, and is told of its end, for whom the turn `answers`. Refused once it has ended.
+    HandOver { id: String, seen: u64, answers: Option<Addressee> },
     /// Stops thread `thread`'s background commands as its bot is deleted, and drops what was to be
     /// told of those that ended: nobody waits on them any more.
     StopBackground { thread: String },
@@ -528,7 +540,7 @@ impl Action for ProcessAction {
         let by_connector = matches!(&actor, Actor::Connector { name } if name == CONNECTOR);
         let by_app = matches!(actor, Actor::Operator | Actor::App);
         match self {
-            Self::Start { thread, command, folder, name, env, wake } => {
+            Self::Start { thread, command, folder, name, env, wake, answers } => {
                 may_start(&actor, thread)?;
                 let spec = StartSpec {
                     thread: thread.clone(),
@@ -538,12 +550,12 @@ impl Action for ProcessAction {
                     env: env.clone(),
                     by: who(&actor),
                     script: None,
-                    wake: wake.then(Wake::default),
+                    wake: wake.then(|| Wake { answers: *answers, ..Wake::default() }),
                     app: None,
                 };
                 start_in(tx, spec)?;
             }
-            Self::Background { thread, command, folder, shell } => {
+            Self::Background { thread, command, folder, shell, answers } => {
                 may_start(&actor, thread)?;
                 let spec = StartSpec {
                     thread: thread.clone(),
@@ -553,14 +565,15 @@ impl Action for ProcessAction {
                     env: Vec::new(),
                     by: who(&actor),
                     script: None,
-                    wake: Some(Wake { shell: shell.clone(), ..Wake::default() }),
+                    wake: Some(Wake { shell: shell.clone(), answers: *answers, ..Wake::default() }),
                     app: None,
                 };
                 start_in(tx, spec)?;
             }
             Self::Hold(held) => {
                 may_start(&actor, &held.thread)?;
-                let wake = Wake { shell: held.shell.clone(), held: true, seen: Some(0), timeout: held.timeout };
+                let wake =
+                    Wake { shell: held.shell.clone(), held: true, seen: Some(0), timeout: held.timeout, answers: None };
                 tx.put(&Process {
                     status: Status::Running,
                     pid: Some(held.pid),
@@ -581,7 +594,7 @@ impl Action for ProcessAction {
                     )
                 });
             }
-            Self::HandOver { id, seen } => {
+            Self::HandOver { id, seen, answers } => {
                 if !by_app {
                     return Err(Refused::NotAllowed("Only the app hands a command over".into()));
                 }
@@ -590,7 +603,7 @@ impl Action for ProcessAction {
                     return Err(Refused::Invalid(format!("{id} has ended")));
                 }
                 if let Some(wake) = &mut process.wake {
-                    (wake.held, wake.seen) = (false, Some(*seen));
+                    (wake.held, wake.seen, wake.answers) = (false, Some(*seen), *answers);
                 }
                 tx.put(&process);
             }
@@ -1078,6 +1091,7 @@ mod tests {
             name: None,
             env: vec![("PORT".into(), "3000".into())],
             wake: false,
+            answers: None,
         };
         let applied = hub.apply(actor, &action)?;
         let id = applied.changes.changes.iter().find(|change| change.kind == Process::KIND).unwrap().id.clone();
@@ -1290,6 +1304,7 @@ mod tests {
             command: "make build".into(),
             folder: PathBuf::from("/work/app"),
             shell: Vec::new(),
+            answers: None,
         };
         let pending = |hub: &Hub| {
             let found = hub.read(super::background).unwrap();
@@ -1333,6 +1348,7 @@ mod tests {
             name: Some(name.into()),
             env: Vec::new(),
             wake,
+            answers: None,
         };
         for wake in [false, true] {
             hub.apply(&agent, &wakes("build", wake)).unwrap();
@@ -1379,7 +1395,8 @@ mod tests {
             hub.apply(&bot, &ProcessAction::Hold(held)).unwrap();
             id
         };
-        let hand_over = |id: &str| hub.apply(&Actor::App, &ProcessAction::HandOver { id: id.into(), seen: 7 });
+        let hand_over =
+            |id: &str| hub.apply(&Actor::App, &ProcessAction::HandOver { id: id.into(), seen: 7, answers: None });
         let end = |id: &str| {
             let end = ProcessAction::Exited { id: id.into(), run: 1, code: Some(0), signal: None, tail: Vec::new() };
             hub.apply(&connector(), &end).unwrap();
@@ -1401,7 +1418,7 @@ mod tests {
 
         // Handed over, it's told of once; it never starts again.
         let id = hold();
-        assert!(hub.apply(&bot, &ProcessAction::HandOver { id: id.clone(), seen: 7 }).is_err());
+        assert!(hub.apply(&bot, &ProcessAction::HandOver { id: id.clone(), seen: 7, answers: None }).is_err());
         hand_over(&id).unwrap();
         assert!(waits() && !told(&id));
         end(&id);

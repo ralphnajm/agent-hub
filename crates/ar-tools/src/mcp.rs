@@ -148,6 +148,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "pull_request_review" => shown("Reviewed a pull request", None),
         "pull_request_add_reviewer" => shown("Added a reviewer", None),
         crate::app_usage::TOOL => shown("Looked at how the app is used", None),
+        crate::inbox::TOOL => shown("Wrote to your inbox", None),
         "usage_status" => shown("Checked the agents' usage", None),
         "process_start" => shown("Started a process", None),
         "process_list" => shown("Listed the processes", None),
@@ -470,7 +471,8 @@ const EVERYDAY: [&str; 9] = [
 ];
 
 /// [`EVERYDAY`] for a bot, which hands out work, follows it and answers for it.
-const BOT_EVERYDAY: [&str; 13] = [
+const BOT_EVERYDAY: [&str; 14] = [
+    crate::inbox::TOOL,
     "task_get",
     "task_list",
     "task_create",

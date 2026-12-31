@@ -11,6 +11,7 @@ pub mod cli;
 pub mod conversation;
 mod documents;
 pub mod gateway;
+pub mod inbox;
 pub mod integrations;
 pub mod ipc;
 pub mod keys;

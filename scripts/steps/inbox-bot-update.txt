@@ -1,0 +1,54 @@
+# A bot's update is an entry of its own in the inbox, unread and without a desktop notification: its text on a page
+# like a project update's, which opening it reads. The next one takes nobody's place, also one a script sends. It
+# stays until it's deleted, and an agent that isn't a bot has no such tool.
+# env: AR_TEST_START=inbox
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Time Watcher","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Report.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000b-1-0 "Watcher chat"
+click Conversations
+click Time Watcher
+text Message Time Watcher
+click Inbox
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" inbox_send '{"kind": "update", "title": "Hours this week", "text": "**31 of 40 hours**, 9 to go by Friday.\n\n- Monday to Wednesday were full days.\n- Nothing is logged for Thursday yet.\n\n| Project | Hours |\n| --- | --- |\n| Export | 18 |\n| Search | 13 |"}' "inbox as bp1"
+text Inbox, 1 unread
+entity inbox_entry subject=post:bp1 what.type=posted what.kind=update by.id=watcher unread=true n=1
+move 700 600
+settled
+shot list
+click Hours this week, unread
+text Hours this week, current page
+text Time Watcher: 31 of 40 hours, 9 to go by Friday.
+text Reply
+entity inbox_entry subject=post:bp1 unread=false
+settled
+shot page
+# The next one is an entry of its own.
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" inbox_send '{"kind": "update", "title": "Hours this week", "text": "**40 of 40 hours.** The week is full."}' "inbox as bp2"
+text Hours this week, unread
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 2
+key k
+entity inbox_entry subject=post:bp2 unread=false
+text Time Watcher: 40 of 40 hours. The week is full.
+# A script sends one as the bot, without a turn of it.
+click Conversations
+click Time Watcher
+click Message Time Watcher
+type hello
+key Return
+item OK: hello
+sh python3 scripts/bot-shell.py watcher 'agent-hub call inbox_send "{\"kind\": \"update\", \"title\": \"Friday is a holiday\", \"text\": \"The target is 32 hours.\"}" | grep -q bp3'
+entity inbox_entry subject=post:bp3 by.id=watcher unread=true
+sh ! MCP_ROLE=agent python3 scripts/mcp-call.py "Watcher chat" inbox_send '{"kind": "update", "title": "No", "text": "No"}'
+nolog Desktop notification
+# Deleted from the list, and back; what's open over a restart shows again.
+click Inbox, 1 unread
+click Friday is a holiday, unread
+text Time Watcher: The target is 32 hours.
+key Delete
+entity inbox_entry subject=post:bp3 deleted=true
+text Hours this week, current page
+click Undo
+noentity inbox_entry subject=post:bp3 deleted=true
+click last Hours this week
+restart
+text Hours this week, current page
+text Reply

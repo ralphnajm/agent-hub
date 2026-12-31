@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::decision::Reply;
-use crate::delivery::Origin;
+use crate::delivery::{Addressee, Origin};
 use crate::{
     AgentKind, Answer, Capabilities, ContextUsage, Event, ModelOption, PermissionRequest, PlanStep, Prompt,
     PromptAnswer, Question, ToolKind,
@@ -448,7 +448,7 @@ impl Transcript {
     /// for the user. On failure, the error or stop notice is added separately.
     pub fn settle_review_turn(&mut self, posted: bool, finished: bool) -> Option<usize> {
         let start = self.turn_start()?;
-        let (_, None) = review_comment(self.items.get(start)?)? else { return None };
+        let (_, None) = elsewhere(self.items.get(start)?)? else { return None };
         let work = &self.items[start + 1..];
         let end = if let Some(operator) = work.iter().position(from_operator) {
             start + 1 + operator
@@ -463,24 +463,59 @@ impl Transcript {
         } else {
             self.items.len()
         };
-        if let Item::User { origin: Origin::ReviewComment { folded, .. }, .. } = &mut self.items[start] {
+        if let Item::User { origin: Origin::ReviewComment { folded, .. } | Origin::InboxReply { folded, .. }, .. } =
+            &mut self.items[start]
+        {
             *folded = Some(end - start);
         }
         Some(start)
     }
 
-    /// A comment's folding row at `index`, either streaming or kept with history.
-    pub fn review_turn_at(&self, index: usize) -> Option<ReviewTurn> {
-        if let Some(start) = self.turn_start().filter(|&start| start <= index)
-            && let Some((review, None)) = self.items.get(start).and_then(review_comment)
-            && index < self.items.len()
-        {
-            let end = review_fold_end(&self.items, start, None);
-            if index < end {
-                return Some(ReviewTurn { review, range: start..end, live: end == self.items.len() });
-            }
+    /// Notes that the final words of the running turn, an automation's, became
+    /// the bot's post number `sent`: the turn folds. Returns where it begins.
+    pub fn settle_report(&mut self, sent: u64) -> Option<usize> {
+        let start = self.turn_start()?;
+        let length = self.items.len() - start;
+        let Item::User { origin: Origin::Automation { post, folded, .. }, .. } = self.items.get_mut(start)? else {
+            return None;
+        };
+        (*post, *folded) = (Some(sent), Some(length));
+        Some(start)
+    }
+
+    /// What the running turn, about to end, says last: its words with nothing done
+    /// after them. None when it says nothing, or did something since it last did.
+    pub fn final_words(&self) -> Option<String> {
+        let turn = self.items.get(self.turn_start()?..)?;
+        let last = turn.iter().rposition(|item| !matches!(item, Item::Thinking { .. }))?;
+        words(&turn[last])?;
+        // Consecutive text blocks at the end make up the final message.
+        let first = turn[..last].iter().rposition(|item| !matches!(item, Item::Agent { .. })).map_or(0, |at| at + 1);
+        Some(turn[first..=last].iter().filter_map(words).map(str::trim).collect::<Vec<_>>().join("\n\n"))
+    }
+
+    /// What the running turn has just said, with nothing done since: a message
+    /// taken in now comes after an answer rather than in the middle of the work.
+    pub fn said_just_now(&self) -> Option<String> {
+        self.items.last().and_then(words)?;
+        self.final_words()
+    }
+
+    /// The folding row of a turn that answers somewhere else at `index`, either
+    /// streaming or kept with history.
+    pub fn elsewhere_turn_at(&self, index: usize) -> Option<ElsewhereTurn> {
+        let items = &self.items;
+        if matches!(items.get(index)?, Item::Error { .. }) {
+            // What cut a turn short that went on right after is part of its row.
+            let before = items[..index].iter().rposition(|item| !matches!(item, Item::Error { .. }))?;
+            return self.elsewhere_turn_at(before).filter(|turn| turn.range.contains(&index));
         }
-        saved_review_turn(&self.items, index)
+        let live = self.turn_start().filter(|&start| start <= index).and_then(|start| {
+            let (about, None) = elsewhere(items.get(start)?)? else { return None };
+            let end = fold_end(items, start, None);
+            (index < end).then_some(ElsewhereTurn { about, range: start..end, live: end == items.len() })
+        });
+        Some(joined(items, live.or_else(|| saved_turn(items, index))?, self.turn_start()))
     }
 
     /// Notes that a turn starts with the next item, unless one already runs.
@@ -912,7 +947,7 @@ impl Transcript {
     pub fn last_reply(&self) -> Option<&str> {
         let (index, text) =
             self.items.iter().enumerate().rev().find_map(|(index, item)| Some((index, words(item)?)))?;
-        self.review_turn_at(index).is_none().then_some(text)
+        self.elsewhere_turn_at(index).is_none().then_some(text)
     }
 
     /// Whether the agent's session started with what it wrote for itself at
@@ -1202,23 +1237,41 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-/// The one quiet row of work on a pull request comment.
-pub struct ReviewTurn {
-    pub review: u64,
+/// Where a turn whose work is one closed row in the chat had its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Elsewhere {
+    /// On the pull request with this id, whose comment it answered.
+    PullRequest(u64),
+    /// In the user's inbox, under the bot's post with this number.
+    Reply(u64),
+    /// In the user's inbox: an automation's report, as the post with this number.
+    Report(u64),
+}
+
+/// The one quiet row of the work of a turn, or of several that went on with one
+/// another, that answered somewhere else than in the chat.
+pub struct ElsewhereTurn {
+    pub about: Elsewhere,
     pub range: Range<usize>,
     pub live: bool,
 }
 
-fn review_comment(item: &Item) -> Option<(u64, Option<usize>)> {
-    match item {
-        Item::User { origin: Origin::ReviewComment { review, folded }, .. } => Some((*review, *folded)),
+fn elsewhere(item: &Item) -> Option<(Elsewhere, Option<usize>)> {
+    let Item::User { origin, .. } = item else { return None };
+    match *origin {
+        Origin::ReviewComment { review, folded } => Some((Elsewhere::PullRequest(review), folded)),
+        Origin::InboxReply { post, folded, .. } => Some((Elsewhere::Reply(post), folded)),
+        // Until it's reported, an automation's turn shows as any other does.
+        Origin::Automation { post: Some(post), folded: Some(folded), .. } => {
+            Some((Elsewhere::Report(post), Some(folded)))
+        }
         _ => None,
     }
 }
 
 /// A stored count marks the exact boundary. Without one (live, or cut
 /// short by a restart), a later message, failure or new session ends the row.
-fn review_fold_end(items: &[Item], start: usize, folded: Option<usize>) -> usize {
+fn fold_end(items: &[Item], start: usize, folded: Option<usize>) -> usize {
     folded.map_or_else(
         || {
             items[start + 1..]
@@ -1235,20 +1288,72 @@ fn review_fold_end(items: &[Item], start: usize, folded: Option<usize>) -> usize
     )
 }
 
-fn saved_review_turn(items: &[Item], index: usize) -> Option<ReviewTurn> {
-    let (start, (review, folded)) = items
+fn saved_turn(items: &[Item], index: usize) -> Option<ElsewhereTurn> {
+    let (start, (about, folded)) = items
         .get(..=index)?
         .iter()
         .enumerate()
         .rev()
         .take_while(|(_, item)| !from_operator(item))
-        .find_map(|(start, item)| review_comment(item).map(|comment| (start, comment)))?;
-    let end = review_fold_end(items, start, folded);
-    (index < end).then_some(ReviewTurn { review, range: start..end, live: false })
+        .find_map(|(start, item)| elsewhere(item).map(|turn| (start, turn)))?;
+    let end = fold_end(items, start, folded);
+    (index < end).then_some(ElsewhereTurn { about, range: start..end, live: false })
+}
+
+/// `turn` with those right before and after it in the same conversation of the
+/// inbox, such as one a usage limit cut short and the one that went on with it.
+/// `running` is where the running turn begins.
+fn joined(items: &[Item], mut turn: ElsewhereTurn, running: Option<usize>) -> ElsewhereTurn {
+    if !matches!(turn.about, Elsewhere::Reply(_)) {
+        return turn;
+    }
+    let work = |item: &Item| !matches!(item, Item::Error { .. });
+    while let Some(next) = items[turn.range.end..].iter().position(work).map(|at| turn.range.end + at)
+        && let Some((about, folded)) = elsewhere(&items[next])
+        && about == turn.about
+    {
+        turn.range.end = fold_end(items, next, folded);
+        turn.live = folded.is_none() && running == Some(next) && turn.range.end == items.len();
+    }
+    while let Some(before) = items[..turn.range.start].iter().rposition(work)
+        && let Some(earlier) = saved_turn(items, before)
+        && earlier.about == turn.about
+    {
+        turn.range.start = earlier.range.start;
+    }
+    turn
+}
+
+/// `items` said to whoever reads the chat, with their places: without the turns that
+/// answered somewhere else.
+fn in_chat(items: &[Item]) -> impl DoubleEndedIterator<Item = (usize, &Item)> {
+    let mut until = 0;
+    let shown: Vec<_> = items
+        .iter()
+        .enumerate()
+        .filter(|&(at, item)| {
+            if let Some((_, folded)) = elsewhere(item) {
+                until = until.max(fold_end(items, at, folded));
+            }
+            at >= until
+        })
+        .collect();
+    shown.into_iter()
+}
+
+/// Whom the turn that ends `items` answers, when it was cut short and that isn't
+/// the chat: what has it go on is for them too. None once it ended by itself, or
+/// a message of the operator's joined it.
+pub fn cut_off_addressee(items: &[Item]) -> Option<Addressee> {
+    items.iter().rev().find_map(|item| match item {
+        Item::User { origin, .. } => Some(origin.addressee()),
+        Item::Agent { ends_turn: true, .. } | Item::FreshSession { .. } => Some(None),
+        _ => None,
+    })?
 }
 
 /// Whether the item is a message the operator wrote (typed, or a review
-/// answer). A comment answered on a pull request does not break the run.
+/// answer). A comment answered on a pull request, or a reply in the inbox, does not break the run.
 fn from_operator(item: &Item) -> bool {
     matches!(item, Item::User { origin, .. } if origin.is_user())
 }
@@ -1292,7 +1397,7 @@ pub struct TurnEnding {
 /// Whether a finished turn of these items left nothing to read: its last words
 /// are [`NO_REPLY`], or it has none.
 pub fn ends_silently(turn: &[Item]) -> bool {
-    let folded = turn.first().and_then(review_comment).and_then(|(_, folded)| folded).unwrap_or(0);
+    let folded = turn.first().and_then(elsewhere).and_then(|(_, folded)| folded).unwrap_or(0);
     turn.get(folded..).unwrap_or_default().iter().rev().find_map(words).is_none_or(is_no_reply)
 }
 
@@ -1308,7 +1413,7 @@ fn finishes_turn(items: &[Item], index: usize) -> bool {
 /// message: any words but [`NO_REPLY`], on the way or at the end of a turn.
 pub fn answered_operator(items: &[Item]) -> bool {
     let since = items.iter().rposition(from_operator).map_or(0, |at| at + 1);
-    items[since..].iter().filter_map(words).any(|text| !is_no_reply(text))
+    in_chat(&items[since..]).filter_map(|(_, item)| words(item)).any(|text| !is_no_reply(text))
 }
 
 /// Whether the operator's last message still waits for an answer: no turn has
@@ -1318,7 +1423,8 @@ pub fn owes_answer(items: &[Item]) -> bool {
     if items[asked..].iter().any(|item| matches!(item, Item::Notice { .. })) {
         return false;
     }
-    let finished = (asked + 1..items.len()).rev().find(|&at| finishes_turn(items, at));
+    let finished =
+        in_chat(items).rev().map(|(at, _)| at).take_while(|&at| at > asked).find(|&at| finishes_turn(items, at));
     finished.is_none_or(|at| !answered_operator(&items[asked..=at]))
 }
 
@@ -1368,7 +1474,7 @@ fn segments_in(items: &[Item], run: Range<usize>, busy: bool) -> Vec<Range<usize
             Item::User { .. } | Item::FreshSession { .. } => {
                 // The turn that answers goes on: these were words on the way.
                 let goes_on = answering && last_end.is_some_and(|end| end > at);
-                if goes_on && review_comment(&items[at]).is_none() {
+                if goes_on && elsewhere(&items[at]).is_none() {
                     continue;
                 }
                 if let Some(end) = reply.take() {
@@ -1376,8 +1482,8 @@ fn segments_in(items: &[Item], run: Range<usize>, busy: bool) -> Vec<Range<usize
                     segments.push(start..end + 1);
                     start = end + 1;
                 }
-                if let Some((_, folded)) = review_comment(&items[at]) {
-                    start = review_fold_end(items, at, folded);
+                if let Some((_, folded)) = elsewhere(&items[at]) {
+                    start = fold_end(items, at, folded);
                 }
             }
             item if words(item).is_some_and(|text| !is_no_reply(text)) && !in_silent_turn(items, at) => {
@@ -2163,8 +2269,8 @@ mod tests {
         chat.items.insert(0, Item::Agent { text: "Earlier update".into(), at: None, ends_turn: true });
         chat.turn = Some(1);
         for index in 1..4 {
-            let row = chat.review_turn_at(index).unwrap();
-            assert_eq!((row.review, row.range, row.live), (58, 1..4, true));
+            let row = chat.elsewhere_turn_at(index).unwrap();
+            assert_eq!((row.about, row.range, row.live), (Elsewhere::PullRequest(58), 1..4, true));
         }
         assert_eq!(unanswered_run(&chat.items, 2), Some(0..4));
         assert_eq!(reply_segments(&chat.items, true).as_slice(), std::slice::from_ref(&(0..1)));
@@ -2178,9 +2284,9 @@ mod tests {
         let mut saved =
             Transcript::restore(serde_json::from_str(&serde_json::to_string(&chat.items).unwrap()).unwrap());
         saved.apply(Event::TextDelta("Later.".into()));
-        let row = saved.review_turn_at(4).unwrap();
+        let row = saved.elsewhere_turn_at(4).unwrap();
         assert_eq!((row.range, row.live), (1..5, false));
-        assert!(saved.review_turn_at(5).is_none());
+        assert!(saved.elsewhere_turn_at(5).is_none());
     }
 
     #[test]
@@ -2191,7 +2297,7 @@ mod tests {
             chat.settle_review_turn(false, true);
             chat.apply(Event::TurnFinished { error: None });
             assert_eq!(ends_silently(&chat.items), silent);
-            assert_eq!(chat.review_turn_at(3).is_some(), silent);
+            assert_eq!(chat.elsewhere_turn_at(3).is_some(), silent);
             assert_eq!(unanswered_reply(&chat.items).map(|(text, _)| text), (!silent).then_some(text));
         }
     }
@@ -2201,9 +2307,9 @@ mod tests {
         let mut chat = review_turn();
         chat.push_steered("One more thing".into(), vec![], vec![], Origin::User, vec![]);
         chat.apply(Event::TextDelta("Here's the answer in chat.".into()));
-        let row = chat.review_turn_at(2).unwrap();
+        let row = chat.elsewhere_turn_at(2).unwrap();
         assert_eq!((row.range, row.live), (0..3, false));
-        assert!(chat.review_turn_at(4).is_none());
+        assert!(chat.elsewhere_turn_at(4).is_none());
         assert_eq!(reply_segments(&chat.items, true), Vec::<Range<usize>>::new());
         chat.settle_review_turn(true, true);
         chat.apply(Event::TurnFinished { error: None });
@@ -2219,7 +2325,7 @@ mod tests {
                 chat.apply(Event::TurnFinished { error: Some("Failed".into()) });
                 chat.items.len() - 1
             };
-            assert!(chat.review_turn_at(at).is_none());
+            assert!(chat.elsewhere_turn_at(at).is_none());
             assert!(matches!(chat.items[at], Item::Error { .. } | Item::Notice { .. }));
         }
     }
@@ -2309,5 +2415,95 @@ mod tests {
             agent(NO_REPLY, true),
         ];
         assert_eq!(reply_segments(&fresh, false), std::slice::from_ref(&(0..2)));
+    }
+
+    fn inbox(chat: &mut Transcript, post: u64, reply: u32) {
+        let origin = Origin::InboxReply { post, reply, folded: None };
+        chat.push_user("When?".into(), vec![], vec![], origin, vec![]);
+    }
+
+    #[test]
+    fn a_reply_in_the_inbox_is_one_row_with_what_went_on_with_it() {
+        let mut chat = asked();
+        chat.apply(Event::TextDelta("It passes.".into()));
+        chat.apply(Event::TurnFinished { error: None });
+        inbox(&mut chat, 3, 1);
+        chat.apply(tool_call());
+        assert_eq!(cut_off_addressee(&chat.items), Some(Addressee::Inbox { post: 3, reply: 1 }));
+        // Cut short, and gone on with after it.
+        chat.settle_review_turn(false, false);
+        chat.apply(Event::TurnFinished { error: Some("Limit".into()) });
+        let error = chat.items.len() - 1;
+        assert!(chat.elsewhere_turn_at(error).is_none(), "it shows while nothing goes on");
+        assert_eq!(cut_off_addressee(&chat.items), Some(Addressee::Inbox { post: 3, reply: 1 }));
+        inbox(&mut chat, 3, 1);
+        chat.apply(Event::TextDelta("On Friday".into()));
+        assert_eq!(chat.final_words().as_deref(), Some("On Friday"));
+        let end = chat.items.len();
+        for at in 4..end {
+            let row = chat.elsewhere_turn_at(at).unwrap();
+            assert_eq!((row.about, row.range, row.live), (Elsewhere::Reply(3), 4..end, true), "{at}");
+        }
+        chat.settle_review_turn(true, true);
+        chat.apply(Event::TurnFinished { error: None });
+        assert_eq!(cut_off_addressee(&chat.items), None);
+        // Another conversation has a row of its own.
+        inbox(&mut chat, 4, 1);
+        chat.apply(Event::TextDelta("Yes".into()));
+        chat.settle_review_turn(true, true);
+        chat.apply(Event::TurnFinished { error: None });
+        let row = |at| chat.elsewhere_turn_at(at).map(|row| (row.about, row.range, row.live));
+        assert_eq!(row(end - 1), Some((Elsewhere::Reply(3), 4..end, false)));
+        assert_eq!(row(end), Some((Elsewhere::Reply(4), end..end + 2, false)));
+        assert_eq!(row(3), None);
+        // None of it is said in the chat.
+        assert_eq!(updates_in(&chat.items, 1..chat.items.len(), false), vec![]);
+        assert_eq!(chat.last_reply(), None);
+    }
+
+    #[test]
+    fn words_in_the_inbox_dont_answer_the_chat() {
+        let mut chat = asked();
+        chat.apply(Event::TurnFinished { error: Some("Limit".into()) });
+        chat.items.retain(|item| !matches!(item, Item::Agent { .. }));
+        inbox(&mut chat, 3, 1);
+        chat.apply(Event::TextDelta("On Friday".into()));
+        chat.settle_review_turn(true, true);
+        chat.apply(Event::TurnFinished { error: None });
+        assert!(owes_answer(&chat.items) && !answered_operator(&chat.items));
+        // What the operator says into such a turn brings it back to the chat.
+        inbox(&mut chat, 3, 2);
+        chat.push_steered("And?".into(), vec![], vec![], Origin::User, vec![]);
+        assert_eq!(cut_off_addressee(&chat.items), None);
+        chat.apply(Event::TextDelta("It passes.".into()));
+        chat.settle_review_turn(true, true);
+        chat.apply(Event::TurnFinished { error: None });
+        assert!(!owes_answer(&chat.items) && answered_operator(&chat.items));
+        assert!(chat.elsewhere_turn_at(chat.items.len() - 1).is_none());
+    }
+
+    #[test]
+    fn an_automations_turn_folds_once_its_words_are_a_post() {
+        let mut chat = Transcript::default();
+        let origin = Origin::Automation { automation: 2, after: Some(4), post: None, folded: None };
+        chat.push_user("Hours".into(), vec![], vec![], origin, vec![]);
+        chat.apply(Event::TextDelta("Counting.".into()));
+        chat.apply(tool_call());
+        assert_eq!(chat.final_words(), None);
+        chat.apply(Event::TextDelta("38 of 40.".into()));
+        assert_eq!(chat.final_words().as_deref(), Some("38 of 40."));
+        assert!(chat.elsewhere_turn_at(0).is_none());
+        assert_eq!(chat.settle_report(5), Some(0));
+        chat.apply(Event::TurnFinished { error: None });
+        let row = chat.elsewhere_turn_at(3).unwrap();
+        assert_eq!((row.about, row.range), (Elsewhere::Report(5), 0..4));
+        assert_eq!(unanswered_reply(&chat.items), None);
+        // As they're stored.
+        let stored = serde_json::to_string(&chat.items[0]).unwrap();
+        assert!(
+            stored.contains(r#""origin":{"automation":{"automation":2,"after":4,"post":5,"folded":4}}"#),
+            "{stored}"
+        );
+        assert_eq!(serde_json::from_str::<Item>(&stored).unwrap(), chat.items[0]);
     }
 }

@@ -63,7 +63,7 @@ key Return
 within 30 item remember the index
 within 30 entity thread agent=hub state=idle
 shot restored
-# An automation's message, and a second while its reply is unread, which the bot is told of; a script that fails
+# An automation's message, and a second: each reply is an update in the inbox; a script that fails
 # (the fake model fails a turn whose message says so: the notice reaching the bot is what counts).
 click Runner
 text Upcoming
@@ -73,7 +73,7 @@ within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND 
 within 30 entity thread agent=hub state=idle
 rclick Check in
 click Run now
-within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000c-1-0' AND body LIKE '%"type":"agent"%hasn''t answered your last update%' => 1
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'post:%' AND json_extract(body, '$.title') = 'Check in' => 2
 within 30 entity thread agent=hub state=idle
 rclick Disk check
 click Run now

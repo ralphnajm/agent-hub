@@ -1699,7 +1699,7 @@ stored, without the mark, go by the next message.
 
 - **The bot is told.** `ThreadRunner::latest_note` puts `ar_store::bots::unread_reply_note` (the last reply,
   cut at about 2,000 characters, and when it came) in front of a message from a task, a worker, another thread,
-  the app (automations, scripts), a review round or a fresh session's handoff, when the bot's last update has no
+  the app (scripts), a review round or a fresh session's handoff, when the bot's last update has no
   operator message after it.
   It is sent, not kept: the transcript, `thread_read`, history and export show the message as it was. Restart
   recovery, quiet and steered messages, and every thread that isn't a bot's own get none. A bot that has only
@@ -1977,10 +1977,12 @@ the app shows it. Nothing else says what's new: the lists of what waits (Waiting
 "Needs you") say what's open.
 
 - **One entry a subject.** An `inbox_entry` has its subject as its id (`ticket:t42`, `pull_request:r9`,
-  `thread:<id>`), what happened
+  `thread:<id>`, `post:bp3`), what happened
   (`What`, worded by the interface), who did it, a short excerpt, the place in the subject to open at (a comment, a
   plan's version), when, `unread`, and `n`, which goes up with each piece of news. News takes the subject's entry over,
   makes it unread and moves it up. Deleting one only marks it, so that Undo has it back and `n` never starts again.
+- **What a bot writes** (`inbox/posts.rs`) is an entry each, `post:bp3`, of a `bot_post`; see
+  [What bots write to the inbox](#what-bots-write-to-the-inbox).
 - **With the change.** `inbox::observe` is an observer (see [Events](#events-that-set-automations-off)): it finds the
   news in what each action wrote, in its transaction, whoever acted. What isn't in the data layer, such as what happens
   in a thread, the app says with `InboxAction::Happened`; said again of the same place it does nothing.
@@ -2032,7 +2034,8 @@ the app shows it. Nothing else says what's new: the lists of what waits (Waiting
 - **Their own doing** makes none, also when it comes back from a host, and marks the subject's entry read, unless
   something happened after it.
 - **How long.** `inbox::prune`, at start and daily with the action log, forgets read and deleted entries 30 days after
-  their last news, and those whose subject is gone. Unread ones stay. An entry goes at once when its ticket is deleted.
+  their last news, and those whose subject is gone. Unread ones stay, and so does what a bot wrote,
+  read or not, until the operator deletes its entry; the post goes with it. An entry goes at once when its ticket is deleted.
 - **The first one** is made by `2026_12_29_inbox_from_what_waits`: what asks them something then, dated when it last
   changed. The `imported` marker `inbox` keeps it from being made again. `2026_12_31_unread_chats_in_the_inbox` made
   entries of the chats marked unread before (`tell_unread_chats`) and dropped the marks.
@@ -2055,10 +2058,41 @@ the rail's count leave out chats of repos taken off the list, which come back wi
   A question doesn't take the keys as it opens: Enter goes into it. From a chat (`ChatView::from_inbox`), Escape
   stops a running turn as in Conversations (`stop_in_entry`), but leaves a question as it is and goes back to the list.
 - **Desktop notifications**: each time an entry's `n` isn't the one last seen, if it's unread, not on screen and
-  more than a chat's reply, in the
+  more than a chat's reply or a bot's update, in the
   words of its row (`words`). Those there at start were told before. A click opens the entry (`open_told`).
 - **Narrow** (`WorkspaceView::one_column`), the pages in this section put what's beside their text under it, and a
   document has its editor alone.
+
+### What bots write to the inbox
+
+A bot's post ([`ar_tasks::bot_posts`](../crates/ar-tasks/src/bot_posts.rs)) is for what belongs to no ticket or pull
+request: an `update`, or a `message`, which also makes a desktop notification. A `bot_post` has its title, Markdown
+and the replies under it. Each is an entry of its own and never takes another's place. It isn't a project update, which
+sets a project's health and goes to Linear; it only looks like one ([`ui::post_page`](../src/ui/post_page.rs)).
+
+- **Sending**: `inbox_send`, for bots alone, from a turn or a script (`agent-hub call`).
+- **Whom a turn answers** (`ar_agents::delivery::Addressee`) is the chat, unless its message says otherwise:
+  `Origin::InboxReply` for a reply under a post, `Origin::Automation` for an automation's message. Such a turn is its own:
+  only the operator's chat message joins it, and brings it back to the chat (`ThreadRunner::back_to_chat`).
+  [`runner::elsewhere`](../src/runner/elsewhere.rs) has all of it.
+- **It goes with the work.** What has a cut-off turn go on (a restart, a pause, a usage limit, a retry) is for the same
+  (`goes_on_as`, read off the conversation), and so are the end of a command it left running (`Wake::answers`) and
+  the answer to a question it asked (`ask_user`).
+- **A reply arrives once.** The operator's action stores it with its post (`ReplyState::Sent`); the workspace follows
+  those, and `Op::Take` notes it as taken in the transaction that queues it in the bot's thread. A stopped or failed
+  turn doesn't hold it, a pause does. A deleted bot's waits until it's back.
+- **The app writes the answer**: the turn's final words, in the transaction that notes the thread's turn as over, so a crash
+  after it doesn't answer again. The turn makes no entry of the chat (`quiet_end`) and passes no reply to a thread that waits.
+  `NO_REPLY` settles it without words. Words that can't be stored show in the chat.
+- **One that came to nothing is asked for once.** A reply that's taken and waits for nothing any more (no message in the
+  queue, no command, no open question) is found as the bot's next turn goes through (`ask_for_inbox_answers`), whatever
+  happened to its own: it ended without a word, failed, or went to the chat. A turn someone stopped settles it as `Stopped`.
+- **An automation's report.** The final words of its turn become an update with the automation's name, unless the bot sent a
+  post since the turn began (`after`, the last post's number then). A post of one of its scripts in that time counts too;
+  the words then stay in the chat. While a command it started runs, the report is what that comes to. A usage limit drops
+  a report, as before. An automation that makes a ticket tells the bot as `Origin::App`: the ticket has the news.
+- **In the bot's chat** such a turn is one closed row (`Transcript::elsewhere_turn_at`), with those right after it in the
+  same conversation. Its words are nobody's reply there, and don't count as an answer to the operator.
 
 ### Tickets' people
 
@@ -2264,6 +2298,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `bot_delete` | Deletes another bot as the app's Delete does, through the same `WorkspaceView::delete_bot` (`src/ui/bot_delete.rs`): it stops, its home goes to the trash, its scripts stop and its automations no longer run, and its open tickets go to the operator if they have an agent and become unassigned otherwise. Takes `bot` (its id, `bot:<id>` or its exact name; one that's unknown or shared is refused with the list of bots) and `let_workers_finish` (the dialog's checkbox, but true by default; false stops its running workers). A bot can't delete itself. An outcome in the status bar says who deleted which bot. Every role, but not through `agent-hub call`: `keys::resolve` refuses it to a bot's key, so no script deletes one unattended. |
 | `bot_settings_get`, `bot_settings_set` | A bot only, and only its own settings: `avatar` reads `default`, `generated` or `image`, and is set to `"default"`, `"shuffle"` (the next generated look) or `{"image": "<path in its home>"}`. The user is told of a change. A picture is read in the background, so the call answers once it's kept. |
 | `usage_status` | The usage of each plan (`plans`, by `provider`) from the app's local copy: each window's share used and reset time, whether the plan is limited and until when, credits, banked resets. Every role has it. |
+| `inbox_send` | A bot only: writes to the operator's inbox, for what belongs to no ticket or pull request. Takes `kind` (`update`, or `message`, which also notifies), `title` and `text` (Markdown); answers with the post's id. Also from scripts through `agent-hub call`. See [What bots write to the inbox](#what-bots-write-to-the-inbox). |
 | `app_usage` | A bot only: how the app itself is used, as totals over a range of days (`from` and `to`, both included; the last 7 days by default), with what never happened in it and the first day counted. Read-only. See [How the app is used](#how-the-app-is-used). |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines the

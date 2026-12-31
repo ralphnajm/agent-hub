@@ -3,7 +3,7 @@
 # which opens to them. The bot is told with a note (it reaches the session, not
 # the conversation); an operator message starts a new run.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Check in","trigger":{"type":"every","minutes":100000},"action":{"type":"message","text":"Time to check in"},"runs":0,"last_run":%s,"created":%s}]}' $now $now > "$XDG/data/agent-hub/bots/watcher/automations.json"
+# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Check in","trigger":{"type":"every","minutes":100000},"action":{"type":"create_task","title":"Time to check in","purpose":"Look around."},"runs":0,"last_run":%s,"created":%s}]}' $now $now > "$XDG/data/agent-hub/bots/watcher/automations.json"
 click Conversations
 text Start a chat
 click Watcher

@@ -37,6 +37,7 @@
 //! - [`work`]: where a piece of work stands and what to do next, for the work panel.
 
 mod asked;
+pub mod bot_posts;
 pub mod connection;
 pub mod data;
 pub mod documents;
@@ -92,6 +93,7 @@ mod stored_tests;
 #[cfg(test)]
 mod tests;
 
+pub use bot_posts::{BotPost, BotPostAction, BotPostId, PostKind};
 pub use connection::{Connection, ConnectionAction, LearnPlanning, LearnTriage, unmapped_planning, without_triage};
 pub use data::TaskAction;
 pub use estimates::{EstimateKind, EstimateScale};

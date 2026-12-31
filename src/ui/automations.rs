@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use ar_agents::delivery::Origin;
+use ar_agents::delivery::{Addressee, Origin};
 use ar_store::automation_events::{self as events, Event};
 use ar_store::automation_pending::{self as pending, MOST_AN_HOUR, Next, NoteLimited, RaiseEvent, RunEvents};
 use ar_store::automations::{
@@ -331,7 +331,12 @@ impl WorkspaceView {
         };
         let runner = self.bot_runner(bot, cx);
         let message = automation.run_message(&what, late, at, &TimeZone::system());
-        runner.update(cx, |runner, cx| runner.deliver(message, Origin::App, cx));
+        // What the bot says to its message is a report; about a task it made, the ticket has the news.
+        let report = matches!(automation.action, Action::Message { .. });
+        let origin = crate::runner::automation_number(&automation.id)
+            .filter(|_| report)
+            .map_or(Origin::App, |automation| Addressee::Automation { automation, after: None }.into());
+        runner.update(cx, |runner, cx| runner.deliver(message, origin, cx));
         outcome
     }
 

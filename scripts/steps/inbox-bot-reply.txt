@@ -1,0 +1,108 @@
+# A reply to what a bot wrote reaches its one chat in a turn of its own, whose last words are the answer under it.
+# The chat has one closed row for that, which opens the page, and none of the words. The box says what the reply waits
+# for: the bot at work, or its pause. What's written into the chat during such a turn is answered there. A draft is
+# kept, and a deleted bot gets no reply until it's back.
+# env: AR_TEST_START=inbox
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Time Watcher","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Report.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000b-1-0 "Watcher chat"
+click Conversations
+click Time Watcher
+text Message Time Watcher
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" inbox_send '{"kind": "update", "title": "Hours this week", "text": "**31 of 40 hours**, 9 to go by Friday."}' "inbox as bp1"
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" inbox_send '{"kind": "update", "title": "Two invoices", "text": "Both are due on Friday."}' "inbox as bp2"
+click Inbox, 2 unread
+click Hours this week, unread
+disabled Reply
+click Reply…
+type on go count Thursday as a holiday
+settled
+shot typed
+click Reply
+text Time Watcher is working
+settled
+shot working
+# Another conversation waits for its own turn.
+click Two invoices, unread
+click Reply…
+type pay both
+key ctrl+Return
+text Time Watcher is working
+sh touch "$XDG/data/agent-hub/bots/watcher/go"
+text Time Watcher: OK: pay both
+notext Time Watcher is working
+entity bot_post id=bp1 replies.0.state=answered "replies.1.text=OK: count Thursday as a holiday"
+entity bot_post id=bp2 replies.0.state=answered "replies.1.text=OK: pay both"
+click Hours this week, unread
+text Time Watcher: OK: count Thursday as a holiday
+settled
+shot answered
+# Thanks need no answer.
+click Reply…
+type Thanks!
+key ctrl+Return
+entity bot_post id=bp1 replies.2.state=not_needed
+notext Time Watcher is working
+# The chat has a closed row for each conversation, and makes no entry of its own.
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 2
+click Conversations
+click Time Watcher
+text Answered in the inbox: Two invoices
+notext Time Watcher: OK: pay both
+notext OK: count Thursday as a holiday
+settled
+shot chat
+click last Open Hours this week
+text Hours this week, current page
+text Time Watcher: OK: count Thursday as a holiday
+key Escape
+text Hours this week, current page
+key Escape
+text Message Time Watcher
+# What's written in the chat during such a turn is answered there, and the reply after it.
+click Inbox
+click Two invoices
+click Reply…
+type narrate and hold them
+key ctrl+Return
+text Time Watcher is working
+click Conversations
+click Time Watcher
+click Message Time Watcher
+type and the weather?
+key Return
+within 60 item The build passes. Noted: and the weather?
+within 30 entity bot_post id=bp2 replies.2.state=answered "replies.3.text=Here it is after all."
+text Worked on your reply in the inbox: Two invoices
+settled
+shot both
+# While the bot is paused, the reply says until when.
+click Message Time Watcher
+type hit the limit
+key Return
+entity thread id=19d0000000b-1-0 state=paused
+click Inbox, 1 unread
+click Hours this week
+click Reply…
+type is Friday free?
+key ctrl+Return
+textmatch Time Watcher is paused until \d\d:\d\d.*
+settled
+shot paused
+# What's being written stays over a restart, as does what waits.
+click Reply…
+type or Monday
+wait 600
+restart
+enabled Reply
+textmatch Time Watcher is paused until \d\d:\d\d.*
+entity bot_post id=bp1 replies.3.state=taken
+# Its bot deleted, the box says so.
+click Conversations
+rclick Time Watcher
+click Delete
+click Delete
+click Inbox
+text Time Watcher was deleted
+disabled Reply
+settled
+shot deleted

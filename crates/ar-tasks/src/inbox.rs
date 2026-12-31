@@ -1,22 +1,24 @@
-//! The operator's inbox: what's new for them, one entry for each ticket, pull request and chat.
+//! The operator's inbox: what's new for them, one entry for each ticket, pull request and chat,
+//! and for each thing a bot wrote to them ([`crate::bot_posts`]).
 //!
 //! An entry says what happened last, who did it and where in its subject, and opens the subject itself. News
 //! about the same subject takes the entry over, makes it unread and moves it up. Entries are made from what each
 //! action changed, in its transaction ([`observe`]), whoever did it: the operator's bots and agents here, or a
 //! host's pull. What the operator did themselves never makes one, and marks the subject's entry read.
 //!
-//! The rules for what's news are in [`tickets`] and [`pull_requests`]. What an agent asks in a chat, and that one
+//! The rules for what's news are in [`tickets`], [`pull_requests`] and [`posts`]. What an agent asks in a chat, and that one
 //! stopped or failed, isn't in the data layer to be found there: the app says it ([`InboxAction::Happened`]), and
 //! that it's over ([`InboxAction::Settled`]). An [`InboxAction`] writes entries only: deleting one changes nothing
 //! about its subject, and nothing here goes to a host.
 
+mod posts;
 mod pull_requests;
 mod seed;
 #[cfg(test)]
 mod tests;
 mod tickets;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -26,6 +28,7 @@ use ar_store::bots::Bot;
 use ar_store::thread_data::StoredThread;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::bot_posts::{BotPost, BotPostId, PostKind};
 use crate::data::{HistoryEntry, invalid};
 use crate::model::Verdict;
 use crate::pull_request_edit::CommentRef;
@@ -47,15 +50,19 @@ const EXCERPT: usize = 200;
 pub const KINDS: &[&str] = &[InboxEntry::KIND];
 
 /// What [`observe`] finds the news in.
-const OBSERVED: &[&str] = &[Task::KIND, HistoryEntry::KIND, PullRequest::KIND, StoredThread::KIND, Bot::KIND];
+const OBSERVED: &[&str] =
+    &[Task::KIND, HistoryEntry::KIND, PullRequest::KIND, StoredThread::KIND, Bot::KIND, BotPost::KIND];
 
-/// What an entry is about; there's one entry for each. Stored as `ticket:t42`, `pull_request:r9` or `thread:<id>`.
+/// What an entry is about; there's one entry for each. Stored as `ticket:t42`, `pull_request:r9`,
+/// `thread:<id>` or `post:bp3`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Subject {
     Ticket(TaskId),
     PullRequest(PullRequestId),
     /// A chat of the operator's or a bot's own, by its thread's id; never a thread that works for a bot.
     Thread(String),
+    /// What a bot wrote to them.
+    Post(BotPostId),
 }
 
 impl fmt::Display for Subject {
@@ -64,6 +71,7 @@ impl fmt::Display for Subject {
             Self::Ticket(id) => write!(f, "ticket:{}", id.key()),
             Self::PullRequest(id) => write!(f, "pull_request:{}", id.key()),
             Self::Thread(id) => write!(f, "thread:{id}"),
+            Self::Post(id) => write!(f, "post:{id}"),
         }
     }
 }
@@ -76,6 +84,7 @@ impl FromStr for Subject {
             Some(("ticket", id)) => id.parse().map(Self::Ticket),
             Some(("pull_request", id)) => id.parse().map(Self::PullRequest),
             Some(("thread", id)) if !id.is_empty() => Ok(Self::Thread(id.to_owned())),
+            Some(("post", id)) => id.parse().map(Self::Post),
             _ => Err(format!("{text} isn't what an inbox entry is about")),
         }
     }
@@ -125,10 +134,13 @@ pub enum What {
     Stopped,
     /// The ticket's agent failed for good, or the one of a chat without a ticket, or the bot in its own chat.
     Failed,
-    /// A turn of the chat ended out of the operator's sight, with what was said last, if anything.
+    /// A turn of the chat ended out of the operator's sight, with what was said last, if anything; or the bot
+    /// answered them under what it wrote.
     Replied,
     /// The bot can't take what its workers ask.
     Unavailable,
+    /// The bot wrote to them.
+    Posted { kind: PostKind },
 }
 
 impl What {
@@ -159,6 +171,8 @@ pub enum Place {
     Plan(u32),
     /// This comment or answer on the pull request.
     Said(CommentRef),
+    /// The reply with this number under what a bot wrote.
+    Reply(u32),
 }
 
 /// Something that happened to a subject, to tell the operator.
@@ -181,6 +195,9 @@ pub struct News {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxEntry {
     pub subject: Subject,
+    /// What a bot's post is called; the others' names are read where they are, as they change.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     pub what: What,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Actor>,
@@ -219,6 +236,7 @@ impl InboxEntry {
         let standing = news.what.standing(&excerpt);
         Self {
             waits: last.map_or_default(|last| last.waits.clone()).into_iter().chain(standing).collect(),
+            title: last.map_or_default(|last| last.title.clone()),
             subject: news.subject,
             what: news.what,
             by: news.by,
@@ -250,14 +268,22 @@ pub struct Inbox {
     pub entries: Vec<InboxEntry>,
     /// How many of them are unread.
     pub unread: usize,
+    /// What the bots' posts are called, also those whose entries were deleted.
+    pub titles: BTreeMap<BotPostId, String>,
 }
 
 /// The inbox as it is now.
 pub fn load(read: &Reader<'_>) -> Result<Inbox, Error> {
-    let mut entries = read.filter::<InboxEntry>("json_extract(body, '$.deleted') IS NOT 1", &[])?;
+    let mut entries = read.all::<InboxEntry>()?;
+    let titles = entries.iter().filter_map(|entry| match &entry.subject {
+        Subject::Post(id) => Some((*id, entry.title.clone())),
+        _ => None,
+    });
+    let titles = titles.collect();
+    entries.retain(|entry| !entry.deleted);
     entries.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.subject.cmp(&a.subject)));
     let unread = entries.iter().filter(|entry| entry.unread).count();
-    Ok(Inbox { entries, unread })
+    Ok(Inbox { entries, unread, titles })
 }
 
 /// A change to the inbox: the operator's, but for [`Self::Happened`] and [`Self::Settled`], which the app says.
@@ -344,7 +370,12 @@ fn put_changed(tx: &mut Tx<'_>, mut entry: InboxEntry, change: impl Fn(&mut Inbo
 /// Makes `news` its subject's entry.
 fn tell(tx: &mut Tx<'_>, news: News) -> Result<(), Refused> {
     let last = tx.read().get::<InboxEntry>(&news.subject.to_string()).map_err(invalid)?;
-    let new = InboxEntry::of(news, last.as_ref());
+    let mut new = InboxEntry::of(news, last.as_ref());
+    if let Subject::Post(id) = &new.subject
+        && let Some(post) = crate::bot_posts::get(&tx.read(), *id).map_err(invalid)?
+    {
+        new.title = post.title;
+    }
     if !last.is_some_and(|last| last.says(&new)) {
         tx.put(&new);
     }
@@ -378,6 +409,7 @@ pub fn observe(hub: &Hub) {
     hub.observe(OBSERVED, |tx, touched| {
         tickets::observe(tx, touched)?;
         pull_requests::observe(tx, touched)?;
+        posts::observe(tx, touched)?;
         observe_threads(tx, touched)
     });
 }
@@ -417,6 +449,7 @@ fn is_there(read: &Reader<'_>, subject: &Subject) -> Result<bool, Error> {
             Some(review) if review.host() == PullRequestHost::Github => Ok(true),
             Some(review) => review.ticket().map_or(Ok(true), ticket),
         },
+        Subject::Post(id) => Ok(crate::bot_posts::get(read, *id)?.is_some()),
         Subject::Thread(id) => {
             if let Some(bot) = ar_store::bots::all(read)?.iter().find(|bot| bot.thread == *id) {
                 return Ok(bot.deleted.is_none());
@@ -438,7 +471,7 @@ fn gone(read: &Reader<'_>) -> Result<BTreeSet<String>, Error> {
 }
 
 /// The entries to forget at `now`: those read (or deleted) whose last news is older than [`KEEP_READ`], and
-/// those whose subject is gone.
+/// those whose subject is gone. What a bot wrote stays, read or not, until the operator deletes it.
 fn stale(read: &Reader<'_>, now: i64) -> Result<BTreeSet<String>, Error> {
     let old = read.filter::<InboxEntry>(
         "json_extract(body, '$.at') < ?2
@@ -446,7 +479,8 @@ fn stale(read: &Reader<'_>, now: i64) -> Result<BTreeSet<String>, Error> {
         &[&(now - KEEP_READ)],
     )?;
     let mut stale = gone(read)?;
-    stale.extend(old.iter().map(Entity::id));
+    let kept = |entry: &&InboxEntry| !entry.deleted && matches!(entry.subject, Subject::Post(_));
+    stale.extend(old.iter().filter(|entry| !kept(entry)).map(Entity::id));
     Ok(stale)
 }
 
@@ -469,6 +503,10 @@ impl Action for Prune {
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         for id in stale(&tx.read(), tx.now()).map_err(invalid)? {
+            // What's only in the inbox goes with its entry.
+            if let Ok(Subject::Post(post)) = id.parse() {
+                tx.delete::<BotPost>(&post.key());
+            }
             tx.delete::<InboxEntry>(&id);
         }
         Ok(())

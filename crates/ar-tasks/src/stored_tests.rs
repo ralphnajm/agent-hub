@@ -5,9 +5,11 @@ use ar_data::data_migrations::EntityRow;
 use ar_data::{Action, Actor, Entity, Hub, Refused, Tx};
 use serde_json::{Value, json};
 
+use crate::bot_posts::BotPost;
 use crate::data::{HistoryEntry, PullRequestCounter};
 use crate::hosted::github_edits::{ReviewPush, ReviewerPush};
 use crate::hosted::pull_requests::{LinkPullRequest, RefreshPullRequest};
+use crate::inbox::InboxEntry;
 use crate::keys::HostedPullRequestCounter;
 use crate::pull_request::{PullRequest, PullRequestId};
 use crate::pull_request_checks::{CheckRun, RepoChecks};
@@ -208,6 +210,29 @@ fn what_is_stored_beside_a_pull_request_is_kept_as_it_is() {
         "repo_checks",
         "r3",
         json!({"review": "r3", "head": "ccc", "base": "main", "behind": 0, "at": 1}),
+    );
+    kept::<BotPost>(
+        "bot_post",
+        "bp3",
+        json!({
+            "id": "bp3", "bot": "maily", "bot_name": "Maily", "kind": "update", "title": "Mail", "text": "None", "at": 1,
+            "replies": [
+                {"n": 1, "by": {"type": "operator"}, "text": "When?", "at": 2, "state": "taken"},
+                {"n": 2, "by": {"type": "bot", "id": "maily"}, "text": "Friday", "at": 3},
+            ],
+            "waiting": true,
+        }),
+    );
+    // An entry from before bots' posts, and one of theirs.
+    let entry = json!({"subject": "ticket:t1", "what": {"type": "assigned"}, "at": 1, "unread": true, "n": 1});
+    kept::<InboxEntry>("inbox_entry", "ticket:t1", entry);
+    kept::<InboxEntry>(
+        "inbox_entry",
+        "post:bp3",
+        json!({
+            "subject": "post:bp3", "title": "Mail", "what": {"type": "posted", "kind": "message"},
+            "place": {"type": "reply", "at": 2}, "at": 1, "unread": true, "n": 1,
+        }),
     );
     for cause in ["reviewed", "review_requested"] {
         kept::<HistoryEntry>(

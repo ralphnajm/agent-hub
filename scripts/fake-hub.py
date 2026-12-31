@@ -48,7 +48,13 @@ The others mean what they do in scripts/fake-claude.py, in the helper's own mess
                        `until <file>` and `then check` as there
     Squash-merge …     an approved pull request's merge
     Plan for …         a ticket's planner: the version counts the planner messages of the conversation it was given
+    wordless           a bash call, and no word; asked once more for its answer in the inbox, it gives one, or
+                       with `always` still none
+    thanks             in a reply in the inbox: "NO_REPLY"
     anything else      "OK: <message>"
+
+A reply in the user's inbox, or an automation's message, is played as what the user or the automation wrote: the rest
+of what the app says with it (NOTED, REPLIED) picks nothing and isn't echoed.
 
 and so does what it says to the app's own messages: a restart, a limit's reset, a worker's request, a handoff.
 
@@ -104,6 +110,11 @@ if os.environ.get("FAKE_HUB_OLDER"):
 FAKE = [{"id": f"fake/{name.lower()}", "name": name, "efforts": []} for name in ("Echo", "Small")]
 # What stands before the new message when an earlier one never reached the agent (UNHEARD_END in src/runner.rs).
 UNHEARD_END = "What's sent now:\n\n"
+# What goes after a message whose turn is answered in the inbox (src/runner/elsewhere.rs), and what's ahead of the user's
+# reply there (ar_tasks::bot_posts), also as the bot is asked for its answer once more.
+NOTED = "\n\nYour last words in this turn go "
+REPLIED = "The user's reply now:\n\n"
+ONCE_MORE = "This is still without your answer"
 # What the app says of a command left in the background (ar_tools::processes::ended).
 ENDED = "Your background command"
 QUESTION = {"question": "Which color do you prefer?", "header": "Color",
@@ -366,6 +377,18 @@ class Turn:
         if text.startswith(claude.CONTINUATION):
             # A handoff quotes the conversation: a word in that picks nothing.
             return self.reply("OK: " + text)
+        text = text.split(NOTED)[0]
+        if REPLIED in text:
+            once_more = text.startswith(ONCE_MORE)
+            text = text.split(REPLIED)[-1]
+            if once_more:
+                return None if "always" in text else self.reply("Here it is after all.")
+            if text.lower().startswith("thanks"):
+                return self.reply("NO_REPLY")
+        elif automation := re.match(r"Automation a\d+ \(.*?\): (?=call |on go |wordless)", text):
+            text = text[automation.end():]
+        if text.startswith("Your questions were answered"):
+            return self.reply(ok(text))
         if text.startswith("on go "):
             text = text.removeprefix("on go ")
             self.wait_for_go()
@@ -415,6 +438,8 @@ class Turn:
         if "hush" in lowered:
             self.work("Let me check.", 1)
             return self.reply("NO_REPLY")
+        if "wordless" in lowered:
+            return self.wordless()
         if "paced" in lowered:
             return self.paced()
         if "mute" in lowered:  # Without a word on the way.
@@ -440,6 +465,9 @@ class Turn:
             if word in lowered:
                 return turn(lowered)
         return self.reply(ok(text))
+
+    def wordless(self):
+        self.work(0.1)
 
     def paced(self):
         def held(number):

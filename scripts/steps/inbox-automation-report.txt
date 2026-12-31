@@ -1,0 +1,33 @@
+# What an automation has its bot do ends in the inbox: the turn's last words are an update named after it, and a closed
+# row in the chat. One that sends something itself makes no other, and one with nothing to say none.
+# env: AR_TEST_START=inbox
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Time Watcher","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Report.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000b-1-0 "Watcher chat"
+# setup: now=$(date +%s); python3 -c 'import json, sys; at = int(sys.argv[2]); daily = {"type": "every", "minutes": 1440}; say = lambda n, name, text: {"id": f"a{n}", "name": name, "trigger": daily, "action": {"type": "message", "text": text}, "created": at}; send = json.dumps({"kind": "message", "title": "Friday is short", "text": "Only two hours are left."}); json.dump({"version": 1, "next": 4, "items": [say(1, "Hours this week", "How many hours are there?"), say(2, "Week check", f"call mcp__agent-hub__inbox_send {send}"), say(3, "Quiet check", "mute")]}, open(sys.argv[1], "w"))' "$XDG/data/agent-hub/bots/watcher/automations.json" $now
+click Conversations
+click Time Watcher
+text Upcoming
+click Inbox
+click Conversations
+rclick Hours this week
+click Run now
+within 30 entity inbox_entry subject=post:bp1 title="Hours this week" what.kind=update by.id=watcher
+entity bot_post id=bp1 "text=OK: Automation a1 (Hours this week): How many hours are there?"
+text Sent to the inbox: Hours this week
+settled
+shot chat
+# The bot sent one itself: its last words are no update besides.
+rclick Week check
+click Run now
+within 30 entity inbox_entry subject=post:bp2 title="Friday is short" what.kind=message
+item Heard: Sent to the user's inbox as bp2
+rclick Quiet check
+click Run now
+within 30 item NO_REPLY
+entity thread id=19d0000000b-1-0 state=idle
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 2
+click Inbox, 2 unread
+click Hours this week, unread
+text Hours this week, current page
+settled
+shot page

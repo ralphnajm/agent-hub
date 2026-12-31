@@ -38,6 +38,7 @@ use ar_data::app_usage::{Command, How};
 use ar_store::bots::Bot;
 use ar_store::threads::relative_time;
 use ar_store::ui_state::{PageStep, SectionPage};
+use ar_tasks::bot_posts::{BotPostId, PostKind};
 use ar_tasks::inbox::{self, Inbox, InboxAction, InboxEntry, News, Place, Subject, What};
 use ar_tasks::model::Verdict;
 use ar_tasks::sync::ThreadEvent;
@@ -158,8 +159,13 @@ fn words(entry: &InboxEntry, who: Option<&str>) -> String {
         What::Stopped => ("Agent stopped".into(), entry.excerpt.as_str()),
         What::Failed => ("Agent failed".into(), entry.excerpt.as_str()),
         What::Replied if entry.excerpt.is_empty() => ("Finished".into(), ""),
+        What::Replied if matches!(entry.subject, Subject::Post(_)) => {
+            (format!("{someone} replied"), entry.excerpt.as_str())
+        }
         What::Replied => ("Replied".into(), entry.excerpt.as_str()),
         What::Unavailable => return entry.excerpt.clone(),
+        // Its title stands before it.
+        What::Posted { kind } => return format!("{someone} · {}", kind.label()),
     };
     if said.is_empty() { happened } else { format!("{happened}: {said}") }
 }
@@ -176,7 +182,7 @@ impl WorkspaceView {
     /// The entries listed: not one whose chat is in a repo that was taken off the list.
     fn inbox_entries<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a InboxEntry> {
         let entries = &self.inbox.entries.read(cx).get().entries;
-        entries.iter().filter(|entry| self.entry_title(&entry.subject).is_some())
+        entries.iter().filter(|entry| self.entry_title(&entry.subject, cx).is_some())
     }
 
     fn inbox_entry(&self, subject: &Subject, cx: &App) -> Option<InboxEntry> {
@@ -201,6 +207,12 @@ impl WorkspaceView {
     /// Who did what `entry` says, unless only a host is known to have.
     fn entry_actor(&self, entry: &InboxEntry) -> Option<String> {
         let by = entry.by.as_ref().filter(|by| !matches!(by, Actor::Host { .. }))?;
+        // One in the trash still has its name.
+        if let Actor::Bot { id } = by
+            && let Some(bot) = self.deleted_bots.iter().find(|bot| bot.id == *id)
+        {
+            return Some(bot.name.clone());
+        }
         Some(self.actor_name(by))
     }
 
@@ -227,6 +239,8 @@ impl WorkspaceView {
                 },
                 (_, Subject::PullRequest(id)) => self.review_on_screen() == Some(*id),
                 (_, Subject::Thread(id)) => self.sees_chat(id, cx),
+                (Some(PageStep::Post { id }), Subject::Post(post)) => post.0 == *id,
+                (_, Subject::Post(_)) => false,
             }
     }
 
@@ -273,7 +287,8 @@ impl WorkspaceView {
         let inbox = self.inbox.entries.read(cx).get().clone();
         for entry in news(&mut self.inbox.told, &inbox) {
             // It's in the list, and no more than that: nothing waits on them.
-            if entry.what == What::Replied && !self.shows_entry(&entry, cx) {
+            let quiet = matches!(entry.what, What::Replied | What::Posted { kind: PostKind::Update });
+            if quiet && !self.shows_entry(&entry, cx) {
                 continue;
             }
             if self.shows_entry(&entry, cx) {
@@ -281,12 +296,16 @@ impl WorkspaceView {
                 self.inbox_action(&InboxAction::Read(entry.subject), cx);
                 continue;
             }
-            let Some(of) = self.entry_title(&entry.subject) else {
+            let Some(of) = self.entry_title(&entry.subject, cx) else {
                 // The tickets aren't read again yet: told once they are.
                 self.inbox.told.remove(&entry.subject);
                 continue;
             };
             let mut reason = words(&entry, self.entry_actor(&entry).as_deref());
+            // The list has more room for it, as it's opened there.
+            if let What::Posted { .. } = entry.what {
+                reason = crate::ui::pull_request::comment_preview(&entry.excerpt);
+            }
             if entry.private {
                 reason.push_str(" · Private");
             }
@@ -295,7 +314,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn entry_title(&self, subject: &Subject) -> Option<String> {
+    fn entry_title(&self, subject: &Subject, cx: &App) -> Option<String> {
         let tasks = self.tasks.tasks();
         Some(match subject {
             Subject::Ticket(id) => tasks.get(*id).map(|task| format!("{}: {}", task.key(), task.title))?,
@@ -303,7 +322,13 @@ impl WorkspaceView {
                 tasks.review(*id).map(|review| format!("{}: {}", review.key(), review.title))?
             }
             Subject::Thread(id) => self.entry_chat_title(id)?,
+            Subject::Post(id) => self.inbox_title(*id, cx)?,
         })
+    }
+
+    /// What the bot's post `id` is called, also once its entry was deleted.
+    pub(super) fn inbox_title(&self, id: BotPostId, cx: &App) -> Option<String> {
+        self.inbox.entries.read(cx).get().titles.get(&id).cloned()
     }
 
     /// Applies `action` at once, so what's done one after another is done in that order.
@@ -511,6 +536,7 @@ impl WorkspaceView {
             (Subject::Ticket(id), _) => trail::ticket(*id),
             (Subject::PullRequest(id), _) => trail::pull_request(*id),
             (Subject::Thread(id), _) => PageStep::Thread(trail::chat_ref(&self.entry_thread(id, cx)?)),
+            (Subject::Post(id), _) => trail::post(*id),
         })
     }
 
@@ -537,6 +563,7 @@ impl WorkspaceView {
                     screen.update(cx, |screen, cx| screen.show_comment(comment, cx));
                 }
             }
+            (Subject::Post(id), Some(Place::Reply(n))) => self.show_post_reply(*id, *n),
             (Subject::Thread(id), _) => {
                 if let Some(chat) = self.chats.get(id) {
                     let latest = entry.unread && matches!(entry.what, What::Replied | What::Failed);
@@ -562,6 +589,8 @@ impl WorkspaceView {
         let step = match subject {
             Subject::Ticket(id) => trail::ticket(*id),
             Subject::PullRequest(id) => trail::pull_request(*id),
+            // Only the inbox has it, and it was deleted there.
+            Subject::Post(_) => return,
             Subject::Thread(id) => {
                 if let Some(thread) = self.entry_thread(id, cx) {
                     self.open_linked_thread(&thread, window, cx);
@@ -819,6 +848,10 @@ impl WorkspaceView {
                 let title = self.entry_chat_title(id)?;
                 Of { mark: mark((IconName::Chat, cx.theme().muted_foreground)), key: None, title }
             }
+            Subject::Post(id) => {
+                let title = self.inbox_title(*id, cx)?;
+                Of { mark: mark((IconName::ChatText, cx.theme().muted_foreground)), key: None, title }
+            }
         })
     }
 
@@ -899,6 +932,7 @@ mod tests {
     fn entry(id: u64, n: u64, unread: bool) -> InboxEntry {
         InboxEntry {
             subject: Subject::Ticket(TaskId(id)),
+            title: String::new(),
             what: What::Mentioned,
             by: Some(Actor::Bot { id: "hubie".into() }),
             excerpt: "Which one?".into(),
@@ -914,7 +948,7 @@ mod tests {
 
     fn inbox(entries: Vec<InboxEntry>) -> Inbox {
         let unread = entries.iter().filter(|entry| entry.unread).count();
-        Inbox { entries, unread }
+        Inbox { entries, unread, ..Inbox::default() }
     }
 
     #[test]
@@ -983,6 +1017,10 @@ mod tests {
         assert_eq!(said(What::Failed, hubie, "Overloaded"), "Agent failed: Overloaded");
         assert_eq!(said(What::Replied, hubie, "It's blue"), "Replied: It's blue");
         assert_eq!(said(What::Replied, None, ""), "Finished");
+        assert_eq!(said(What::Posted { kind: PostKind::Update }, hubie, "Two invoices"), "Hubie · Update");
+        let on_post = InboxEntry { subject: Subject::Post(BotPostId(3)), ..entry(1, 1, true) };
+        let on_post = InboxEntry { what: What::Replied, excerpt: "By Friday".into(), ..on_post };
+        assert_eq!(words(&on_post, hubie), "Hubie replied: By Friday");
         assert_eq!(said(What::Unavailable, hubie, "Codex is disabled"), "Codex is disabled");
     }
 }

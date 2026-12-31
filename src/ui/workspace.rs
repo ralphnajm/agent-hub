@@ -197,6 +197,8 @@ pub struct WorkspaceView {
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<PullRequests>,
     _review_feedback: Entity<Live<Vec<ar_tasks::review_delivery::Incoming>>>,
+    /// The bots' posts with a reply of the user's that waits.
+    waiting_replies: Entity<Live<Vec<ar_tasks::BotPost>>>,
     /// What the git connector found of the reviews' work, which merges follow.
     review_git: Entity<Live<ar_tasks::pull_request_git::Book>>,
     /// The merge claim the tool call being answered made (its id), if it made one.
@@ -511,6 +513,12 @@ impl WorkspaceView {
             ar_tasks::review_delivery::incoming,
             cx,
         );
+        let waiting_replies = Live::new(ar_tasks::bot_posts::KINDS, ar_tasks::bot_posts::waiting, cx);
+        cx.observe(&waiting_replies, |this: &mut Self, posts, cx| {
+            let posts = posts.read(cx).get().clone();
+            this.deliver_inbox_replies(&posts, cx);
+        })
+        .detach();
         let review_git = Live::new(ar_tasks::pull_request_git::KINDS, ar_tasks::pull_request_git::book, cx);
         cx.observe(&review_git, |this: &mut Self, book, cx| {
             let book = book.read(cx).get().clone();
@@ -611,6 +619,7 @@ impl WorkspaceView {
             upcoming_popover: None,
             reviews,
             _review_feedback: review_feedback.clone(),
+            waiting_replies: waiting_replies.clone(),
             review_git,
             claimed: None,
             merge_answers: Vec::new(),
@@ -754,6 +763,7 @@ impl WorkspaceView {
         this.follow_commands(&commands, cx);
         this.resume_interrupted(cx);
         this.receive_review_feedback(&review_feedback.read(cx).get().clone(), cx);
+        this.deliver_inbox_replies(&waiting_replies.read(cx).get().clone(), cx);
         // Bots' automations run while the app is open.
         Self::start_scheduler(cx);
         // The data is loaded, the bots have their keys and the app listens for their calls.
@@ -1564,6 +1574,9 @@ impl WorkspaceView {
 
     /// The bots or their automations changed: the views that show them draw again.
     fn bots_changed(&mut self, cx: &mut Context<Self>) {
+        // What waited for a deleted bot goes to it once it's back.
+        let waiting = self.waiting_replies.read(cx).get().clone();
+        self.deliver_inbox_replies(&waiting, cx);
         if let Some(page) = self.app_settings.clone() {
             page.update(cx, |_, cx| cx.notify());
         }

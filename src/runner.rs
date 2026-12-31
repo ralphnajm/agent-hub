@@ -25,13 +25,15 @@ use crate::ui::files::Folder;
 use crate::ui::workspace::Catalog;
 use ar_agents::decision::{Decision, Reply};
 use ar_agents::delivery::{
-    BotNotice, Delivery, MessageCard, NoticeBatch, NoticeKind, Origin, PauseNotice, Queued, Steering, Step,
+    Addressee, BotNotice, Delivery, MessageCard, NoticeBatch, NoticeKind, Origin, PauseNotice, Queued, Steering, Step,
     WorkerRequest,
 };
 use ar_agents::handoff::{Continuation, HANDOFF_CAP, continuation_prompt};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::title::TitleRequest;
-use ar_agents::transcript::{Activity, Continued, Item, PreviousSession, Rewind, ToolStatus, Transcript, TurnEnding};
+use ar_agents::transcript::{
+    Activity, Continued, Item, PreviousSession, Rewind, ToolStatus, Transcript, TurnEnding, cut_off_addressee,
+};
 use ar_agents::usage::{UsageUpdate, UsedUp};
 use ar_agents::{
     AgentKind, AppToolCall, Attachment, BotSession, DetectedAgent, Event, Image, ModelOption, PassingError,
@@ -65,8 +67,10 @@ use crate::app_usage::Wait;
 use crate::usage::UsageBook;
 
 mod commands;
+mod elsewhere;
 mod starting;
 use commands::Commands;
+pub use elsewhere::automation_number;
 pub use starting::SdkState;
 use starting::{First, SdkWait};
 
@@ -314,6 +318,12 @@ pub struct ThreadRunner {
     quiet_end: bool,
     /// What the turn that finished last came to.
     turn_ending: TurnEnding,
+    /// Whom the running turn answers, when that isn't the chat.
+    answering: Option<Addressee>,
+    /// Whom the turn answered that left work running which the agent goes on with by itself.
+    background_for: Option<Addressee>,
+    /// The automation whose turn a message of the user's took to the chat before it was reported.
+    unreported: Option<Addressee>,
     /// Visible comments by this agent when its quiet review turn began.
     review_comment_baseline: Option<usize>,
     /// Set by the agent saying its usage limit refused the running turn.
@@ -750,6 +760,9 @@ impl ThreadRunner {
             answer_owed: false,
             quiet_end: false,
             turn_ending: TurnEnding::default(),
+            answering: None,
+            background_for: None,
+            unreported: None,
             review_comment_baseline: None,
             limit_hit: None,
             limit_usage: None,
@@ -1285,6 +1298,7 @@ impl ThreadRunner {
             command: asked.command,
             folder: self.folder.read(cx).path().to_path_buf(),
             shell: asked.shell,
+            answers: self.answering,
         };
         let hub = crate::data::database();
         let applied = hub.apply(&actor, &action).map_err(|err| err.to_string())?;
@@ -2168,7 +2182,7 @@ impl ThreadRunner {
                 text: RESUME_MESSAGE.to_owned(),
                 attachments: Vec::new(),
                 images: Vec::new(),
-                origin: Origin::App,
+                origin: self.goes_on_as(),
                 cards: Vec::new(),
                 pauses: Vec::new(),
             })
@@ -2376,7 +2390,10 @@ impl ThreadRunner {
     /// Whether the turn the limit refused goes on once it's gone: a bot's only
     /// if it owes the user an answer, as an update can wait for the next one.
     fn goes_on_with_turn(&self, pause: &Pause) -> bool {
-        pause.interrupted && (self.bot.is_none() || ar_agents::transcript::owes_answer(&self.transcript.items))
+        pause.interrupted
+            && (self.bot.is_none()
+                || self.cut_off_reply()
+                || ar_agents::transcript::owes_answer(&self.transcript.items))
     }
 
     fn has_queued_limit_work(&self) -> bool {
@@ -2503,13 +2520,14 @@ impl ThreadRunner {
         }
         let steps = if cut_off {
             // Not kept over a restart, which the pause may have outlasted.
-            self.answer_owed |= self.bot.is_some();
+            let origin = self.goes_on_as();
+            self.answer_owed |= self.bot.is_some() && origin == Origin::App;
             self.delivery.deliver_alone(Queued {
                 id: message_id(),
                 text: LIMIT_CONTINUE_MESSAGE.to_owned(),
                 attachments: Vec::new(),
                 images: Vec::new(),
-                origin: Origin::App,
+                origin,
                 cards: Vec::new(),
                 pauses: Vec::new(),
             })
@@ -2735,7 +2753,7 @@ impl ThreadRunner {
             text,
             attachments: Vec::new(),
             images: Vec::new(),
-            origin: Origin::App,
+            origin: self.goes_on_as(),
             cards: Vec::new(),
             pauses: Vec::new(),
         };
@@ -2827,11 +2845,7 @@ impl ThreadRunner {
     /// in the agent's conversation, and sends it again as what it was: both have it once.
     fn start_over_turn(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(last) = self.last_message() else { return };
-        let origin = match last.origin {
-            Origin::ReviewComment { review, .. } => Origin::ReviewComment { review, folded: None },
-            origin => origin,
-        };
-        let message = Queued { id: message_id(), origin, ..last };
+        let message = Queued { id: message_id(), origin: last.origin.unsettled(), ..last };
         if self.take_back(at, &ar_data::Actor::App, cx).is_none() {
             return;
         }
@@ -3203,6 +3217,9 @@ impl ThreadRunner {
         if message.origin == Origin::User {
             self.last_sent = Some(message.clone());
         }
+        if message.origin.is_user() {
+            self.back_to_chat();
+        }
         self.note_message(message.origin, &message.text);
         let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
         self.transcript.push_steered(message.text, labels, message.images, message.origin, message.cards);
@@ -3332,7 +3349,6 @@ impl ThreadRunner {
             return false;
         }
         self.forget_restart();
-        let Some(session) = &self.session else { return false };
         self.finished_at = None;
         self.interrupted = false;
         self.handoff_put_off = message.origin == Origin::Handoff;
@@ -3376,6 +3392,11 @@ impl ThreadRunner {
         } else {
             None
         };
+        let (origin, note) = self.begin_addressed(shown.origin);
+        if let Some(note) = note {
+            let _ = write!(text, "\n\n{note}");
+        }
+        let Some(session) = &self.session else { return false };
         let sent = session.send(&text, &attachments);
         if note_reset && sent.is_ok() {
             self.limit_reset_note = false;
@@ -3392,12 +3413,12 @@ impl ThreadRunner {
             let labels = shown.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
             // Recovery can include tool inputs the agent needs to reissue requests.
             // Show the short notice alongside the actual request cards.
-            let text = if shown.origin == Origin::App && shown.text.starts_with(RESTART_MESSAGE) {
+            let text = if AppPrompt::of(&shown.text, origin) == Some(AppPrompt::Restarted) {
                 RESTART_MESSAGE.to_owned()
             } else {
                 shown.text
             };
-            self.transcript.push_user(text, labels, shown.images, shown.origin, shown.cards);
+            self.transcript.push_user(text, labels, shown.images, origin, shown.cards);
             if let Some(updates) = updates {
                 self.transcript.push_steered(updates.text, Vec::new(), Vec::new(), updates.origin, updates.cards);
             }
@@ -3415,6 +3436,7 @@ impl ThreadRunner {
             }
             Err(err) => {
                 self.transcript.settle_review_turn(false, false);
+                self.answering = None;
                 self.transcript.busy = false;
                 changed = changed.min(self.push_error(format!("{err:#}")));
                 // The turn never started: hold what waits, as after a failed turn.
@@ -3823,6 +3845,9 @@ impl ThreadRunner {
             Event::Exited { .. } => self.background_work = 0,
             _ => {}
         }
+        if self.background_work == 0 && matches!(event, Event::TurnFinished { .. } | Event::Exited { .. }) {
+            self.background_for = None;
+        }
         // What the agent says about its usage goes to the app's book; a limit that refuses the turn pauses it.
         if let Event::Usage(update) = &event {
             if update.is_limited() && self.transcript.busy {
@@ -3949,8 +3974,11 @@ impl ThreadRunner {
                 self.answer_owed = false;
             }
         }
+        let mut answered_elsewhere = false;
         let settled_review = if matches!(event, Event::TurnFinished { .. } | Event::Exited { .. }) {
             let baseline = self.review_comment_baseline.take();
+            let addressed = if finished { self.end_addressed() } else { None };
+            self.answering = None;
             let review = self.transcript.answering_review();
             let posted = finished
                 && baseline
@@ -3960,7 +3988,8 @@ impl ThreadRunner {
             if finished && let Some(start) = start {
                 self.quiet_end = ar_agents::transcript::ends_silently(&self.transcript.items[start..]);
             }
-            start
+            answered_elsewhere = addressed.is_some();
+            addressed.or(start)
         } else {
             None
         };
@@ -3973,7 +4002,11 @@ impl ThreadRunner {
                 let message = |item: &Item| matches!(item, Item::User { .. } | Item::FreshSession { .. });
                 self.transcript.items.iter().rposition(message).map_or(0, |at| at + 1)
             });
-            self.end_bot_turn(start);
+            // What the chat is owed is as it was before a turn that answered somewhere else.
+            if !answered_elsewhere {
+                self.end_bot_turn(start);
+            }
+            self.ask_for_inbox_answers();
         }
         let steps = self.delivery.observe(&event);
         if matches!(event, Event::TurnFinished { .. }) {
@@ -4012,6 +4045,7 @@ impl ThreadRunner {
         // A turn its agent started by itself (as when its background work ended)
         // is saved as running at once, as one a message starts is.
         let was_busy = self.transcript.busy;
+        let marked = if event.is_work() && !was_busy { self.go_on_addressed() } else { None };
         // A turn the user stopped ends with its own notice and Retry; others cut short can go on.
         let stopped = self.stopping;
         if matches!(event, Event::TurnFinished { .. }) {
@@ -4064,7 +4098,8 @@ impl ThreadRunner {
             None => changed,
         };
         // What the agent is doing comes after the items, and changes with every event.
-        let changed = changed.into_iter().chain(settled_review).min().unwrap_or(self.transcript.items.len());
+        let changed =
+            changed.into_iter().chain(settled_review).chain(marked).min().unwrap_or(self.transcript.items.len());
         if only_words && was_busy {
             self.wrote(changed, cx);
         } else {
@@ -4227,7 +4262,7 @@ impl ThreadRunner {
             text: RETRY_MESSAGE.to_owned(),
             attachments: Vec::new(),
             images: Vec::new(),
-            origin: Origin::App,
+            origin: self.goes_on_as(),
             cards: Vec::new(),
             pauses: Vec::new(),
         });
@@ -4874,7 +4909,9 @@ impl ThreadRunner {
         let Some(asked) = self.transcript.take_decision(index) else { return };
         self.routed.remove(id);
         let text = ask_user::answer(&asked);
-        self.as_asked(cx, |this, cx| this.deliver(text, Origin::App, cx));
+        // The answer is for whom the turn was that asked.
+        let origin = cut_off_addressee(&self.transcript.items[..index]).map_or(Origin::App, Origin::from);
+        self.as_asked(cx, |this, cx| this.deliver(text, origin, cx));
         cx.emit(SaveThread);
     }
 
@@ -4990,6 +5027,7 @@ impl ThreadRunner {
     /// Stops the agent's turn. The agent ends it with an error, which the
     /// thread shows as stopped instead; what waits stays until the next message.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.stop_answering();
         self.stop_with(None, cx);
     }
 
@@ -4997,6 +5035,11 @@ impl ThreadRunner {
     /// as the user's Stop does, its running tools with it; the thread's line
     /// says who stopped it and why. Whether a turn was running to stop.
     pub fn stop_for(&mut self, name: &str, reason: Option<&str>, cx: &mut Context<Self>) -> bool {
+        self.stop_answering();
+        self.stop_named(name, reason, cx)
+    }
+
+    fn stop_named(&mut self, name: &str, reason: Option<&str>, cx: &mut Context<Self>) -> bool {
         let running = self.transcript.busy && self.session.is_some();
         let note = match reason.map(str::trim).filter(|reason| !reason.is_empty()) {
             Some(reason) => format!("Stopped by {name}: {reason}"),
@@ -5006,15 +5049,15 @@ impl ThreadRunner {
         running
     }
 
-    /// Stops the turn for `by`'s pause, as they would: the operator with a plain Stop. Returns
-    /// whether one ran.
+    /// Stops the turn for `by`'s pause, as they would: the operator with a plain Stop. What it was to
+    /// answer it answers once it's resumed. Returns whether one ran.
     fn stop_by(&mut self, by: &PausedBy, cx: &mut Context<Self>) -> bool {
         if by.operator {
             let running = self.transcript.busy && self.session.is_some();
             self.stop_with(None, cx);
             return running;
         }
-        self.stop_for(&by.name, by.reason.as_deref(), cx)
+        self.stop_named(&by.name, by.reason.as_deref(), cx)
     }
 
     fn stop_with(&mut self, note: Option<String>, cx: &mut Context<Self>) {
@@ -5577,7 +5620,8 @@ pub enum AppPrompt {
 impl AppPrompt {
     /// Which of the app's prompts `text` is, if the app sent it (not the user typing the same).
     pub fn of(text: &str, origin: Origin) -> Option<Self> {
-        if origin != Origin::App {
+        // What has a turn go on is for whom the turn was.
+        if origin != Origin::App && origin.addressee().is_none() {
             return None;
         }
         match text {

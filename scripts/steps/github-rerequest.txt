@@ -32,7 +32,7 @@ within 30 sql SELECT json_extract(body, '$.runs') FROM entities WHERE kind = 'au
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%Automation a1 (Reviews): Look at it%demo#19 (%Bring the notes up to date%) is waiting on the user.%' => 1
 # The viewer is told, once, and it's in their inbox.
 log Desktop notification: demo#19: Bring the notes up to date: Review requested
-sql SELECT json_extract(body, '$.what.type') || json_extract(body, '$.unread') FROM entities WHERE kind = 'inbox_entry' => review_requested1
+sql SELECT json_extract(body, '$.what.type') || json_extract(body, '$.unread') FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'pull_request:%' => review_requested1
 # Another sync that brings nothing new sets nothing off.
 click Sync GitHub now
 file state/fake-github.ops 304

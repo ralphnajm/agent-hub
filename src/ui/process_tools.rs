@@ -16,7 +16,7 @@ use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::data;
 use crate::runner::ThreadRunner;
-use ar_agents::delivery::{MessageCard, Origin};
+use ar_agents::delivery::{Addressee, MessageCard, Origin};
 
 impl WorkspaceView {
     /// Follows the commands left running in the background (`commands`, as
@@ -53,7 +53,10 @@ impl WorkspaceView {
         };
         if let Some(bot) = self.bots.iter().find(|bot| bot.thread == command.thread).cloned() {
             let runner = self.bot_runner(&bot, cx);
-            runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Command, vec![card], cx));
+            // What it came to is for whom the turn was that left it running.
+            let answers = command.wake.as_ref().and_then(|wake| wake.answers);
+            let origin = answers.map_or(Origin::Command, Origin::from);
+            runner.update(cx, |runner, cx| runner.deliver_cards(text, origin, vec![card], cx));
         } else if let Some(runner) = self.command_runner(&command.thread, cx) {
             runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::App, vec![card], cx));
         } else {
@@ -77,11 +80,12 @@ impl WorkspaceView {
     }
 
     /// Carries out the process tool `tool` called by the agent of `thread`
-    /// (acting as `role`), which works in `folder`.
+    /// (acting as `role`), which works in `folder`, in a turn that `answers` someone else than the chat.
     pub(crate) fn process_tool(
         thread: &str,
         folder: &Path,
         role: &Role,
+        answers: Option<Addressee>,
         tool: &str,
         arguments: &serde_json::Value,
         cx: &mut Context<Self>,
@@ -96,7 +100,8 @@ impl WorkspaceView {
         match call {
             Call::Start { command, folder: asked, name, env, wake } => {
                 let folder = tools::folder_of(asked.as_deref(), folder).map_err(|err| format!("{err:#}"))?;
-                let action = ProcessAction::Start { thread: thread.to_owned(), command, folder, name, env, wake };
+                let action =
+                    ProcessAction::Start { thread: thread.to_owned(), command, folder, name, env, wake, answers };
                 let applied = hub.apply(&actor, &action).map_err(refused)?;
                 let id = applied
                     .changes

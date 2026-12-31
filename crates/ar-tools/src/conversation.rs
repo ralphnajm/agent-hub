@@ -57,12 +57,17 @@ fn entries<'a>(items: impl IntoIterator<Item = &'a Item>, own: bool) -> Vec<Entr
             Item::User { text, origin, at, .. } => {
                 turn_at = at.or(turn_at);
                 let who = match origin {
-                    Origin::User | Origin::Review | Origin::Quiet | Origin::ReviewComment { .. } => "user",
+                    Origin::User
+                    | Origin::Review
+                    | Origin::Quiet
+                    | Origin::ReviewComment { .. }
+                    | Origin::InboxReply { .. } => "user",
                     Origin::Thread => "another thread",
                     Origin::Task
                     | Origin::Worker
                     | Origin::App
                     | Origin::Command
+                    | Origin::Automation { .. }
                     | Origin::Handoff
                     | Origin::ReviewRound => "Agent Hub",
                 };

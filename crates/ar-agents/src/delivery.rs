@@ -148,12 +148,84 @@ pub enum Origin {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folded: Option<usize>,
     },
+    /// What the user wrote under a bot's post in their inbox, or what the app
+    /// tells the bot about it since: the turn's final words go there
+    /// ([`Addressee::Inbox`]). `folded` as in [`Self::ReviewComment`].
+    InboxReply {
+        post: u64,
+        reply: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folded: Option<usize>,
+    },
+    /// A run of one of the bot's automations, whose report goes to the user's
+    /// inbox ([`Addressee::Automation`]): `post` is the update its final words
+    /// became, with `folded` as in [`Self::ReviewComment`].
+    Automation {
+        automation: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folded: Option<usize>,
+    },
+}
+
+/// Whom a turn's final words are for, when that isn't who reads the chat. It
+/// goes with the message that started the turn, with what has the turn go on
+/// (after a restart, a pause, a usage limit), and with the commands it leaves
+/// running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Addressee {
+    /// The conversation under the bot's post number `post` in the user's
+    /// inbox, for their reply number `reply`.
+    Inbox { post: u64, reply: u32 },
+    /// The user's inbox, for the bot's automation number `automation`: as an
+    /// update, unless the bot sent something there itself since, past its post
+    /// number `after`.
+    Automation { automation: u64, after: Option<u64> },
+}
+
+impl From<Addressee> for Origin {
+    fn from(addressee: Addressee) -> Self {
+        match addressee {
+            Addressee::Inbox { post, reply } => Self::InboxReply { post, reply, folded: None },
+            Addressee::Automation { automation, after } => {
+                Self::Automation { automation, after, post: None, folded: None }
+            }
+        }
+    }
 }
 
 impl Origin {
+    /// Whom the turn this message starts answers, when that isn't the chat.
+    pub fn addressee(self) -> Option<Addressee> {
+        match self {
+            Self::InboxReply { post, reply, .. } => Some(Addressee::Inbox { post, reply }),
+            Self::Automation { automation, after, .. } => Some(Addressee::Automation { automation, after }),
+            _ => None,
+        }
+    }
+
+    /// The message as it was before its turn, to send it again.
+    #[must_use]
+    pub fn unsettled(self) -> Self {
+        match self {
+            Self::ReviewComment { review, .. } => Self::ReviewComment { review, folded: None },
+            origin => origin.addressee().map_or(origin, Self::from),
+        }
+    }
+
     /// These messages start their own turn rather than joining one already running.
     fn starts_turn(self) -> bool {
-        matches!(self, Self::ReviewRound | Self::ReviewComment { .. })
+        self == Self::ReviewRound || self.answers_elsewhere()
+    }
+
+    /// Whether what its turn says goes somewhere else than the chat, so that
+    /// only the operator's own message joins the turn, and brings it back there.
+    fn answers_elsewhere(self) -> bool {
+        matches!(self, Self::ReviewComment { .. }) || self.addressee().is_some()
     }
 
     /// Whether those that wait go as one.
@@ -264,9 +336,10 @@ pub struct Delivery {
     /// The agent refused a message during this turn, or the turn is one
     /// message's alone ([`Self::deliver_alone`]): the rest waits for the turn to finish.
     refused: bool,
-    /// A pull request comment is answered there. Only the operator's own
-    /// message can bring the running turn back to the chat.
-    review_comment_turn: bool,
+    /// The running turn answers somewhere else than in the chat, as a pull request
+    /// comment or a reply in the inbox. Only the operator's own message can bring
+    /// it back to the chat.
+    elsewhere_turn: bool,
     /// The caller has the session for a turn of its own: nothing is sent until it gives it back.
     reserved: bool,
     /// The running turn is being stopped ([`Self::stopped`]): nothing more goes into it, and its
@@ -291,7 +364,7 @@ impl Default for Delivery {
             sent: Vec::new(),
             paused: false,
             refused: false,
-            review_comment_turn: false,
+            elsewhere_turn: false,
             reserved: false,
             stopping: false,
             alone: false,
@@ -464,7 +537,7 @@ impl Delivery {
             event if event.is_work() && self.session == Session::Idle => self.session = Session::Busy,
             Event::TurnFinished { error } => {
                 self.refused = false;
-                self.review_comment_turn = false;
+                self.elsewhere_turn = false;
                 // A stopped turn ends with an error; released meanwhile, what waits goes on.
                 let released = std::mem::take(&mut self.stopping) && !self.paused;
                 self.session = if self.sent.is_empty() { Session::Idle } else { Session::Carried };
@@ -507,7 +580,7 @@ impl Delivery {
     pub fn ended(&mut self) {
         self.session = Session::None;
         self.refused = false;
-        self.review_comment_turn = false;
+        self.elsewhere_turn = false;
         self.reserved = false;
         self.stopping = false;
         for sent in std::mem::take(&mut self.sent).into_iter().rev() {
@@ -747,7 +820,7 @@ impl Delivery {
                 steps.push(Step::Start);
             }
             self.refused |= next.origin == Origin::ReviewRound || std::mem::take(&mut self.alone);
-            self.review_comment_turn = matches!(next.origin, Origin::ReviewComment { .. });
+            self.elsewhere_turn = next.origin.answers_elsewhere();
             steps.push(Step::Send(next));
             self.session = Session::Busy;
         }
@@ -762,9 +835,7 @@ impl Delivery {
             // Pause notices must be checked when they can go in, rather than left with
             // an adapter that may hold a steered message until its next point.
             while self.queue.front().is_some_and(|next| {
-                next.pauses.is_empty()
-                    && !next.origin.starts_turn()
-                    && (!self.review_comment_turn || next.origin.is_user())
+                next.pauses.is_empty() && !next.origin.starts_turn() && (!self.elsewhere_turn || next.origin.is_user())
             }) {
                 let next = self.queue.pop_front().expect("checked the head of the queue");
                 let notices = if next.origin.is_user() {
@@ -1325,5 +1396,27 @@ mod tests {
         assert_eq!(delivery.deliver(message("b")), []);
         assert_eq!(delivery.unreserve(), [Step::Send(message("b"))]);
         assert!(!delivery.is_free());
+    }
+
+    #[test]
+    fn what_is_answered_in_the_inbox_has_a_turn_only_the_user_joins() {
+        let reply = |n| from("inbox", Addressee::Inbox { post: 3, reply: n }.into());
+        let hours = from("hours", Addressee::Automation { automation: 1, after: None }.into());
+        let mut delivery = Delivery::default();
+        delivery.set_steering(Steering::NextPoint);
+        delivery.deliver(message("a"));
+        // It waits for the turn, and nothing but the user's message goes into its own.
+        assert_eq!(delivery.deliver(reply(1)), []);
+        assert_eq!(delivery.deliver(hours.clone()), []);
+        assert_eq!(delivery.observe(&finished(None)), [Step::Send(reply(1))]);
+        assert_eq!(delivery.deliver(from("t", Origin::Task)), []);
+        assert_eq!(delivery.observe(&finished(None)), [Step::Send(hours)]);
+        assert_eq!(delivery.observe(&Event::ThinkingStarted), []);
+        assert_eq!(delivery.observe(&finished(None)), [Step::Send(from("t", Origin::Task))]);
+        delivery.observe(&finished(None));
+        assert_eq!(delivery.deliver(reply(2)), [Step::Send(reply(2))]);
+        assert_eq!(delivery.deliver(message("b")), [Step::Steer(message("b"))]);
+        let settled = Origin::InboxReply { post: 3, reply: 2, folded: Some(4) };
+        assert_eq!(settled.unsettled(), reply(2).origin);
     }
 }

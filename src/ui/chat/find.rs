@@ -9,6 +9,7 @@ use regex::Regex;
 
 use crate::runner::AppPrompt;
 use crate::ui::find_bar::{FindBar, FindEvent, mark, matcher};
+use ar_agents::delivery::Origin;
 use ar_agents::transcript::Item;
 
 use super::{ChatView, fold, links};
@@ -174,7 +175,7 @@ impl ChatView {
                 match content {
                     // Nothing shows of them to find.
                     content if super::items::hidden(content) => {}
-                    Item::User { origin: ar_agents::delivery::Origin::ReviewComment { .. }, .. } => {}
+                    Item::User { origin: Origin::ReviewComment { .. } | Origin::InboxReply { .. }, .. } => {}
                     // A line saying when the app had the agent go on shows none of the message.
                     Item::User { text, origin, .. } if AppPrompt::of(text, *origin).is_some() => {}
                     Item::Agent { .. } => {

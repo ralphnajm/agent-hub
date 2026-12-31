@@ -179,6 +179,7 @@ const BOT_TOOLS: &[&str] = &[
     "bot_settings_get",
     "bot_settings_set",
     crate::app_usage::TOOL,
+    crate::inbox::TOOL,
     "thread_list",
     "thread_read",
     "thread_send",
@@ -3010,6 +3011,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         tools.extend(automation_definitions());
         tools.extend(crate::bot_settings::definitions());
         tools.push(crate::app_usage::definition());
+        tools.push(crate::inbox::definition());
     }
     tools
 }

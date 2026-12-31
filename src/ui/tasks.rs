@@ -17,6 +17,7 @@ use crate::usage::clock_time;
 use ar_agents::delivery::{BotNotice, LimitOffer, MessageCard, NoticeKind, Origin, PauseNotice};
 use ar_agents::{AgentKind, DetectedAgent};
 use ar_store::threads::new_thread_id;
+use ar_tasks::bot_posts::{BotPost, ReplyState};
 use ar_tasks::events::InThread;
 use ar_tasks::inbox::What;
 use ar_tasks::sync::{self, Effect, ThreadEvent};
@@ -435,6 +436,23 @@ impl WorkspaceView {
         }
     }
 
+    /// Has the user's replies among `posts`, which wait in the inbox, go to the bots they're for. A deleted
+    /// bot's stay until it's back.
+    pub(super) fn deliver_inbox_replies(&mut self, posts: &[BotPost], cx: &mut Context<Self>) {
+        for post in posts {
+            let Some(bot) = self.bots.iter().find(|bot| bot.id == post.bot).cloned() else { continue };
+            for reply in post.replies.iter().filter(|reply| reply.state == Some(ReplyState::Sent)) {
+                let runner = self.bot_runner(&bot, cx);
+                let taken = runner.update(cx, |runner, cx| runner.accept_inbox_reply(post, reply.n, cx));
+                if let Err(err) = taken
+                    && !matches!(err, ar_data::Error::Refused(ar_data::Refused::NotFound(_)))
+                {
+                    tracing::warn!(bot = bot.id, post = %post.id, "Couldn't pass on a reply from the inbox: {err}");
+                }
+            }
+        }
+    }
+
     /// `text` of ticket `task` with its files linked by their paths, which agents open them by.
     fn agent_text(&self, task: TaskId, text: &str) -> String {
         let store = FileStore::app();
@@ -732,9 +750,10 @@ impl WorkspaceView {
             return self.thread_tool(&caller, tool, arguments, cx);
         }
         let folder = runner.read(cx).folder().read(cx).path().to_path_buf();
+        let answers = runner.read(cx).answering();
         // Processes it starts are the app's to run.
         if tool.starts_with("process_") {
-            return Self::process_tool(thread, &folder, &role, tool, arguments, cx);
+            return Self::process_tool(thread, &folder, &role, answers, tool, arguments, cx);
         }
         // The repo's checks file, in the checkout the caller works in.
         if ar_tools::repo_checks::NAMES.contains(&tool) {
@@ -756,6 +775,9 @@ impl WorkspaceView {
         if tool == ar_tools::app_usage::TOOL {
             self.bot_of_thread(thread).ok_or("Only bots see how the app is used")?;
             return self.app_usage_tool(arguments);
+        }
+        if tool == ar_tools::inbox::TOOL {
+            return ar_tools::inbox::send(self.tasks.hub(), &role, arguments);
         }
         if tool == ar_tools::bot_create::TOOL {
             return self.bot_create_tool(&caller, arguments, cx);

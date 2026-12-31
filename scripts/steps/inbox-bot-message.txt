@@ -1,0 +1,42 @@
+# A bot's message is for what can't wait: it makes a desktop notification, which its answers don't. The same post
+# shows in the light theme and in a 900px window.
+# env: AR_TEST_START=inbox
+# env: AR_TEST_THEME=light
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=700); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/maily/memory" && printf '%s' '{"version":3,"id":"maily","name":"Maily","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/maily/bot.json" && printf 'Report.' > "$XDG/data/agent-hub/bots/maily/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/maily" 19d0000000b-1-0 "Maily chat"
+click Conversations
+click Maily
+text Message Maily
+click Tickets
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Maily chat" inbox_send '{"kind": "message", "title": "Mail is down", "text": "The server refuses the sign-in since **08:12**, so nothing comes in.\n\nIt says the password expired. Once you set a new one, I read what came meanwhile."}' "inbox as bp1"
+log Desktop notification: Mail is down: The server refuses the sign-in since 08:12
+entity inbox_entry subject=post:bp1 what.kind=message unread=true
+click Inbox, 1 unread
+click Mail is down, unread
+text Mail is down, current page
+text Maily: The server refuses the sign-in since 08:12, so nothing comes in.
+settled
+shot page
+key Return
+type I set a new one. Does it work?
+settled
+shot typed
+key ctrl+Return
+item OK: I set a new one. Does it work?
+text Maily: OK: I set a new one. Does it work?
+entity bot_post id=bp1 replies.0.state=answered replies.1.by.id=maily
+settled
+shot answered
+# Answered while they look elsewhere, it's unread, and no more than that.
+click Reply…
+type on go and now?
+key ctrl+Return
+text Maily is working
+click Tickets
+sh touch "$XDG/data/agent-hub/bots/maily/go"
+entity inbox_entry subject=post:bp1 what.type=replied unread=true
+text Inbox, 1 unread
+sh test "$(grep -rho 'Desktop notification' "$XDG/state/agent-hub/logs" | wc -l)" = 1
+click Inbox, 1 unread
+text Maily: OK: and now?

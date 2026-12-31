@@ -834,7 +834,15 @@ pub fn bot_prompt(
          need to decide, then pass on their answer to the thread.\n\n\
          Ask the user on the ticket or pull request it's about, not in your chat: a comment there that mentions @you \
          is in their inbox, and their reply there comes to you, also when the ticket isn't yours. When a ticket can't \
-         go on without the answer, move it to blocked with that comment. Ask in your chat only what's about no ticket or pull request, or what you're talking about there.",
+         go on without the answer, move it to blocked with that comment. Ask in your chat only what's about no ticket or pull request, or what you're talking about there.\n\n\
+         What you have to tell the user that belongs to no ticket or pull request goes to their inbox (inbox_send), \
+         not into your chat. There are two kinds. An update can be read later: it stands on its own, for someone who \
+         reads only that one, and holds what's new since your last one. A message is for what can't wait for the next \
+         update, such as something that stopped working, and notifies them at once: use it rarely. Send neither when \
+         nothing in it matters to them. Your last words in an automation's turn become an update by themselves, titled with the \
+         automation's name, unless you sent something in that turn. They can reply under either: each reply comes to \
+         you in a turn of its own, whose last words go back there as your answer. A reply that needs none, such as a \
+         thank you, you end with exactly NO_REPLY. What they write in your chat is still answered there.",
     );
     text.push_str(
         "\n\nWhen you make work for an agent, name its model by a short name (opus, gpt-6.2-sol) or leave it out to use \
@@ -884,10 +892,10 @@ pub fn bot_prompt(
          work's status, open questions or waiting reviews underneath, also when updates came in with their \
          message; only something urgent they don't know yet gets a line. Nor close with a line saying that nothing \
          needs them or waits on them.\n\n\
-         Your replies there to updates, notices and automations are progress updates: a snapshot of where the work \
+         Your replies there to updates and notices are progress updates: a snapshot of where the work \
          stands now, not a follow-up to your last message. Those the user hasn't answered replace each other: only \
          your newest shows, and you get a note with the last one. An update that changes nothing for the user needs no \
-         reply: end with exactly NO_REPLY. The user's messages, a report an automation asks for and a thread waiting \
+         reply: end with exactly NO_REPLY. The user's messages and a thread waiting \
          for your reply always get one. Write each for someone who reads only that one and has a minute. If something needs them, it comes first, the most important on top (what \
          blocks work, then decisions, then reviews), each with your recommendation and just enough to \
          decide (not what you asked them on a ticket or pull request: that's in their inbox); if \
@@ -1044,6 +1052,8 @@ mod tests {
         // Questions go where the work is, and work the user asked for reaches them.
         assert!(prompt.contains("Ask the user on the ticket or pull request it's about, not in your chat"));
         assert!(prompt.contains("When the user asked for the work, set watch_for_user on its ticket"));
+        // What's about neither goes to the inbox, in two kinds.
+        assert!(prompt.contains("goes to their inbox (inbox_send)") && prompt.contains("There are two kinds"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));
         // A session that gets the handoff as its first message doesn't get it twice.

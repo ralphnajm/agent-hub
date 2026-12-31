@@ -26,7 +26,8 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::pages::open_page;
 use crate::ui::sizes::{IconSize, space};
 use crate::ui::trail;
-use ar_agents::transcript::{Item, ReviewTurn, ToolStatus, in_silent_turn, is_no_reply};
+use ar_agents::transcript::{Elsewhere, ElsewhereTurn, Item, ToolStatus, in_silent_turn, is_no_reply};
+use ar_store::ui_state::PageStep;
 
 /// What an item is to the turn's work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,8 +109,8 @@ pub(super) struct Worked {
     /// Its items, from its first step to its last. Its first item's place in
     /// the conversation is what keeps it open, as it stays while the run grows.
     pub range: Range<usize>,
-    /// The pull request being answered, for a quiet turn.
-    review: Option<ar_tasks::PullRequestId>,
+    /// Where it's answered, for a turn that isn't in the chat.
+    elsewhere: Option<Elsewhere>,
     /// How many tools it called.
     pub tools: usize,
     /// Whether the turn still runs and nothing came after the run yet: its
@@ -123,16 +124,9 @@ pub(super) struct Worked {
 }
 
 impl Worked {
-    pub fn review(turn: ReviewTurn) -> Self {
-        let ReviewTurn { range, review, live } = turn;
-        Self {
-            latest: range.start,
-            range,
-            review: Some(ar_tasks::PullRequestId(review)),
-            live,
-            tools: 0,
-            seconds: None,
-        }
+    pub fn elsewhere(turn: ElsewhereTurn) -> Self {
+        let ElsewhereTurn { range, about, live } = turn;
+        Self { latest: range.start, range, elsewhere: Some(about), live, tools: 0, seconds: None }
     }
 
     /// The row's words: "Worked for 40s · 3 tools", "Working… · 3 tools".
@@ -178,7 +172,7 @@ pub(super) fn worked_at(items: &[Item], index: usize, busy: bool, ended: Option<
         _ => None,
     };
     let seconds = before.zip(after).and_then(|(before, after)| u64::try_from(after - before).ok());
-    Some(Worked { range, review: None, tools, live: busy && end == items.len(), latest, seconds })
+    Some(Worked { range, elsewhere: None, tools, live: busy && end == items.len(), latest, seconds })
 }
 
 impl ChatView {
@@ -197,8 +191,8 @@ impl ChatView {
     pub(super) fn worked_at(&self, index: usize, cx: &App) -> Option<Worked> {
         let transcript = self.transcript(cx);
         transcript
-            .review_turn_at(index)
-            .map(Worked::review)
+            .elsewhere_turn_at(index)
+            .map(Worked::elsewhere)
             .or_else(|| worked_at(&transcript.items, index, transcript.busy, self.ended(cx)))
     }
 
@@ -211,7 +205,7 @@ impl ChatView {
 
     /// Whether the user opened the run of work, or find shows a match in it.
     pub(super) fn worked_is_open(&self, worked: &Worked, cx: &App) -> bool {
-        let waiting = worked.review.is_some() && self.transcript(cx).items[worked.range.clone()].iter()
+        let waiting = worked.elsewhere.is_some() && self.transcript(cx).items[worked.range.clone()].iter()
             .any(|item| matches!(item, Item::Tool(tool) if matches!(tool.status, ToolStatus::Asking(_) | ToolStatus::Held(_))));
         waiting
             || !self.opened_in(&worked.range, cx).is_empty()
@@ -234,7 +228,7 @@ impl ChatView {
         let scroller = self.scroller.read(cx);
         let top = scroller.logical_scroll_top().item_ix;
         let reading = !scroller.is_following_tail() && (from..count).contains(&top);
-        if let Some(worked) = self.worked_at(top, cx).filter(|worked| reading && worked.review.is_none())
+        if let Some(worked) = self.worked_at(top, cx).filter(|worked| reading && worked.elsewhere.is_none())
             && !self.worked_is_open(&worked, cx)
             && folds_notes(&self.transcript(cx).items, &worked, ended - offset)
         {
@@ -275,31 +269,58 @@ impl ChatView {
     }
 }
 
+/// What the row of a turn answered elsewhere says: its words, what it's about by name, and the page of that.
+fn answered(about: Elsewhere, worked: &Worked, chat: &ChatView, cx: &App) -> (&'static str, String, PageStep) {
+    let live = worked.live;
+    let (id, title) = match about {
+        Elsewhere::PullRequest(id) => {
+            let id = ar_tasks::PullRequestId(id);
+            let reviews = chat.thread(cx).reviews.read(cx);
+            let key = reviews.get(id).map_or_else(|| id.to_string(), ar_tasks::PullRequest::key);
+            let title = if live { "Answering your comment on" } else { "Answered your comment on" };
+            return (title, key, trail::pull_request(id));
+        }
+        Elsewhere::Reply(id) if live => (id, "Answering in the inbox:"),
+        Elsewhere::Reply(id) => {
+            // One that a message in the chat, a failure or a stop took away from it didn't end there.
+            let turn = chat.transcript(cx).items[worked.range.clone()].iter().rev();
+            let ended = turn
+                .take_while(|item| !matches!(item, Item::User { .. }))
+                .any(|item| matches!(item, Item::Agent { ends_turn: true, .. }));
+            (id, if ended { "Answered in the inbox:" } else { "Worked on your reply in the inbox:" })
+        }
+        Elsewhere::Report(id) => (id, "Sent to the inbox:"),
+    };
+    let id = ar_tasks::BotPostId(id);
+    let workspace = chat.workspace.as_ref().and_then(gpui::WeakEntity::upgrade);
+    let name = workspace.and_then(|workspace| workspace.read(cx).inbox_title(id, cx));
+    (title, name.unwrap_or_else(|| "deleted".to_owned()), trail::post(id))
+}
+
 /// The row a run of work folds into; the whole row opens or closes it.
 fn render_header(worked: &Worked, open: bool, view: &Entity<ChatView>, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let (view, range) = (view.clone(), worked.range.clone());
-    let (label, title, link) = if let Some(id) = worked.review {
-        let title = if worked.live { "Answering your comment on" } else { "Answered your comment on" };
-        let key = view
-            .read(cx)
-            .thread(cx)
-            .reviews
-            .read(cx)
-            .get(id)
-            .map_or_else(|| id.to_string(), ar_tasks::PullRequest::key);
-        let label = format!("{title} {key}");
+    let (label, title, link) = if let Some(about) = worked.elsewhere {
+        let (title, name, step) = answered(about, worked, view.read(cx), cx);
+        let label = format!("{title} {name}");
         let link = div()
-            .id("pull-request")
+            .id("answered-elsewhere")
             .role(Role::Link)
-            .aria_label(SharedString::from(key.clone()))
+            .aria_label(SharedString::from(match about {
+                Elsewhere::PullRequest(_) => name.clone(),
+                // Else it'd be called as what it's of: an automation, say, that's listed beside it.
+                Elsewhere::Reply(_) | Elsewhere::Report(_) => format!("Open {name}"),
+            }))
+            .min_w_0()
+            .truncate()
             .cursor_pointer()
             .text_color(theme.link)
             .hover(gpui::Styled::underline)
-            .child(key)
+            .child(SharedString::from(name))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                open_page(trail::pull_request(id), window, cx);
+                open_page(step.clone(), window, cx);
             });
         (label, title.to_owned(), Some(link))
     } else {
@@ -333,7 +354,7 @@ pub(super) fn render(
 ) -> gpui::AnyElement {
     let open = view.read(cx).worked_is_open(worked, cx);
     let first = index == worked.range.start;
-    let shows_latest = !open && worked.review.is_none() && worked.live && index == worked.latest;
+    let shows_latest = !open && worked.elsewhere.is_none() && worked.live && index == worked.latest;
     if !open && !first && !shows_latest {
         return div().into_any_element();
     }

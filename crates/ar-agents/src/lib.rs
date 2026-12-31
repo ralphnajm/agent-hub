@@ -672,7 +672,7 @@ pub enum PassingError {
 
 impl Event {
     /// Whether the agent writes, thinks or calls a tool: with no turn running, it went on by itself.
-    pub(crate) fn is_work(&self) -> bool {
+    pub fn is_work(&self) -> bool {
         matches!(
             self,
             Self::TextStarted | Self::TextDelta(_) | Self::ThinkingStarted | Self::ThinkingDelta(_) | Self::ToolCall(_)

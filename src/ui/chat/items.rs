@@ -341,7 +341,7 @@ pub(super) fn render_item(
     // In a bot's chat, the replies the user hasn't answered fold into one row above the newest.
     let earlier = chat
         .earlier_at(index, cx)
-        .filter(|earlier| index == earlier.range.start && chat.transcript(cx).review_turn_at(index).is_none());
+        .filter(|earlier| index == earlier.range.start && chat.transcript(cx).elsewhere_turn_at(index).is_none());
     let Some(earlier) = earlier else { return render_shown(item, index, cwd, cx, view) };
     let open = chat.earlier_is_open(&earlier);
     let header = column(chat.gap_above_earlier(index, cx), cx).child(latest::render_header(&earlier, open, view, cx));
@@ -358,7 +358,7 @@ fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<C
     let Some((block, start)) = chat.block_at(index, cx) else { return div().into_any_element() };
     // Folded, with the updates it's among.
     if chat.earlier_at(index, cx).is_some_and(|earlier| !chat.earlier_is_open(&earlier))
-        && chat.transcript(cx).review_turn_at(index).is_none()
+        && chat.transcript(cx).elsewhere_turn_at(index).is_none()
     {
         return div().into_any_element();
     }
@@ -559,8 +559,8 @@ pub(super) fn render_end(view: &Entity<ChatView>, cx: &App) -> gpui::AnyElement 
         return column(above, cx).pb(space::S).child(render_carry_on(view, cx)).into_any_element();
     }
     let transcript = &runner.transcript;
-    let answers_review = transcript.review_turn_at(transcript.items.len().saturating_sub(1)).is_some();
-    let doing = runner.activity().filter(|activity| !answers_review && !shown_above(&transcript.items, *activity));
+    let elsewhere = transcript.elsewhere_turn_at(transcript.items.len().saturating_sub(1)).is_some();
+    let doing = runner.activity().filter(|activity| !elsewhere && !shown_above(&transcript.items, *activity));
     column(above.min(height), cx)
         .h(height)
         .children(doing.map(|activity| render_activity(activity, cx)))

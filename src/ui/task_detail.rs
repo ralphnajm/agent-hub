@@ -814,7 +814,7 @@ impl WorkspaceView {
     }
 
     /// Who did something, their face and name, with a person's card on hover.
-    fn actor_named(&self, id: String, by: &Actor, weight: FontWeight, cx: &App) -> AnyElement {
+    pub(super) fn actor_named(&self, id: String, by: &Actor, weight: FontWeight, cx: &App) -> AnyElement {
         let mark = match by.party() {
             Some(party) => crate::ui::avatar::face_on_card(&party, IconSize::Md, cx),
             None => self.actor_avatar(by, IconSize::Md, cx),
@@ -1388,7 +1388,7 @@ fn comment_card(cx: &App) -> gpui::Div {
 }
 
 /// How long ago `at` was, with the day and time on hover.
-fn moment(id: &str, at: i64, cx: &App) -> impl IntoElement + use<> {
+pub(super) fn moment(id: &str, at: i64, cx: &App) -> impl IntoElement + use<> {
     let exact = jiff::Timestamp::from_second(at)
         .map_or_default(|at| at.to_zoned_datetime(TimeZone::system()).strftime("%b %-d, %Y, %H:%M").to_string());
     let exact = SharedString::from(exact);

@@ -97,7 +97,7 @@ impl ChatView {
     pub(super) fn block_at(&self, index: usize, cx: &App) -> Option<(Block, usize)> {
         let transcript = self.transcript(cx);
         let item = transcript.items.get(index)?;
-        if let Some(turn) = transcript.review_turn_at(index) {
+        if let Some(turn) = transcript.elsewhere_turn_at(index) {
             return Some((Block::Work, turn.range.start));
         }
         if let Some(earlier) = self.earlier_at(index, cx).filter(|earlier| !self.earlier_is_open(earlier)) {
@@ -114,7 +114,9 @@ impl ChatView {
             // An answer to the agent's questions, which their record shows.
             Item::User { .. } if hidden(item) => return None,
             // What the user wrote elsewhere, such as a comment on a review: the agent has it, the chat doesn't show it.
-            Item::User { origin: Origin::Quiet | Origin::ReviewComment { .. }, .. } => return None,
+            Item::User { origin: Origin::Quiet | Origin::ReviewComment { .. } | Origin::InboxReply { .. }, .. } => {
+                return None;
+            }
             Item::User { text, origin, .. } if AppPrompt::of(text, *origin).is_some() => Block::Mark,
             Item::User { origin, .. } if is_update(*origin) => Block::Notice,
             Item::User { .. } => Block::Message,

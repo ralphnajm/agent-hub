@@ -230,7 +230,7 @@ impl ThreadRunner {
         let id = waited.process.id.clone();
         let bytes = ar_pty::log::whole_size(&log_file(&id));
         // Recorded before the bot is told: it hears of the end even if the app stops in between.
-        let hand_over = ProcessAction::HandOver { id: id.clone(), seen: bytes };
+        let hand_over = ProcessAction::HandOver { id: id.clone(), seen: bytes, answers: self.answering };
         if let Err(err) = crate::data::database().apply(&Actor::App, &hand_over) {
             tracing::warn!("Could not hand a command over: {err}");
             return;

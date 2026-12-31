@@ -111,6 +111,7 @@ impl WorkspaceView {
             | Command::InboxDelete
             | Command::InboxReadAll
             | Command::InboxDeleteRead
+            | Command::InboxReply
             | Command::StopAgent
             | Command::VoiceInput
             | Command::TicketStatus
@@ -175,6 +176,7 @@ impl WorkspaceView {
             Some(PageStep::PullRequest { .. }) if self.on_entry() => Some(Place::InboxPullRequest),
             Some(PageStep::Document { .. }) if self.on_entry() => Some(Place::InboxPlan),
             Some(PageStep::Thread(_)) if self.on_entry() => Some(Place::InboxChat),
+            Some(PageStep::Post { .. }) => Some(Place::InboxPost),
             Some(PageStep::Ticket { .. }) => Some(Place::Ticket),
             Some(PageStep::PullRequest { .. }) => self.review_page().map(|screen| review_tab(screen.read(cx))),
             Some(PageStep::Document { .. }) => Some(Place::Documents),

@@ -21,6 +21,7 @@ use super::chat::ChatView;
 use super::documents::DocPage;
 use super::files::{FileEvent, FilesPanel};
 use super::filter::quick::QuickEdit;
+use super::post_page::PostPage;
 use super::processes::{ProcessLog, SectionEvent};
 use super::pull_request::PullRequestScreen;
 use super::resize_handle::workspace_width;
@@ -34,7 +35,7 @@ use crate::ui::icons::IconName;
 use ar_store::processes;
 use ar_store::ui_state::{ChatRef, PageStep, SectionPage};
 use ar_tasks::documents::DocId;
-use ar_tasks::{PullRequestId, PullRequestRef, TaskId, ThreadRef};
+use ar_tasks::{BotPostId, PullRequestId, PullRequestRef, TaskId, ThreadRef};
 
 /// The view a ticket opened afresh is in: of all tickets.
 const ALL_TICKETS: &str = "all";
@@ -44,6 +45,7 @@ const ALL_TICKETS: &str = "all";
 #[derive(Default)]
 pub(super) struct Pages {
     pub tickets: std::collections::HashMap<TaskId, TaskPage>,
+    pub posts: std::collections::HashMap<BotPostId, PostPage>,
     pub documents: std::collections::HashMap<DocId, Entity<DocPage>>,
     pub processes: std::collections::HashMap<String, (Entity<ProcessLog>, Subscription)>,
     /// The files panels with a file open, by chat.
@@ -200,6 +202,9 @@ impl WorkspaceView {
                 .get_including_deleted(TaskId(*id))
                 .is_some_and(|task| task.deleted == (*page == SectionPage::DeletedTickets)),
             PageStep::PullRequest { id } => self.tasks.tasks().review(PullRequestId(*id)).is_some(),
+            PageStep::Post { id } => {
+                self.pages.posts.contains_key(&BotPostId(*id)) || self.inbox_title(BotPostId(*id), cx).is_some()
+            }
             PageStep::Document { key } => document_key(key).is_some_and(|key| self.documents.read(cx).has(key)),
             PageStep::Thread(chat) => known(chat) || self.runners.contains_key(&chat.id),
             PageStep::Process { id, .. } => match self.pages.processes.get(id) {
@@ -273,7 +278,7 @@ impl WorkspaceView {
                 self.picked_document(cx);
             }
             // These have no section of their own.
-            PageStep::Thread(_) | PageStep::Process { .. } | PageStep::File { .. } => {}
+            PageStep::Post { .. } | PageStep::Thread(_) | PageStep::Process { .. } | PageStep::File { .. } => {}
         }
     }
 
@@ -365,6 +370,7 @@ impl WorkspaceView {
         let shown = self.page_on_top().cloned();
         let open: Vec<PageStep> = self.trails.all().cloned().collect();
         self.pages.tickets.retain(|id, _| open.contains(&trail::ticket(*id)));
+        self.pages.posts.retain(|id, _| open.contains(&trail::post(*id)));
         self.pages
             .processes
             .retain(|id, _| open.iter().any(|s| matches!(s, PageStep::Process { id: of, .. } if of == id)));
@@ -425,6 +431,11 @@ impl WorkspaceView {
                 let id = PullRequestId(*id);
                 self.reviews_page.screen(id).is_some() || self.add_review_screen(id, window, cx)
             }
+            PageStep::Post { id } => {
+                let id = BotPostId(*id);
+                self.pages.posts.entry(id).or_insert_with(|| Self::make_post_page(id, window, cx));
+                true
+            }
             PageStep::Document { key } => {
                 let Some(key) = document_key(key) else { return false };
                 self.pages.documents.entry(key).or_insert_with(|| {
@@ -476,6 +487,7 @@ impl WorkspaceView {
     pub(super) fn focus_page(&mut self, step: &PageStep, window: &mut Window, cx: &mut Context<Self>) {
         match step {
             PageStep::Ticket { .. } => self.focus_board(window, cx),
+            PageStep::Post { id } => self.focus_post(BotPostId(*id), window, cx),
             PageStep::PullRequest { .. } => {
                 if let Some(screen) = self.review_page().cloned() {
                     screen.update(cx, |screen, cx| screen.focus(window, cx));
@@ -515,6 +527,7 @@ impl WorkspaceView {
         let one_column = self.one_column(window, cx);
         let page = match step {
             PageStep::Ticket { id } => self.render_ticket(TaskId(*id), window, cx),
+            PageStep::Post { id } => self.render_post(BotPostId(*id), window, cx),
             PageStep::PullRequest { .. } => self.review_page().cloned().map(IntoElement::into_any_element),
             PageStep::Document { key } => {
                 document_key(key).and_then(|key| self.pages.documents.get(&key).cloned()).map(|page| {
@@ -536,6 +549,7 @@ impl WorkspaceView {
     pub(super) fn page_actions(&self, step: &PageStep, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match step {
             PageStep::Ticket { id } => self.ticket_actions(TaskId(*id), window, cx),
+            PageStep::Post { .. } => Vec::new(),
             PageStep::PullRequest { .. } => {
                 let screen = self.review_page().cloned();
                 screen.map_or_default(|screen| screen.update(cx, |s, cx| s.header_actions(window, cx)))
@@ -693,6 +707,7 @@ impl WorkspaceView {
         match step {
             PageStep::Ticket { id } => self.tasks.tasks().key_of(TaskId(*id)),
             PageStep::PullRequest { id } => self.review_key(PullRequestId(*id)),
+            PageStep::Post { id } => self.inbox_title(BotPostId(*id), cx).unwrap_or_default(),
             PageStep::Document { key } => key.clone(),
             PageStep::Thread(chat) => match self.bot_of_thread(&chat.id) {
                 Some(bot) => bot.name.clone(),

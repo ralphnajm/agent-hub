@@ -873,6 +873,10 @@ pub enum PageStep {
     PullRequest {
         id: u64,
     },
+    /// What a bot wrote to the user's inbox.
+    Post {
+        id: u64,
+    },
     Document {
         key: String,
     },
@@ -977,6 +981,9 @@ pub struct BoardDrafts {
     /// The tasks whose comment being written stays in Agent Hub, rather than going to the ticket's host.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub private_comments: BTreeSet<u64>,
+    /// The reply being written under what a bot wrote, by its post's number.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub post_replies: BTreeMap<u64, String>,
 }
 
 /// The list view's scroll key.
@@ -1450,6 +1457,7 @@ mod tests {
                 ..NewTaskDraft::default()
             }),
             comments: [(4, "Looks right".into())].into(),
+            post_replies: BTreeMap::from([(3, "By Friday".into())]),
             private_comments: [4].into(),
         };
         let store = open(&path);

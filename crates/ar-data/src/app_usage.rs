@@ -48,6 +48,8 @@ named! {
         InboxPlan = "inbox.plan",
         InboxPullRequest = "inbox.pull_request",
         InboxChat = "inbox.chat",
+        /// What a bot wrote to the inbox, wherever it's opened from.
+        InboxPost = "inbox.post",
         Chat = "chat",
         /// The files changed, in the panel beside a chat.
         ChatChanges = "chat.changes",
@@ -121,6 +123,8 @@ named! {
         InboxDelete = "inbox_delete",
         InboxReadAll = "inbox_read_all",
         InboxDeleteRead = "inbox_delete_read",
+        /// Replying under what a bot wrote.
+        InboxReply = "inbox_reply",
         Search = "search",
         NewTicket = "new_ticket",
         SearchTickets = "search_tickets",

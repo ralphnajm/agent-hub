@@ -486,7 +486,9 @@ icon stands only where no particular bot is meant.
   opens and closes it. Open, the steps are 32px, 4 apart, and hang in order off a hairline under the icon, starting
   where its words do. A shell command is its mark and the command, without "Ran" or the shell's name. While the
   turn runs it reads "Working… · 3 tools" with only the latest step under it. What waits on the user, the
-  questions asked and pull request cards stay outside it.
+  questions asked and pull request cards stay outside it. In a bot's own chat, a turn on a
+  notice is the notice's row alone, from its start: "Automation · Check in · Worked for 5s · 2 tools". It opens to the
+  notice's text, then all the bot did and said.
 - **Selectable card** (Raised): mark, name, one line of muted metadata, and its checkbox; the
   accent border when selected.
 - **Chip** (Raised, radius 4): icon or thumbnail, a name, and an × that appears on hover.

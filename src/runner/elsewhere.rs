@@ -150,7 +150,9 @@ impl ThreadRunner {
                 self.settle_reply(post, reply, with, None);
             }
             Addressee::Automation { automation, after } if !is_no_reply(&said) => {
-                self.report(automation, after, said, None);
+                if self.report(automation, after, said, None).is_err() {
+                    self.unreported = Some(addressee);
+                }
             }
             Addressee::Automation { .. } => {}
         }
@@ -177,17 +179,28 @@ impl ThreadRunner {
     }
 
     /// Sends `text` as what the automation came to; the post it is, unless the bot sent one itself.
-    fn report(&self, automation: u64, after: Option<u64>, text: String, ended: Option<String>) -> Option<BotPostId> {
-        let bot = self.bot.as_ref()?.id.clone();
+    fn report(
+        &self,
+        automation: u64,
+        after: Option<u64>,
+        text: String,
+        ended: Option<String>,
+    ) -> Result<Option<BotPostId>, Error> {
+        let Some(bot) = self.bot.as_ref().map(|bot| bot.id.clone()) else { return Ok(None) };
         let title = self.automation_name(automation);
         let report = BotPostAction::new(Op::Report { bot, title, text, after, ended });
-        match crate::data::database().apply(&Actor::App, &report) {
-            Ok(_) => report.take(),
-            Err(err) => {
-                tracing::error!(thread = %self.id, "Could not send an automation's report to the inbox: {err}");
-                None
-            }
-        }
+        crate::data::database().apply(&Actor::App, &report).inspect_err(|err| {
+            tracing::error!(thread = %self.id, "Could not send an automation's report to the inbox: {err}");
+        })?;
+        Ok(report.take())
+    }
+
+    /// Whether the bot sent something to the inbox itself past its post number `after`.
+    fn sent_since(&self, after: Option<u64>) -> bool {
+        let Some(bot) = &self.bot else { return false };
+        crate::data::database()
+            .read(|read| bot_posts::sent_since(read, &bot.id, after.unwrap_or(u64::MAX)))
+            .unwrap_or_default()
     }
 
     /// Whom the commands the thread waits on are for.
@@ -216,7 +229,7 @@ impl ThreadRunner {
             self.background_work > 0 || self.transcript.ended_asking() || self.commands_for().contains(&addressee);
         let said = self.transcript.final_words();
         // Nobody reads it in the chat, so it's no news there.
-        self.quiet_end = true;
+        (self.quiet_end, self.wordless_end) = (true, true);
         match (addressee, said) {
             (Addressee::Inbox { post, reply }, said) => {
                 let stored = match said {
@@ -229,17 +242,30 @@ impl ThreadRunner {
                     Some(_) => self.settle_reply(post, reply, Settled::NotNeeded, Some(self.id.clone())),
                 };
                 // What couldn't be stored shows in the chat, rather than nowhere.
-                self.quiet_end = stored;
+                (self.quiet_end, self.wordless_end) = (stored, stored);
                 self.transcript.settle_review_turn(stored, true);
             }
             // The report is what the command comes to.
             (Addressee::Automation { .. }, Some(said)) if more_comes || is_no_reply(&said) => {}
             (Addressee::Automation { automation, after }, Some(said)) => {
-                if let Some(post) = self.report(automation, after, said, Some(self.id.clone())) {
-                    self.transcript.settle_report(post.0);
+                match self.report(automation, after, said, Some(self.id.clone())) {
+                    Ok(Some(post)) => drop(self.transcript.settle_report(post.0)),
+                    // The bot sent something itself.
+                    Ok(None) => {}
+                    // What couldn't be sent shows in the chat, rather than nowhere.
+                    Err(_) => {
+                        self.transcript.settle_unsent();
+                        (self.quiet_end, self.wordless_end) = (false, false);
+                    }
                 }
             }
-            (Addressee::Automation { .. }, None) => {}
+            (Addressee::Automation { .. }, None) if more_comes => {}
+            // It went on working after its last words: unless it sent something itself, the chat has those.
+            (Addressee::Automation { after, .. }, None) => {
+                if !self.sent_since(after) && self.transcript.settle_unsent().is_some() {
+                    self.quiet_end = false;
+                }
+            }
         }
         Some(start)
     }
@@ -249,9 +275,7 @@ impl ThreadRunner {
     pub(super) fn ask_for_inbox_answers(&mut self) {
         let Some(bot) = self.bot.as_ref().map(|bot| bot.id.clone()) else { return };
         if let Some(addressee @ Addressee::Automation { automation, after }) = self.unreported.take()
-            && !crate::data::database()
-                .read(|read| bot_posts::sent_since(read, &bot, after.unwrap_or(u64::MAX)))
-                .unwrap_or_default()
+            && !self.sent_since(after)
         {
             let text = unreported(&self.automation_name(automation));
             self.delivery.wait_first(told(text, addressee));

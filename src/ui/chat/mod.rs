@@ -11,7 +11,6 @@ mod fold;
 mod header;
 mod history;
 mod items;
-mod latest;
 mod links;
 mod marks;
 mod mention;
@@ -115,8 +114,8 @@ pub struct ChatView {
     taken_actions: std::collections::HashSet<String>,
     /// The runs of reads and searches the user opened, by their first item.
     unfolded: std::collections::HashSet<usize>,
-    /// The earlier replies in a bot's chat the user opened, by their first item.
-    earlier_open: std::collections::HashSet<usize>,
+    /// Whom each turn at hand answers, as of the last change: a bot's fold that don't answer the chat.
+    turns: ar_agents::transcript::Turns,
     /// The turns whose work the user opened, by the place in the whole
     /// conversation of their first item; kept with the app's UI state.
     worked_open: std::collections::BTreeSet<usize>,
@@ -174,6 +173,7 @@ impl ChatView {
             )
         };
         let busy = runner.read(cx).is_busy();
+        let turns = runner.read(cx).transcript.turns();
         // A turn that runs as the chat opens folds when it ends.
         let ended_before = {
             let transcript = &runner.read(cx).transcript;
@@ -317,7 +317,7 @@ impl ChatView {
             toggled: std::collections::HashSet::new(),
             taken_actions: std::collections::HashSet::new(),
             unfolded: std::collections::HashSet::new(),
-            earlier_open: std::collections::HashSet::new(),
+            turns,
             worked_open,
             ended_before,
             updates_open,
@@ -360,10 +360,14 @@ impl ChatView {
         };
         shift(&mut self.toggled);
         shift(&mut self.unfolded);
-        shift(&mut self.earlier_open);
         shift(&mut self.full_output);
+        let changed = self.follow_turns(count, cx);
         self.scroller.update(cx, |scroller, cx| {
             scroller.prepend(count, cx);
+            // The earlier items may say whom a turn further down answers.
+            if let Some(changed) = changed {
+                scroller.remeasure_items(changed..scroller.item_count(), cx);
+            }
         });
         cx.notify();
     }
@@ -822,8 +826,22 @@ impl ChatView {
         self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
     }
 
+    /// Reads again whom the turns answer, once `before` earlier items came in front. Returns the first
+    /// item that was there for which it changed.
+    fn follow_turns(&mut self, before: usize, cx: &App) -> Option<usize> {
+        if !self.thread(cx).is_bot_home() {
+            return None;
+        }
+        let transcript = self.transcript(cx);
+        let (turns, count) = (transcript.turns(), transcript.items.len());
+        let changed = turns.changed_since(&self.turns, before, count);
+        self.turns = turns;
+        changed
+    }
+
     /// Shows the items from `first` on, which were added or changed.
     fn changed(&mut self, first: usize, cx: &mut Context<Self>) {
+        let first = self.follow_turns(0, cx).map_or(first, |changed| changed.min(first));
         // The items, then what the agent is doing.
         let items = &self.transcript(cx).items;
         let count = items.len() + 1;
@@ -831,8 +849,6 @@ impl ChatView {
         let first = fold::run_at(items, first).map_or(first, |run| run.start.min(first));
         // So does one that joins the turn's work, or ends it.
         let first = self.worked_start(first, cx).unwrap_or(first);
-        // And a reply that ends a turn folds the one before it in a bot's chat.
-        let first = self.earlier_start(first, cx).unwrap_or(first);
         if self.scroller.read(cx).item_count() > count {
             // The turns opened among the items taken back are forgotten.
             let end = self.transcript(cx).offset + count - 1;
@@ -873,6 +889,7 @@ impl ChatView {
         let thread = self.thread(cx);
         let busy = thread.is_busy();
         let bars = [thread.pause().is_some(), thread.retry_pending().is_some(), thread.sdk_state(cx).is_some()];
+        self.follow_turns(0, cx);
         self.turns_moved(cx);
         // A bar takes its room from the end of the conversation, and says what an error there did.
         if std::mem::replace(&mut self.bars, bars) != bars {
@@ -892,8 +909,9 @@ impl ChatView {
             .rposition(|item| matches!(item, ar_agents::transcript::Item::Tool(_)))
             .and_then(|tool| worked::worked_at(items, tool, true, None))
             .map_or(last, |worked| worked.range.start);
+        // The whole of a turn that is one row in a bot's chat.
+        let start = self.worked_start(last, cx).map_or(start, |row| row.min(start));
         let count = items.len() + 1;
-        let start = self.earlier_start(start, cx).unwrap_or(start);
         self.scroller.update(cx, |scroller, cx| {
             let known = scroller.item_count().min(count);
             scroller.remeasure_items(start.min(known)..known, cx);

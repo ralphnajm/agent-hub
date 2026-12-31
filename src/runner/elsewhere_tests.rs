@@ -542,3 +542,57 @@ fn the_answer_to_a_question_asked_for_a_reply_is_for_the_reply() {
     assert_eq!(Bench::states(post), [ReplyState::Answered]);
     assert!(Bench::said(post)[1].contains("Blue"), "{:?}", Bench::said(post));
 }
+
+#[test]
+fn a_chat_message_during_a_notices_turn_has_the_rest_answer_it() {
+    use ar_agents::transcript::Answers;
+    let mut bench = Bench::new("Notice steered");
+    bench.update(|runner, cx| runner.deliver("narrate the news".into(), Origin::Task, cx));
+    bench.until("its work", |bench| bench.read(|runner| runner.transcript.items.len() > 2));
+    bench.write("And the weather?");
+    bench.rest();
+    assert!(!bench.read(ThreadRunner::quiet_end), "its answer is news");
+    bench.read(|runner| {
+        let (items, turns) = (&runner.transcript.items, runner.transcript.turns());
+        let asked = items.iter().position(|item| matches!(item, Item::User { origin: Origin::User, .. })).unwrap();
+        assert!((0..asked).all(|at| turns.at(at) == Answers::Nobody));
+        assert!((asked..items.len()).all(|at| turns.at(at) == Answers::Chat));
+    });
+    // The next notice's turn is nobody's again.
+    bench.update(|runner, cx| runner.deliver("news".into(), Origin::Task, cx));
+    bench.rest();
+    assert!(bench.read(ThreadRunner::quiet_end));
+}
+
+#[test]
+fn what_a_command_comes_to_is_news_only_when_the_user_had_it_run() {
+    let mut bench = Bench::new("Command news");
+    for (origin, quiet) in [(Origin::Task, true), (Origin::User, false)] {
+        if origin == Origin::User {
+            bench.write("background job, then check");
+        } else {
+            bench.update(|runner, cx| runner.deliver("background job, then check".into(), origin, cx));
+        }
+        bench.rest();
+        bench.restart();
+        assert_eq!(bench.command_ends(), None);
+        bench.rest();
+        assert_eq!(bench.chat().last().unwrap(), "The job passed.");
+        assert_eq!(bench.read(ThreadRunner::quiet_end), quiet, "{origin:?}");
+    }
+}
+
+#[test]
+fn a_report_that_goes_nowhere_shows_in_the_chat() {
+    use ar_agents::transcript::Answers;
+    let mut bench = Bench::new("Lost reporter");
+    let number = bench.automation("Hours");
+    // Its bot is gone from the store, so the inbox takes nothing from it.
+    bench.run_automation(number, "Hours", "on go count them");
+    bench.until("the turn", |bench| bench.read(ThreadRunner::is_busy));
+    bench.update(|runner, _| runner.bot.as_mut().unwrap().id = "nobody".into());
+    bench.go(true);
+    bench.rest();
+    assert!(!bench.read(ThreadRunner::quiet_end));
+    assert_eq!(bench.read(|runner| runner.transcript.turns().last()), Answers::Chat);
+}

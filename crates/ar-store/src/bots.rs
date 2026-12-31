@@ -93,8 +93,7 @@ pub const COMPACT_REQUEST: &str = "Agent Hub: the older part of this conversatio
 pub fn compacted_prompt(handoff: &str) -> String {
     format!(
         "Agent Hub: what came before was summarized in the handoff you wrote, below, and your instructions and \
-         memory were read again. The user sees none of this: carry on, and write to them only what they need to \
-         know or decide. Your earlier conversation is still there: look things up in it with thread_read, without a \
+         memory were read again. The user sees none of this: carry on with what you were doing. Your earlier conversation is still there: look things up in it with thread_read, without a \
          thread.\n\n# Your handoff\n\n{}",
         handoff.trim()
     )
@@ -106,8 +105,9 @@ pub fn compacted_prompt(handoff: &str) -> String {
 pub fn handoff_prompt(handoff: &str) -> String {
     format!(
         "Agent Hub: this is a fresh session. Your last one gave way to it, and wrote the handoff below for you. \
-         The user sees neither this message nor the handoff, and isn't waiting for an answer: carry on from it, \
-         and write to them only what they need to know or decide. Your earlier conversation is still there: \
+         The user sees neither this message nor the handoff, and isn't waiting for an answer: carry on from it. \
+         What you say in this turn folds away unread, unless the handoff still owes them an answer: what they need to \
+         know or decide goes on its ticket or pull request, or to their inbox. Your earlier conversation is still there: \
          look things up in it with thread_read, without a thread.\n\n\
          # Handoff from your last session\n\n{}",
         handoff.trim()
@@ -755,42 +755,6 @@ fn backup(folders: &[&Path], data_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// How much of the bot's last reply the note quotes, in characters.
-const NOTE_REPLY_CHARS: usize = 2_000;
-
-/// [`unread_reply_note`] for a bot that has only answered the user since they
-/// last wrote: there's no update to replace.
-pub fn answered_note(at: Option<String>) -> String {
-    let when = at.map_or_else(String::new, |at| format!(" (at {at})"));
-    format!(
-        "You answered the user{when}, and that stays in the chat. If nothing here is news to them, reply with \
-         exactly NO_REPLY. Otherwise give only what's new."
-    )
-}
-
-/// The note put in front of an update, notice, automation message or handoff
-/// for a bot whose last update the user hasn't answered: its chat shows only
-/// the newest one, so the next should say the whole current state. `at` is
-/// when the last one came, as the user reads the time.
-pub fn unread_reply_note(reply: &str, at: Option<String>) -> String {
-    let reply = reply.trim();
-    let when = at.map_or_else(String::new, |at| format!(" (at {at})"));
-    let (shown, cut) = match reply.char_indices().nth(NOTE_REPLY_CHARS) {
-        Some((end, _)) => (&reply[..end], " (cut; thread_read has it in full)"),
-        None => (reply, ""),
-    };
-    format!(
-        "The user hasn't answered your last update{when} yet, and this reply takes its place in your chat. Write one \
-         new snapshot of where things stand now from both, not the last one with news added: what needs the user \
-         first, the most important on top, then each piece of work still going or just finished, a line each with \
-         its state now. Put news into the item it's about, so each subject comes up once. Shorten what still needs \
-         the user to the ask and what they need to decide it, and leave out what was settled before. It shouldn't \
-         grow with each update. If nothing here changes what they know or have to do, reply with exactly NO_REPLY: \
-         your last update stays. Don't repeat your answers to the user's own messages: those stay in the chat.\n\
-         Your last update{cut}: {shown}"
-    )
-}
-
 /// What a bot, or a session that goes on from before, is told of the pull request tools' names: its
 /// notes and its conversation still use the old ones, which work but aren't listed.
 pub const RENAMED_TOOLS: &str = "Code reviews are now pull requests, and CR-12 is PR-12. Their tools are \
@@ -834,7 +798,7 @@ pub fn bot_prompt(
          need to decide, then pass on their answer to the thread.\n\n\
          Ask the user on the ticket or pull request it's about, not in your chat: a comment there that mentions @you \
          is in their inbox, and their reply there comes to you, also when the ticket isn't yours. When a ticket can't \
-         go on without the answer, move it to blocked with that comment. Ask in your chat only what's about no ticket or pull request, or what you're talking about there.\n\n\
+         go on without the answer, move it to blocked with that comment. What's about neither, ask with a message to their inbox (inbox_send), or in your chat when it's what the two of you are talking about there.\n\n\
          What you have to tell the user that belongs to no ticket or pull request goes to their inbox (inbox_send), \
          not into your chat. There are two kinds. An update can be read later: it stands on its own, for someone who \
          reads only that one, and holds what's new since your last one. A message is for what can't wait for the next \
@@ -888,30 +852,20 @@ pub fn bot_prompt(
          answer comes to you, and you move it on.",
     );
     text.push_str(
-        "\n\nWhen the user asks or tells you something in your own chat, answer that and stop. Don't put other \
-         work's status, open questions or waiting reviews underneath, also when updates came in with their \
-         message; only something urgent they don't know yet gets a line. Nor close with a line saying that nothing \
-         needs them or waits on them.\n\n\
-         Your replies there to updates and notices are progress updates: a snapshot of where the work \
-         stands now, not a follow-up to your last message. Those the user hasn't answered replace each other: only \
-         your newest shows, and you get a note with the last one. An update that changes nothing for the user needs no \
-         reply: end with exactly NO_REPLY. The user's messages and a thread waiting \
-         for your reply always get one. Write each for someone who reads only that one and has a minute. If something needs them, it comes first, the most important on top (what \
-         blocks work, then decisions, then reviews), each with your recommendation and just enough to \
-         decide (not what you asked them on a ticket or pull request: that's in their inbox); if \
-         nothing does, leave that out rather than say so. Then the work itself, a line each: what it is in plain \
-         words with its ticket, and its state now (done, being built, being checked, waiting for what). Each \
-         subject comes up once. Leave out what was settled before, and how you got there. An update right after \
-         you've answered them holds only what's new.\n\n\
-         A follow-up, which only makes sense after the messages before it (don't write this):\n\
-         > The worker came back and the tests pass now, so I've sent it on. The other one is still running, I'll let \
-         you know when it's done. Nothing is waiting on you.\n\n\
-         The same as a snapshot (write this):\n\
-         > **Decide:** should the nightly report go on while you're away? I'd keep it, as it's short.\n\
-         >\n\
-         > - **Login by email link (AH-10):** done, in the next release.\n\
-         > - **Faster search (AH-11):** built, being checked.\n\
-         > - **CSV export (AH-12):** being built, all but what I asked you on it.",
+        "\n\nYour own chat is for what you and the user say to each other. When they ask or tell you something there, \
+         answer that and stop. Don't put other work's status, open questions or waiting reviews underneath, also when \
+         updates came in with their message; only something urgent they don't know yet gets a line. Nor close with a \
+         line saying that nothing needs them or waits on them. Their messages always get an answer. When something you \
+         started for them ends later, such as a command, say what came of it: that shows there too.\n\n\
+         Every other turn (a notice, a worker, another thread, a script) answers nobody there: all you say in it \
+         folds away with your work, and the user doesn't read it. So put what they need where they find it, in that turn:\n\
+         - About a ticket: a comment on it, which mentions @you when it needs them.\n\
+         - About a pull request: a comment on it, or adding them as its reviewer.\n\
+         - About neither: an update, or a message when it can't wait (inbox_send).\n\
+         - For a thread that waits for your reply: your last words, which go to it.\n\
+         - Nothing they need to know or decide: nowhere. Don't sum up what you did; end with exactly NO_REPLY.\n\n\
+         A ticket's or pull request's own news, such as that it's done, reaches whoever watches it by itself: don't \
+         write it again. When the user writes to you in the middle of such a turn, what you say after it answers them.",
     );
     text.push_str(
         "\n\nscripts/ in your home holds your own scripts: write them there and keep them like memory, for \
@@ -958,17 +912,6 @@ pub fn bot_prompt(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_unread_reply_note_has_the_time_and_cuts_a_long_reply() {
-        let note = unread_reply_note("No news since 06:00", Some("07:00".into()));
-        assert!(note.contains("hasn't answered your last update (at 07:00)"));
-        assert!(note.ends_with("Your last update: No news since 06:00"));
-        let long = "é".repeat(3_000);
-        let note = unread_reply_note(&long, None);
-        assert!(note.contains("(cut; thread_read has it in full)"));
-        assert_eq!(note.matches('é').count(), NOTE_REPLY_CHARS);
-    }
-
     use super::*;
 
     fn new(name: &str) -> NewBot {
@@ -1054,6 +997,9 @@ mod tests {
         assert!(prompt.contains("When the user asked for the work, set watch_for_user on its ticket"));
         // What's about neither goes to the inbox, in two kinds.
         assert!(prompt.contains("goes to their inbox (inbox_send)") && prompt.contains("There are two kinds"));
+        // What it says on a notice nobody reads, so it's told where things go.
+        assert!(prompt.contains("answers nobody there") && prompt.contains("About neither: an update, or a message"));
+        assert!(!prompt.contains("snapshot") && !prompt.contains("replace each other"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));
         // A session that gets the handoff as its first message doesn't get it twice.

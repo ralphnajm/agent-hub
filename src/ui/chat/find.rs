@@ -275,10 +275,6 @@ impl ChatView {
         if let Some(worked) = self.worked_at(index, cx) {
             group = group.start.min(worked.range.start)..group.end.max(worked.range.end);
         }
-        // Or the folded replies of a bot's chat.
-        if let Some(earlier) = self.earlier_at(index, cx) {
-            group = group.start.min(earlier.range.start)..group.end.max(earlier.range.end);
-        }
         self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(group, cx));
     }
 

@@ -218,7 +218,7 @@ impl Origin {
     }
 
     /// These messages start their own turn rather than joining one already running.
-    fn starts_turn(self) -> bool {
+    pub(crate) fn starts_turn(self) -> bool {
         self == Self::ReviewRound || self.answers_elsewhere()
     }
 

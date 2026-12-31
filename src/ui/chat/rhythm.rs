@@ -19,7 +19,7 @@ use ar_agents::transcript::{Item, ToolStatus};
 pub(super) enum Block {
     /// The user's message.
     Message,
-    /// One line that opens: what the app or another agent told this one, or earlier updates.
+    /// One line that opens: what the app or another agent told this one, with what came of it in a bot's chat.
     Notice,
     /// The agent's words; `ends` once its turn ended with them.
     Words { ends: bool },
@@ -100,14 +100,11 @@ impl ChatView {
         if let Some(turn) = transcript.elsewhere_turn_at(index) {
             return Some((Block::Work, turn.range.start));
         }
-        if let Some(earlier) = self.earlier_at(index, cx).filter(|earlier| !self.earlier_is_open(earlier)) {
-            return Some((Block::Notice, earlier.range.start));
-        }
         if old_task_status(item).is_some() && self.is_user_chat(cx) {
             return Some((Block::Mark, index));
         }
         if let Some(worked) = self.worked_at(index, cx) {
-            return Some((Block::Work, worked.range.start));
+            return Some((if worked.notice { Block::Notice } else { Block::Work }, worked.range.start));
         }
         let found = self.find_item() == Some(index);
         let block = match item {
@@ -151,20 +148,9 @@ impl ChatView {
         Some((block, index))
     }
 
-    /// What shows right above the item at `index`. The row of the earlier updates it's the first of
-    /// counts, unless it's `for_row`, that row itself.
-    fn block_before(&self, index: usize, for_row: bool, cx: &App) -> Option<Block> {
-        let mut at = index;
-        loop {
-            let opens = |earlier: super::latest::Earlier| earlier.range.start == at && self.earlier_is_open(&earlier);
-            if !(for_row && at == index) && self.earlier_at(at, cx).is_some_and(opens) {
-                return Some(Block::Notice);
-            }
-            at = at.checked_sub(1)?;
-            if let Some((block, _)) = self.block_at(at, cx) {
-                return Some(block);
-            }
-        }
+    /// What shows right above the item at `index`.
+    fn block_before(&self, index: usize, cx: &App) -> Option<Block> {
+        (0..index).rev().find_map(|at| self.block_at(at, cx)).map(|(block, _)| block)
     }
 
     /// The space between speakers, less of it when compact.
@@ -174,18 +160,13 @@ impl ChatView {
 
     /// The space above the item at `index`, which is `block`.
     pub(super) fn gap_above(&self, index: usize, block: Block, cx: &App) -> Pixels {
-        gap(self.block_before(index, false, cx), block, Self::turn_gap(cx))
-    }
-
-    /// The space above the row the earlier updates fold into, whose first is at `index`.
-    pub(super) fn gap_above_earlier(&self, index: usize, cx: &App) -> Pixels {
-        gap(self.block_before(index, true, cx), Block::Notice, Self::turn_gap(cx))
+        gap(self.block_before(index, cx), block, Self::turn_gap(cx))
     }
 
     /// The space above what the agent is doing, and how tall the end of the conversation is with it:
     /// the same whether or not it works, less what a bar over the message box takes.
     pub(super) fn end_space(&self, cx: &App) -> (Pixels, Pixels) {
-        let last = self.block_before(self.transcript(cx).items.len(), false, cx);
+        let last = self.block_before(self.transcript(cx).items.len(), cx);
         let above = gap_at_end(last, Self::turn_gap(cx));
         let thread = self.thread(cx);
         let bars = if self.shows_bars(cx) {

@@ -1,9 +1,10 @@
 # In a bot's own chat, a turn that ended folds what the bot said on the way into
 # its Worked row, leaving its final message: while it runs, its messages show.
 # The row opens to the notes and tool calls in order. A message sent mid-turn
-# stays, with the last words before it.
+# stays, with the last words before it. A turn on news of the app's is the news' own row from its start, with its last words too.
 # The stand-in's narrate turn: two calls, words, one call, words, two calls, the reply.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Check in","trigger":{"type":"every","minutes":100000},"action":{"type":"create_task","title":"narrate the news","purpose":"Look around."},"runs":0,"last_run":%s,"created":%s}]}' $now $now > "$XDG/data/agent-hub/bots/watcher/automations.json"
 click Conversations
 text Start a chat
 click Watcher
@@ -48,7 +49,7 @@ move 835 760
 settled
 shot by-itself
 # Its words aren't in the accessibility tree: selecting the line copies them.
-drag 400 479 640 479
+drag 386 479 640 479
 key ctrl+c
 clipboard Started the job.
 click 400 700
@@ -59,6 +60,14 @@ textmatch Worked (for .*|briefly) · 2 tools
 move 835 760
 settled
 shot reopened
-drag 400 479 640 479
+drag 386 479 640 479
 key ctrl+c
 clipboard Started the job.
+# News: five calls and the words between them and after them are in its row.
+rclick Check in
+click Run now
+within 60 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.ends_turn') AND json_extract(body, '$.text') LIKE 'The build passes.%' => 2
+textmatch Worked( for .*| briefly)? · 5 tools
+move 835 760
+settled
+shot news

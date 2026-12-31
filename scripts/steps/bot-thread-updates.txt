@@ -47,8 +47,6 @@ restart
 text 1 update: AH-1
 text AH-1 · Check the index
 shot reopened
-# The bot's answer to the message above the card stays whole.
-notext 1 earlier update
 # The card's source link opens the ticket over the chat.
 click AH-1 · Check the index
 text Leave a comment…

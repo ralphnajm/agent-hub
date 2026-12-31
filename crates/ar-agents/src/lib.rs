@@ -13,6 +13,7 @@ pub mod delivery;
 pub mod handoff;
 pub mod mcp;
 pub mod policy;
+pub mod prompts;
 pub mod sign_in;
 pub mod supervisor;
 pub mod title;

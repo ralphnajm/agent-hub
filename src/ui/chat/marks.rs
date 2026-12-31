@@ -183,8 +183,14 @@ fn render_mark(mark: IconName, label: String, cx: &App) -> gpui::AnyElement {
 /// A line across the conversation where the app told the agent to go on for
 /// the user, such as after a usage limit reset: when, rather than what it said.
 pub(super) fn render_app_prompt(prompt: AppPrompt, at: Option<i64>, cx: &App) -> gpui::AnyElement {
+    let (mark, label) = app_prompt_line(prompt, at);
+    render_mark(mark, label, cx)
+}
+
+/// The mark and the words of that line.
+pub(super) fn app_prompt_line(prompt: AppPrompt, at: Option<i64>) -> (IconName, String) {
     let mark = if prompt == AppPrompt::Restarted { IconName::RotateCcw } else { IconName::Play };
-    render_mark(mark, app_prompt_label(prompt, at, crate::clock::now()), cx)
+    (mark, app_prompt_label(prompt, at, crate::clock::now()))
 }
 
 /// "Usage limit reset · went on at 13:00", in the user's time zone; without

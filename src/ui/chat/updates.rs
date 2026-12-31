@@ -1,6 +1,7 @@
 //! What the app and other agents tell a thread's agent: one line each that says
 //! what it is ("Automation · Check in"), and opens to what the agent was told.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use gpui::{
@@ -174,6 +175,68 @@ fn mark(card: &MessageCard, text: &str, origin: Origin, chat: &ChatView, cx: &Ap
     icon(glyph, size).flex_none().into_any_element()
 }
 
+/// The cards of a message to the agent, and whether it's a batch in a bot's own chat.
+fn cards_of<'a>(
+    cards: &'a [MessageCard],
+    text: &str,
+    origin: Origin,
+    view: &Entity<ChatView>,
+    cx: &App,
+) -> (Cow<'a, [MessageCard]>, bool) {
+    if cards.is_empty() {
+        return (Cow::Owned(vec![legacy_card(text, origin, view, cx)]), false);
+    }
+    (Cow::Borrowed(cards), ar_agents::delivery::is_batch(text, cards) && view.read(cx).thread(cx).is_bot_home())
+}
+
+/// What the line of a message to the agent shows: its mark, what it's called, and the first words of one another
+/// agent wrote, while it's closed.
+pub(super) struct Line {
+    pub mark: AnyElement,
+    pub label: SharedString,
+    pub preview: Option<SharedString>,
+}
+
+impl Line {
+    pub fn of(
+        cards: &[MessageCard],
+        text: &str,
+        origin: Origin,
+        open: bool,
+        view: &Entity<ChatView>,
+        cx: &App,
+    ) -> Self {
+        let (cards, batch) = cards_of(cards, text, origin, view, cx);
+        let (label, mark, preview) = match &cards[..] {
+            [card] if !batch => {
+                let written = matches!(origin, Origin::Thread | Origin::Worker) && !open;
+                let preview = first_words(&card.text).filter(|_| written);
+                (label(card, text), mark(card, text, origin, view.read(cx), cx), preview)
+            }
+            cards => (batch_label(cards), icon(IconName::Inbox, IconSize::Md).into_any_element(), None),
+        };
+        Self { mark, label: label.into(), preview: preview.map(SharedString::from) }
+    }
+
+    /// Its parts, in a row as wide as it may be.
+    pub fn children(self) -> impl Iterator<Item = AnyElement> {
+        let named = div().min_w_0().truncate().when(self.preview.is_some(), gpui::Styled::flex_none).child(self.label);
+        let preview = self.preview.map(|preview| div().min_w_0().truncate().child(preview).into_any_element());
+        [self.mark, named.into_any_element()].into_iter().chain(preview)
+    }
+}
+
+/// What the agent was told by a message, all of it, unless its parts say where they're from.
+pub(super) fn told(cards: &[MessageCard], text: &str, origin: Origin, view: &Entity<ChatView>, cx: &App) -> AnyElement {
+    let (cards, batch) = cards_of(cards, text, origin, view, cx);
+    let parts: Vec<AnyElement> = if !batch && cards.iter().all(|card| card.source.is_none()) {
+        vec![body(text, 0, view, cx)]
+    } else {
+        cards.iter().enumerate().map(|(number, card)| render_part(card, number, text, origin, view, cx)).collect()
+    };
+    v_flex().w_full().gap(space::M).children(parts).into_any_element()
+}
+
 /// The updates of one message to the agent: one line, which the whole of it
 /// opens to what the agent was told.
 pub(super) fn render(
@@ -184,46 +247,21 @@ pub(super) fn render(
     view: &Entity<ChatView>,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let fallback;
-    let cards = if cards.is_empty() {
-        fallback = legacy_card(text, origin, view, cx);
-        std::slice::from_ref(&fallback)
-    } else {
-        cards
-    };
     let theme = cx.theme();
-    let chat = view.read(cx);
-    let open = chat.update_is_open(index, cx);
-    let batch = ar_agents::delivery::is_batch(text, cards) && chat.thread(cx).is_bot_home();
-    let (label, glyph, preview) = match cards {
-        [card] if !batch => {
-            let written = matches!(origin, Origin::Thread | Origin::Worker) && !open;
-            (label(card, text), mark(card, text, origin, chat, cx), first_words(&card.text).filter(|_| written))
-        }
-        _ => (batch_label(cards), icon(IconName::Inbox, IconSize::Md).into_any_element(), None),
-    };
-    let label = SharedString::from(label);
+    let open = view.read(cx).update_is_open(index, cx);
+    let shown = Line::of(cards, text, origin, open, view, cx);
     let toggle = view.clone();
     let header = line(cx)
         .id(("update", index))
         .role(Role::Button)
-        .aria_label(label.clone())
+        .aria_label(shown.label.clone())
         .cursor_pointer()
         .hover(|style| style.text_color(theme.foreground))
-        .child(glyph)
-        .child(div().min_w_0().truncate().when(preview.is_some(), gpui::Styled::flex_none).child(label))
-        .children(preview.map(|preview| div().min_w_0().truncate().child(SharedString::from(preview))))
+        .children(shown.children())
         .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm).flex_none())
         .on_click(move |_, _, cx| toggle.update(cx, |chat, cx| chat.toggle_update(index, cx)));
     v_flex().w_full().child(header).when(open, |this| {
-        // What the agent was told, all of it, unless its parts say where they're from.
-        let whole = !batch && cards.iter().all(|card| card.source.is_none());
-        let parts: Vec<AnyElement> = if whole {
-            vec![body(text, 0, view, cx)]
-        } else {
-            cards.iter().enumerate().map(|(number, card)| render_part(card, number, text, origin, view, cx)).collect()
-        };
-        this.child(opened(cx).text_color(theme.foreground).child(v_flex().w_full().gap(space::M).children(parts)))
+        this.child(opened(cx).text_color(theme.foreground).child(told(cards, text, origin, view, cx)))
     })
 }
 

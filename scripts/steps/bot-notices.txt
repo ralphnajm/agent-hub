@@ -1,5 +1,5 @@
 # What the app tells a bot is one line in its chat, by what it is: an automation that made a ticket by its name, a command with how it
-# ended. The line opens to what the bot was told, below it, and stays open after a restart.
+# ended. The line opens to what the bot was told and then what it did on it, below it, and stays open after a restart.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Check in","trigger":{"type":"every","minutes":100000},"action":{"type":"create_task","title":"Weekly notes","purpose":"One line a ticket."},"runs":0,"last_run":%s,"created":%s}]}' $now $now > "$XDG/data/agent-hub/bots/watcher/automations.json"
 click Conversations
@@ -35,7 +35,7 @@ within 40 textmatch sleep 2; echo passed.* ended · Exited \(0\)
 within 60 entity thread id=19d0000000a-1-0 state=idle
 settled
 shot command
-sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND body LIKE '%updates_open%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND body LIKE '%worked_open%' => 1
 restart
 text Automation · Check in
 settled

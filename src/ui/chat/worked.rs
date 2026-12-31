@@ -7,7 +7,9 @@
 //! In a bot's own chat, a turn that has ended folds what the bot said on the
 //! way too, so only its final message shows: the one the turn ended with, the
 //! last one before each message to it, and before anything else that ends a
-//! turn. Cards in a message keep it shown. Every other conversation keeps what the agent said.
+//! turn. Cards in a message keep it shown. A turn there that answers nobody in the chat (`transcript::Turns`),
+//! such as on a notice, is one row from its start: the notice's own, which says how long the work took and opens to
+//! the notice's text, then all the bot did, said and showed. Every other conversation keeps what the agent said.
 
 use std::ops::Range;
 use std::path::Path;
@@ -16,17 +18,19 @@ use gpui::{
     App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, accesskit::Role, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::ActiveTheme as _;
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::ChatView;
 use super::items::{column, line};
-use super::marks::{duration, render_compacted, render_thinking};
+use super::marks::{app_prompt_line, duration, old_task_status, render_compacted, render_thinking};
 use super::tool::{Place, place, render_tool};
+use super::updates::{Line, is_update, told};
+use crate::runner::AppPrompt;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::pages::open_page;
-use crate::ui::sizes::{IconSize, space};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use crate::ui::trail;
-use ar_agents::transcript::{Elsewhere, ElsewhereTurn, Item, ToolStatus, in_silent_turn, is_no_reply};
+use ar_agents::transcript::{Answers, Elsewhere, ElsewhereTurn, Item, ToolStatus, Turns, in_silent_turn, is_no_reply};
 use ar_store::ui_state::PageStep;
 
 /// What an item is to the turn's work.
@@ -40,6 +44,23 @@ enum Step {
     Note,
     /// Where such a turn's conversation was compacted.
     Compaction,
+    /// In a turn there that answers nobody, what the app or another agent told the bot.
+    Notice,
+}
+
+/// What folds in a bot's own chat besides a turn's steps.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Home<'a> {
+    /// How many of the items are of turns that ended, whose notes fold.
+    ended: usize,
+    turns: &'a Turns,
+}
+
+impl Home<'_> {
+    /// Whether the item at `index` is in a turn that doesn't answer the chat, all of which folds.
+    fn folds(self, index: usize) -> bool {
+        self.turns.at(index) != Answers::Chat
+    }
 }
 
 /// Whether `item` ends what came before it: a message to the agent, a turn
@@ -77,26 +98,39 @@ fn is_note(items: &[Item], index: usize, ended: usize) -> bool {
 
 /// Whether the row `worked` holds something the agent said, which showed until
 /// its turn ended: if the user is reading there, the row opens.
-fn folds_notes(items: &[Item], worked: &Worked, ended: usize) -> bool {
-    worked.range.clone().any(|at| is_note(items, at, ended))
+fn folds_notes(items: &[Item], worked: &Worked, home: Home) -> bool {
+    worked.range.clone().any(|at| !home.folds(at) && is_note(items, at, home.ended))
 }
 
 /// What the item at `index` is to the turn's work; `None` for what shows on
-/// its own, which ends the run of steps before it. `ended`, in a bot's own
-/// chat, is how many of the items are of turns that ended; elsewhere `None`,
-/// and what the agent says always shows.
-fn step(items: &[Item], index: usize, ended: Option<usize>) -> Option<Step> {
-    let folded = ended.is_some_and(|ended| index < ended);
+/// its own, which ends the run of steps before it. `home` is there in a bot's
+/// own chat; elsewhere what the agent says always shows.
+fn step(items: &[Item], index: usize, home: Option<Home>) -> Option<Step> {
+    let folds = home.is_some_and(|home| home.folds(index));
     match items.get(index)? {
-        Item::Agent { text, .. } if ended.is_some() && is_no_reply(text) => Some(Step::Hidden),
-        Item::Agent { .. } => ended.filter(|&ended| is_note(items, index, ended)).map(|_| Step::Note),
-        Item::Compacted { .. } if folded => Some(Step::Compaction),
+        Item::Agent { text, .. } if home.is_some() && is_no_reply(text) => Some(Step::Hidden),
+        Item::Agent { .. } => {
+            (folds || home.is_some_and(|home| is_note(items, index, home.ended))).then_some(Step::Note)
+        }
+        Item::Compacted { .. } if folds || home.is_some_and(|home| index < home.ended) => Some(Step::Compaction),
         // Questions no call waits on wait for an answer.
-        Item::Tool(tool) if ended.is_some() && matches!(tool.status, ToolStatus::Held(_)) => None,
+        Item::Tool(tool) if home.is_some() && matches!(tool.status, ToolStatus::Held(_)) => None,
+        // Lines of older threads show as they are.
+        item @ Item::User { text, origin, .. }
+            if folds
+                && (is_update(*origin) || AppPrompt::of(text, *origin).is_some())
+                && old_task_status(item).is_none() =>
+        {
+            Some(Step::Notice)
+        }
         Item::Thinking { .. } => Some(Step::Thought),
         Item::Tool(tool) => match place(tool) {
             Place::Work => Some(Step::Call),
             Place::Hidden => Some(Step::Hidden),
+            // What waits for the user, and what they answered, shows in any turn.
+            Place::Own if folds && tool.asked.is_none() && !matches!(tool.status, ToolStatus::Asking(_)) => {
+                Some(Step::Call)
+            }
             Place::Own => None,
         },
         _ => None,
@@ -109,6 +143,8 @@ pub(super) struct Worked {
     /// Its items, from its first step to its last. Its first item's place in
     /// the conversation is what keeps it open, as it stays while the run grows.
     pub range: Range<usize>,
+    /// Whether it starts with what the bot was told, whose row it is.
+    pub notice: bool,
     /// Where it's answered, for a turn that isn't in the chat.
     elsewhere: Option<Elsewhere>,
     /// How many tools it called.
@@ -126,7 +162,7 @@ pub(super) struct Worked {
 impl Worked {
     pub fn elsewhere(turn: ElsewhereTurn) -> Self {
         let ElsewhereTurn { range, about, live } = turn;
-        Self { latest: range.start, range, elsewhere: Some(about), live, tools: 0, seconds: None }
+        Self { latest: range.start, range, elsewhere: Some(about), live, notice: false, tools: 0, seconds: None }
     }
 
     /// The row's words: "Worked for 40s · 3 tools", "Working… · 3 tools".
@@ -148,31 +184,47 @@ impl Worked {
 
 /// The run of work the item at `index` is in, if it folds: one with at least
 /// a tool call or a bot's note. A run of thoughts alone shows as its "Thought
-/// for 3s" lines, which take less room than a row. `busy`: whether the agent is
-/// working on a turn; `ended` as for [`step`].
-pub(super) fn worked_at(items: &[Item], index: usize, busy: bool, ended: Option<usize>) -> Option<Worked> {
-    let step = |at| step(items, at, ended);
+/// for 3s" lines, which take less room than a row, but where it's a notice's:
+/// that has a row already. `busy`: whether the agent is
+/// working on a turn; `home` as for [`step`].
+pub(super) fn worked_at(items: &[Item], index: usize, busy: bool, home: Option<Home>) -> Option<Worked> {
+    let folds = |at| home.is_some_and(|home| home.folds(at));
+    let folded = folds(index);
+    // A turn that answers the chat has rows of its own.
+    let step = |at| step(items, at, home).filter(|_| folds(at) == folded);
     step(index)?;
-    let start = (0..index).rev().find(|&at| step(at).is_none()).map_or(0, |at| at + 1);
-    let end = (index..items.len()).find(|&at| step(at).is_none()).unwrap_or(items.len());
+    // And each that answers nobody has one.
+    let begins = |at| folded && home.is_some_and(|home| home.turns.starts_at(at));
+    let start = (1..=index).rev().find(|&at| begins(at) || step(at - 1).is_none()).unwrap_or(0);
+    let end = (index + 1..items.len()).find(|&at| begins(at) || step(at).is_none()).unwrap_or(items.len());
     let range = start..end;
+    let (live, notice) = (busy && end == items.len(), step(start) == Some(Step::Notice));
     let tools = range.clone().filter(|&at| step(at) == Some(Step::Call)).count();
-    if tools == 0 && !range.clone().any(|at| step(at) == Some(Step::Note)) {
+    let worked =
+        tools > 0 || range.clone().any(|at| step(at) == Some(Step::Note) || notice && step(at) == Some(Step::Thought));
+    // A notice's row says so from the start, and is the notice's alone if nothing came of it.
+    if !(worked || notice && live) {
         return None;
     }
     let latest =
         range.clone().rev().find(|&at| matches!(step(at), Some(Step::Call | Step::Thought))).unwrap_or(end - 1);
     // From the user's message or the agent's words before it to its words after it.
-    let before = match start.checked_sub(1).map(|at| &items[at]) {
-        Some(Item::User { at, .. } | Item::Agent { at, .. }) => *at,
+    let before = match (&items[start], start.checked_sub(1).map(|at| &items[at])) {
+        (Item::User { at, .. }, _) => *at,
+        // When the bot went on by itself isn't known.
+        _ if begins(start) => None,
+        (_, Some(Item::User { at, .. } | Item::Agent { at, .. })) => *at,
         _ => None,
     };
-    let after = match items.get(end) {
-        Some(Item::Agent { at, .. }) => *at,
+    // Or to its last ones, which are among the steps where it answers nobody, or the message that joined it.
+    let after = match (&items[end - 1], items.get(end)) {
+        (Item::Agent { at, .. }, _) if folded => *at,
+        (_, Some(Item::User { at, .. })) if folded && !begins(end) => *at,
+        (_, Some(Item::Agent { at, .. })) => *at,
         _ => None,
     };
     let seconds = before.zip(after).and_then(|(before, after)| u64::try_from(after - before).ok());
-    Some(Worked { range, elsewhere: None, tools, live: busy && end == items.len(), latest, seconds })
+    Some(Worked { range, notice, elsewhere: None, tools, live, latest, seconds })
 }
 
 impl ChatView {
@@ -187,13 +239,23 @@ impl ChatView {
         Some(running.map_or(transcript.items.len(), |start| start.min(transcript.items.len())))
     }
 
+    /// What folds here besides a turn's steps, in a bot's own chat.
+    fn home(&self, cx: &App) -> Option<Home<'_>> {
+        Some(Home { ended: self.ended(cx)?, turns: &self.turns })
+    }
+
+    /// Whether the item at `index` is in a turn of a bot's own chat that doesn't answer it.
+    pub(super) fn folds(&self, index: usize, cx: &App) -> bool {
+        self.home(cx).is_some_and(|home| home.folds(index))
+    }
+
     /// The run of work the item at `index` is in here ([`worked_at`]).
     pub(super) fn worked_at(&self, index: usize, cx: &App) -> Option<Worked> {
         let transcript = self.transcript(cx);
         transcript
             .elsewhere_turn_at(index)
             .map(Worked::elsewhere)
-            .or_else(|| worked_at(&transcript.items, index, transcript.busy, self.ended(cx)))
+            .or_else(|| worked_at(&transcript.items, index, transcript.busy, self.home(cx)))
     }
 
     /// The places in the conversation of the items in `range` the user opened
@@ -203,12 +265,19 @@ impl ChatView {
         self.worked_open.range(offset + range.start..offset + range.end).copied().collect()
     }
 
+    /// The places of the notices in `range` the user opened while they were rows of their own, before work came of them.
+    fn notices_opened_in(&self, range: &Range<usize>, cx: &App) -> impl Iterator<Item = usize> + '_ {
+        let offset = self.transcript(cx).offset;
+        self.updates_open.range(offset + range.start..offset + range.end).copied()
+    }
+
     /// Whether the user opened the run of work, or find shows a match in it.
     pub(super) fn worked_is_open(&self, worked: &Worked, cx: &App) -> bool {
         let waiting = worked.elsewhere.is_some() && self.transcript(cx).items[worked.range.clone()].iter()
             .any(|item| matches!(item, Item::Tool(tool) if matches!(tool.status, ToolStatus::Asking(_) | ToolStatus::Held(_))));
         waiting
             || !self.opened_in(&worked.range, cx).is_empty()
+            || self.notices_opened_in(&worked.range, cx).next().is_some()
             || self.find_item().is_some_and(|item| worked.range.contains(&item))
     }
 
@@ -230,7 +299,7 @@ impl ChatView {
         let reading = !scroller.is_following_tail() && (from..count).contains(&top);
         if let Some(worked) = self.worked_at(top, cx).filter(|worked| reading && worked.elsewhere.is_none())
             && !self.worked_is_open(&worked, cx)
-            && folds_notes(&self.transcript(cx).items, &worked, ended - offset)
+            && self.home(cx).is_some_and(|home| folds_notes(&self.transcript(cx).items, &worked, home))
         {
             self.worked_open.insert(offset + worked.range.start);
             self.save_worked_open();
@@ -245,13 +314,18 @@ impl ChatView {
     /// its first item's place in the conversation.
     fn toggle_worked(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         let opened = self.opened_in(&range, cx);
-        if opened.is_empty() {
+        let notices: Vec<usize> = self.notices_opened_in(&range, cx).collect();
+        if opened.is_empty() && notices.is_empty() {
             self.worked_open.insert(self.transcript(cx).offset + range.start);
         }
         for start in opened {
             self.worked_open.remove(&start);
         }
         self.save_worked_open();
+        if !notices.is_empty() {
+            self.updates_open.retain(|at| !notices.contains(at));
+            self.save_updates_open();
+        }
         self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(range, cx));
         cx.notify();
     }
@@ -295,6 +369,62 @@ fn answered(about: Elsewhere, worked: &Worked, chat: &ChatView, cx: &App) -> (&'
     let workspace = chat.workspace.as_ref().and_then(gpui::WeakEntity::upgrade);
     let name = workspace.and_then(|workspace| workspace.read(cx).inbox_title(id, cx));
     (title, name.unwrap_or_else(|| "deleted".to_owned()), trail::post(id))
+}
+
+/// The row of a notice with what came of it: "Automation · Check in · Worked for 5s · 2 tools". It's named by the
+/// notice, whatever comes of that.
+fn render_notice(
+    item: &Item,
+    worked: &Worked,
+    open: bool,
+    view: &Entity<ChatView>,
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    let Item::User { text, origin, cards, at, .. } = item else { return None };
+    let shown = if let Some(prompt) = AppPrompt::of(text, *origin) {
+        let (mark, label) = app_prompt_line(prompt, *at);
+        Line { mark: icon(mark, IconSize::Md).flex_none().into_any_element(), label: label.into(), preview: None }
+    } else {
+        Line::of(cards, text, *origin, open, view, cx)
+    };
+    let (work, start) = (worked.label(), worked.range.start);
+    let (view, range, foreground) = (view.clone(), worked.range.clone(), cx.theme().foreground);
+    Some(
+        line(cx)
+            .id(("worked", start))
+            .role(Role::Button)
+            .aria_label(shown.label.clone())
+            .cursor_pointer()
+            .hover(move |style| style.text_color(foreground))
+            .child(
+                h_flex().min_w_0().child(h_flex().min_w_0().gap(space::S).children(shown.children())).child(
+                    div()
+                        .id(("notice-work", start))
+                        .role(Role::Label)
+                        .aria_value(SharedString::from(work.clone()))
+                        .flex_none()
+                        .child(SharedString::from(format!(" · {work}"))),
+                ),
+            )
+            .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm).flex_none())
+            .on_click(move |_, _, cx| view.update(cx, |this, cx| this.toggle_worked(range.clone(), cx))),
+    )
+}
+
+/// What the bot was told, in the open row of its turn: under the row that names it, or by its own name when it came
+/// into the turn.
+fn render_told(item: &Item, first: bool, view: &Entity<ChatView>, cx: &App) -> Option<gpui::AnyElement> {
+    let Item::User { text, origin, cards, .. } = item else { return None };
+    if !is_update(*origin) || AppPrompt::of(text, *origin).is_some() {
+        return None;
+    }
+    let name = (!first).then(|| line(cx).children(Line::of(cards, text, *origin, true, view, cx).children()));
+    let told = div()
+        .pb(space::S)
+        .text(Text::Sm, cx)
+        .line_height(Text::Sm.line(cx))
+        .child(told(cards, text, *origin, view, cx));
+    Some(v_flex().w_full().children(name).child(told).into_any_element())
 }
 
 /// The row a run of work folds into; the whole row opens or closes it.
@@ -372,6 +502,7 @@ pub(super) fn render(
             Item::Compacted { manual, tokens_before, tokens_after } => {
                 Some(render_compacted(*manual, *tokens_before, *tokens_after, cx))
             }
+            Item::User { .. } => render_told(item, first, view, cx),
             _ => None,
         }
     } else if shows_latest {
@@ -383,10 +514,12 @@ pub(super) fn render(
     } else {
         None
     };
-    if content.is_none() && !first {
-        return div().into_any_element();
-    }
     let last = shows_latest || index + 1 == worked.range.end;
+    // Notices follow each other without a space: what's open has its own.
+    let below = worked.notice && last && open;
+    if content.is_none() && !first {
+        return div().when(below, |this| this.h(space::S)).into_any_element();
+    }
     // The steps hang off a line under the row's icon, unbroken from one to the next, and start where its words do.
     let steps = content.map(|content| {
         let guide = IconSize::Md.px() / 2.;
@@ -398,9 +531,12 @@ pub(super) fn render(
             .when(!last, |this| this.pb(space::XS))
             .child(content)
     });
+    let notice = if first && worked.notice { render_notice(item, worked, open, view, cx) } else { None };
     column(above, cx)
-        .when(first, |this| this.child(render_header(worked, open, view, cx)))
+        .when(first && notice.is_none(), |this| this.child(render_header(worked, open, view, cx)))
+        .children(notice)
         .children(steps)
+        .when(below, |this| this.pb(space::S))
         .into_any_element()
 }
 
@@ -444,6 +580,13 @@ mod tests {
 
     fn thought() -> Item {
         Item::Thinking { text: "Hmm".into(), seconds: Some(3) }
+    }
+
+    /// The row of the item at `index` in a bot's chat, where the turns of the first `ended` items are over.
+    fn at_home(items: &[Item], index: usize, ended: usize) -> Option<Worked> {
+        let running = (ended < items.len()).then_some(ended);
+        let turns = Turns::of(items, running);
+        worked_at(items, index, running.is_some(), Some(Home { ended, turns: &turns }))
     }
 
     #[test]
@@ -536,7 +679,7 @@ mod tests {
 
     /// Where the row of each item starts, `None` for what shows on its own.
     fn rows(items: &[Item], ended: usize) -> Vec<Option<usize>> {
-        (0..items.len()).map(|at| worked_at(items, at, false, Some(ended)).map(|worked| worked.range.start)).collect()
+        (0..items.len()).map(|at| at_home(items, at, ended).map(|worked| worked.range.start)).collect()
     }
 
     #[test]
@@ -552,7 +695,7 @@ mod tests {
         ];
         let all = items.len();
         assert_eq!(rows(&items, all), [None, Some(1), Some(1), Some(1), Some(1), None, None]);
-        assert_eq!(worked_at(&items, 1, false, Some(all)).unwrap().label(), "Worked for 40s · 2 tools");
+        assert_eq!(at_home(&items, 1, all).unwrap().label(), "Worked for 40s · 2 tools");
         // While it runs, and in other chats, what it says shows.
         let running = [None, None, Some(2), None, Some(4), None, None];
         assert_eq!(rows(&items, 0), running);
@@ -562,7 +705,7 @@ mod tests {
         );
         // Notes alone call no tools.
         let talk = vec![user(100), said("One moment.", 101), thought(), said("Done.", 130)];
-        assert_eq!(worked_at(&talk, 1, false, Some(4)).unwrap().label(), "Worked for 30s");
+        assert_eq!(at_home(&talk, 1, 4).unwrap().label(), "Worked for 30s");
     }
 
     #[test]
@@ -611,10 +754,98 @@ mod tests {
     #[test]
     fn a_row_with_notes_is_one_to_keep_open_for_whoever_reads_there() {
         let items = vec![user(100), said("On it.", 101), tool(ToolKind::Run), said("Done.", 110)];
-        let folded = worked_at(&items, 2, false, Some(4)).unwrap();
-        assert!(folds_notes(&items, &folded, 4));
+        let folds = |items: &[Item], at| {
+            let (turns, worked) = (Turns::of(items, None), at_home(items, at, items.len()).unwrap());
+            folds_notes(items, &worked, Home { ended: items.len(), turns: &turns })
+        };
+        assert!(folds(&items, 2));
         // A row of calls alone folded already, so nothing moves under the reader.
         let calls = vec![user(100), tool(ToolKind::Run), said("Done.", 110)];
-        assert!(!folds_notes(&calls, &worked_at(&calls, 1, false, Some(3)).unwrap(), 3));
+        assert!(!folds(&calls, 1));
+    }
+
+    fn told(at: i64) -> Item {
+        let origin = ar_agents::delivery::Origin::Task;
+        let rewind = Some(ar_agents::transcript::Rewind::After("c".into()));
+        let (attachments, images) = (Vec::new(), Vec::new());
+        Item::User { text: "It's done".into(), attachments, images, rewind, origin, cards: Vec::new(), at: Some(at) }
+    }
+
+    /// [`told`], sent into the running turn.
+    fn told_meanwhile(at: i64) -> Item {
+        let mut item = told(at);
+        if let Item::User { rewind, .. } = &mut item {
+            *rewind = None;
+        }
+        item
+    }
+
+    fn last(text: &str, at: i64) -> Item {
+        Item::Agent { text: text.into(), at: Some(at), ends_turn: true }
+    }
+
+    #[test]
+    fn a_turn_that_answers_nobody_is_its_notices_row_with_its_words() {
+        let cards = "```agent-hub-cards\n{}\n```";
+        let mut items = vec![
+            user(100),               // 0
+            last("Sure.", 101),      // 1
+            told(200),               // 2
+            said(cards, 201),        // 3
+            tool(ToolKind::Run),     // 4
+            told_meanwhile(210),     // 5
+            last("It passes.", 230), // 6
+            told(300),               // 7: right after, a row of its own
+            last("Noted.", 301),     // 8
+            thought(),               // 9: by itself
+            last("And this.", 400),  // 10
+        ];
+        let own = |at| Some(at);
+        assert_eq!(
+            rows(&items, 11),
+            [None, None, own(2), own(2), own(2), own(2), own(2), own(7), own(7), own(9), own(9)]
+        );
+        let row = at_home(&items, 5, 11).unwrap();
+        assert_eq!((row.range.clone(), row.notice, row.label()), (2..7, true, "Worked for 30s · 1 tool".to_owned()));
+        // How long it worked by itself isn't known.
+        let itself = at_home(&items, 10, 11).unwrap();
+        assert_eq!((itself.notice, itself.label()), (false, "Worked".to_owned()));
+        // An error shows under it.
+        items.truncate(8);
+        items.extend([said("Noting.", 301), Item::Error { text: "Limit".into(), hint: None, detail: None }]);
+        assert_eq!(rows(&items, 10)[7..], [own(7), own(7), None]);
+        // The user's message in it has the rest show, in rows of its own.
+        items.truncate(5);
+        items.extend([user(210), tool(ToolKind::Run), last("Yours passes.", 220)]);
+        assert_eq!(rows(&items, 8)[2..], [own(2), own(2), own(2), None, own(6), None]);
+        assert_eq!(at_home(&items, 2, 8).unwrap().label(), "Worked for 10s · 1 tool");
+        // Other chats show it all.
+        assert_eq!((worked_at(&items, 2, false, None), worked_at(&items, 3, false, None)), (None, None));
+    }
+
+    #[test]
+    fn a_notices_row_is_the_same_from_its_start_to_its_end() {
+        let mut items = vec![user(100), last("Sure.", 101), told(200)];
+        let row = |items: &[Item]| at_home(items, 2, 2).map(|row| (row.range.clone(), row.notice, row.label()));
+        assert_eq!(row(&items), Some((2..3, true, "Working…".to_owned())));
+        items.push(thought());
+        assert_eq!(row(&items), Some((2..4, true, "Working…".to_owned())));
+        items.push(tool(ToolKind::Run));
+        assert_eq!(row(&items), Some((2..5, true, "Working… · 1 tool".to_owned())));
+        // With nothing to do and nothing to say, it's the notice alone.
+        items.truncate(3);
+        assert_eq!(at_home(&items, 2, 3), None);
+        items.push(last("NO_REPLY", 203));
+        assert_eq!((at_home(&items, 2, 4), at_home(&items, 3, 4)), (None, None));
+        // A thought is work too, in the row there is.
+        items.insert(3, thought());
+        assert_eq!(at_home(&items, 3, 5).unwrap().label(), "Worked for 3s");
+        // What waits for the user is outside it.
+        let mut asking = tool(ToolKind::Run);
+        if let Item::Tool(tool) = &mut asking {
+            tool.asked = Some(ar_agents::transcript::Asked { questions: Vec::new(), answers: None });
+        }
+        items.splice(4.., [tool(ToolKind::Run), asking, last("Skipped, then.", 220)]);
+        assert_eq!(rows(&items, 7)[2..], [Some(2), Some(2), Some(2), None, Some(6)]);
     }
 }

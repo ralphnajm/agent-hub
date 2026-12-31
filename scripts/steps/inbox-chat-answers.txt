@@ -37,14 +37,22 @@ unchanged 0 40 52 248
 text Inbox
 shot conversations
 sh colors=$(convert "$XDG/../inbox-chat-answers-conversations.png" -crop 12x240+56+80 -format %c histogram:info:) && grep -qi '#74ADE8' <<< "$colors"
-# A bot's own chat has it on the bot's row.
+# A bot's own chat has it on the bot's row, for what they asked it there.
 sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "And so is the frame", "reply": false}' 'Sent to thread'
 entity inbox_entry what.type=replied by.type=agent unread=true n=2
 click Hubie
 text Message Hubie
+click Message Hubie
+type hello hubie
+key Return
+within 20 item hello hubie
+entity thread id=19d0000000b-1-0 state=idle
+type on go is the index ready
+key Return
+entity thread id=19d0000000b-1-0 state=running
 click last second chat
 text second chat, current page
-sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "19d0000000b-1-0", "message": "The index is ready", "reply": false}' 'Sent to thread'
+sh touch "$XDG/data/agent-hub/bots/hubie/go"
 within 30 entity inbox_entry what.type=replied by.type=bot by.id=hubie unread=true n=1
 described Hubie => Unread
 described paint the door => Unread

@@ -1,0 +1,100 @@
+# A bot's own chat holds what the user and the bot say to each other. A turn on another thread's news is one row, the
+# news' own: it says how long the work took, opens to the news and then all the bot did and said, stays open over a
+# restart and as the turn ends, and it's nothing unread. A message the user sends in the middle of such a turn is
+# answered under it and stays. What a command comes to that the user had the bot run is an answer too, and a turn that
+# the usage limit refuses says so.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click Conversations
+text Start a chat
+click 835 444
+type hello there
+key Return
+within 20 item OK: hello there
+click Watcher
+text Message Watcher
+click 835 444
+type hello watcher
+key Return
+within 20 item OK: hello watcher
+entity thread "title=hello watcher" state=idle
+# News while the user is elsewhere: nothing unread, neither in the inbox nor as a dot on the bot's row. A bot's updates are held for 20 s, to arrive together.
+click Conversations
+click hello there
+sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000a-1-0", "message": "The index is ready", "reply": false}' 'Sent to thread'
+within 40 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK:%The index is ready%' => 1
+entity thread "title=hello watcher" state=idle
+# Nothing comes: give it the time it would take to be saved.
+wait 1000
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id = 'thread:19d0000000a-1-0' AND json_extract(body, '$.unread') => 0
+move 700 600
+settled
+shot elsewhere
+sh colors=$(convert "$XDG/../bot-chat-only-talk-elsewhere.png" -crop 12x240+56+80 -format %c histogram:info:) && ! grep -qi '#74ADE8' <<< "$colors"
+click Watcher
+text Message Watcher
+textmatch Worked (for .*|briefly)
+settled
+shot folded
+# The row opens to the news and what the bot said, also after a restart, and closes again.
+mark
+click 1 update: hello there
+move 700 700
+changed 472 200 728 300
+# Its sender, beside the chat's own row in the list.
+textcount 2 hello there
+settled
+shot opened
+restart
+text Message Watcher
+textcount 2 hello there
+settled
+shot kept
+click 1 update: hello there
+textcount 1 hello there
+settled
+# The user writes while the bot works on the next news: what it says from there on is their answer.
+sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000a-1-0", "message": "narrate and hold the build", "reply": false}' 'Sent to thread'
+within 60 text Working… · 5 tools
+shot working
+click 835 795
+type also check the lint
+key Return
+within 60 item The build passes. Noted: also check the lint
+entity thread "title=hello watcher" state=idle
+settled
+shot answered
+restart
+text Message Watcher
+settled
+shot reopened
+# What the user had it run is told of in the chat once it ends.
+click 835 795
+type background job then check
+key Return
+within 30 item The job passed.
+entity thread "title=hello watcher" state=idle
+settled
+shot command
+# Opened while the bot works, the row stays as it is as the turn ends, for whoever reads there.
+sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000a-1-0", "message": "narrate and hold the build again", "reply": false}' 'Sent to thread'
+within 60 text Working… · 5 tools
+click last 1 update: hello there
+scroll 835 400 -3
+# The running call turns, so the window never settles: give the scroll its time.
+wait 1000
+mark
+shot reading
+within 90 entity thread "title=hello watcher" state=idle
+settled
+# All but the row's own line, which now says how long it took.
+restored 472 40 728 565
+restored 472 656 728 98
+shot read
+click last 1 update: hello there
+key End
+settled
+# A turn on news that the usage limit refuses says so.
+sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000a-1-0", "message": "hit the limit", "reply": false}' 'Sent to thread'
+within 60 entity thread "title=hello watcher" state=paused
+settled
+shot limit

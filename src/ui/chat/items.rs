@@ -2,7 +2,6 @@
 
 use super::find::{self, Part};
 use super::fold;
-use super::latest;
 use super::links::{self, chat_links, link_markdown};
 use super::marks::{
     old_task_status, render_app_prompt, render_compacted, render_continued, render_old_task_status, render_thinking,
@@ -212,7 +211,7 @@ pub(super) fn hidden(item: &Item) -> bool {
         // A bot's turn that ends without a reply says so to the app alone.
         Item::Agent { text, .. } => is_no_reply(text),
         // The answer to its questions, which their own record shows.
-        Item::User { text, origin: Origin::App, .. } => ar_tools::ask_user::is_answer(text),
+        Item::User { text, origin: Origin::App, .. } => ar_agents::prompts::is_answer(text),
         _ => false,
     }
 }
@@ -337,31 +336,10 @@ pub(super) fn render_item(
     cx: &App,
     view: &Entity<ChatView>,
 ) -> gpui::AnyElement {
-    let chat = view.read(cx);
-    // In a bot's chat, the replies the user hasn't answered fold into one row above the newest.
-    let earlier = chat
-        .earlier_at(index, cx)
-        .filter(|earlier| index == earlier.range.start && chat.transcript(cx).elsewhere_turn_at(index).is_none());
-    let Some(earlier) = earlier else { return render_shown(item, index, cwd, cx, view) };
-    let open = chat.earlier_is_open(&earlier);
-    let header = column(chat.gap_above_earlier(index, cx), cx).child(latest::render_header(&earlier, open, view, cx));
-    if !open {
-        return header.into_any_element();
-    }
-    v_flex().child(header).child(render_shown(item, index, cwd, cx, view)).into_any_element()
-}
-
-fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
     let theme = cx.theme();
     let chat = view.read(cx);
     // What shows nothing takes no room either.
     let Some((block, start)) = chat.block_at(index, cx) else { return div().into_any_element() };
-    // Folded, with the updates it's among.
-    if chat.earlier_at(index, cx).is_some_and(|earlier| !chat.earlier_is_open(&earlier))
-        && chat.transcript(cx).elsewhere_turn_at(index).is_none()
-    {
-        return div().into_any_element();
-    }
     let above = if index == start { chat.gap_above(index, block, cx) } else { px(0.) };
     // Each run of the turn's thoughts and tool calls folds into a row; the agent's words show between them.
     if let Some(worked) = chat.worked_at(index, cx) {
@@ -559,8 +537,11 @@ pub(super) fn render_end(view: &Entity<ChatView>, cx: &App) -> gpui::AnyElement 
         return column(above, cx).pb(space::S).child(render_carry_on(view, cx)).into_any_element();
     }
     let transcript = &runner.transcript;
-    let elsewhere = transcript.elsewhere_turn_at(transcript.items.len().saturating_sub(1)).is_some();
-    let doing = runner.activity().filter(|activity| !elsewhere && !shown_above(&transcript.items, *activity));
+    let last = transcript.items.len().saturating_sub(1);
+    // The one row of a turn that doesn't answer the chat says it works.
+    let one_row = transcript.elsewhere_turn_at(last).is_some()
+        || chat.folds(last, cx) && chat.worked_at(last, cx).is_some_and(|worked| worked.live);
+    let doing = runner.activity().filter(|activity| !one_row && !shown_above(&transcript.items, *activity));
     column(above.min(height), cx)
         .h(height)
         .children(doing.map(|activity| render_activity(activity, cx)))

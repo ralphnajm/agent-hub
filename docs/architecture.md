@@ -1731,56 +1731,64 @@ at low effort, since app-server generates no names), whose answer `ar_agents::ti
 drops. It is not a thread, a turn or an item. A failure or timeout is logged and leaves the first line; the chat is
 not asked again, since a later turn or restart no longer holds exactly the first turn.
 
-### A bot's latest reply
+### Whom a bot's turn answers
 
-In a bot's own thread with the operator, the replies the operator hasn't answered replace each other. The rule
-is one pure function in `ar_agents::transcript` (`unanswered_run`, `updates_in`, `unanswered_reply`), used
-by the runner and the chat: a *run* is the items between two messages the operator wrote (`Origin::User` or
-`Review`; a pull request comment doesn't reset the run), and a *reply* is the agent's last words before the next
-message that isn't theirs, before its session gives way to a fresh one, or before the end once the turn is
-over. Words in the middle of a turn, and a turn still running, aren't replies. The first reply after the
-operator's message answers it: it always shows, and only the ones after it (*updates*) replace each other. That
-one is what its turn ended with (`ends_turn`), whatever was sent into the turn meanwhile; items from before that was
-stored, without the mark, go by the next message.
+A bot's own chat holds what the operator and the bot say to each other. Which turns those are is one rule,
+`ar_agents::transcript::Turns`, read off the items alone, so the runner, the chat, a restart and old conversations agree.
+Each stretch of a conversation has one of `Answers`: `Chat`, `Inbox` and `PullRequest` (see
+[What bots write to the inbox](#what-bots-write-to-the-inbox)), or `Nobody`.
 
-- **The bot is told.** `ThreadRunner::latest_note` puts `ar_store::bots::unread_reply_note` (the last reply,
-  cut at about 2,000 characters, and when it came) in front of a message from a task, a worker, another thread,
-  the app (scripts), a review round or a fresh session's handoff, when the bot's last update has no
-  operator message after it.
-  It is sent, not kept: the transcript, `thread_read`, history and export show the message as it was. Restart
-  recovery, quiet and steered messages, and every thread that isn't a bot's own get none. A bot that has only
-  answered the operator since they wrote (`answer_alone`) gets `answered_note` instead: the answer stays, so
-  say nothing or only what's new. `bot_prompt` explains both to the bot.
+- **The chat** is answered by a turn on the operator's own message, and by what goes on with one: after a restart, a
+  pause, a usage limit, a failure or a handoff (`prompts::AppPrompt`), on the answer to a question the bot asked, and
+  when asked for a missing answer. While the operator's message waits for an answer (`owes_answer`), whichever turn
+  comes next answers it. Their message in the middle of any turn has the rest of it answer them; what came before stays as
+  it was. A message of the app's in the middle of their turn changes nothing.
+- **Nobody** is answered by a turn on a notice, a ticket, a worker, another thread, a script, a review round or a fresh
+  session's handoff, nor by one that goes on with it.
+- **What a command comes to** is for whom the turn was that left it running, found by the command's id in that call's
+  output. An agent that follows its work itself (`run_in_background`) doesn't say which ended, so it counts as the
+  chat's while any of the chat's may still run. Once the operator writes, what still runs is the chat's: they may have been
+  told of it.
+- **When the items don't say**, such as a command from before what's at hand, it's the chat's. Words that show needlessly
+  do less harm than an answer that folds.
+- **In the view** (`ui::chat::worked`) a turn that doesn't answer the chat is one row from its start to its end: the
+  notice's own, named by what started the turn ("Automation · Check in · Worked for 5s · 2 tools", "Working…" while it
+  runs). It opens to the notice's text, then the bot's words, calls, cards and pull requests in order, and what else it was
+  told meanwhile. `Turns::starts_at` keeps two turns in a row apart. A notice nothing came of is its row alone, and a turn
+  the bot began by itself has a "Worked" row. Questions to the operator, errors and stops show outside it. The row is
+  kept open by its first item (`UiState::worked_open`; one opened before any work came of it, by `updates_open`), so it
+  stays as it is while the turn grows and ends. Nothing stored changes, so older updates fold as well.
+- **Nothing is unread** for such a turn: it's no news (`ThreadRunner::quiet_end`), so the bot's row gets no dot. Its words are still the reply to a thread that
+  waits for one. A failure is an entry as before, and a usage limit shows in the chat and on the bot's row.
+- **The bot is told** by `bot_prompt`, which reaches bots on every agent: what the operator needs goes on the ticket or
+  the pull request it's about, or to their inbox as an update or a message, and the rest nowhere.
+
 - **A turn can end without a reply.** The bot's last words are exactly `NO_REPLY` (`transcript::NO_REPLY`), or
   it has none. The item is stored as it came. A turn that ended with the word and that no operator message
-  started or joined (`in_silent_turn`) has no reply in `reply_segments`, its earlier words included, so the
-  last real update stays the newest and is what the next note quotes; its words fold into its "Worked" row. The
+  started or joined (`in_silent_turn`) has no reply, its earlier words included, which fold into its "Worked" row. The
   word never shows in a bot's chat, even as it streams in, and `thread_read`, handoffs, find and export leave it
-  out. Such a turn makes no entry of the inbox (`ThreadRunner::quiet_end`; an earlier one stays) and passes no reply
+  out. Such a turn is no news (`ThreadRunner::quiet_end`; an earlier reply's dot stays) and passes no reply
   to a thread watching or waiting for the bot.
 - **Pull request comments stay on the pull request.** An operator's comment reaches the author in the same
   thread, with instructions to reply there and end with `NO_REPLY`. The chat starts a closed "Answering your
   comment on PR-…" row for the turn; opening it shows the work. Once done, the chat keeps the folded range
-  with the comment's review id. Its words are not replies and it makes no entry of the inbox. If the agent didn't
+  with the comment's review id. Its words are not replies and it's no news. If the agent didn't
   post a comment there and left final words other than `NO_REPLY`, those words still show as a chat reply.
   A message steered in from the operator returns the chat to normal from that message on, and a failure or
   stop still shows its error or notice.
 - **The operator is always answered.** The runner notes that their message started or joined a turn
   (`answer_owed`; a slash command doesn't count). If a turn then finishes with nothing said to them since
-  (`answered_operator`: words before a last `NO_REPLY` count), the chat is
-  an entry of the inbox when it's off screen, and the bot is asked once for the answer, a message of the app's that shows as a line ("Asked
+  (`Turns::answered_operator`: words before a last `NO_REPLY` count), the chat is
+  unread, a dot on its row, when it's off screen, and the bot is asked once for the answer, a message of the app's that shows as a line ("Asked
   for an answer"). It isn't asked while background work will bring it back, or while another message of the
   operator's waits, and a turn they stopped owes nothing. A turn a usage limit refused goes on by itself after the
-  reset only if it owes an answer (`owes_answer`, read off the conversation, so a restart doesn't matter).
-- **The view folds.** `ui::chat::latest` renders every reply of a run but the newest folded under one row
-  ("3 earlier updates"; it opens to them) in a bot's own chat, for every run. It is a view over the items: nothing
-  is stored and no thread data changes. The inbox has one entry per chat, so a run of replies already counts once.
+  reset only if it owes an answer (`Turns::owes_answer`, read off the conversation, so a restart doesn't matter).
 - **Batches fold too.** A batch of notices (`ar_agents::delivery::is_batch`) is one row in a bot's own chat
   ("2 updates: AH-315, AH-313"), which opens to its cards; which are open is kept in `UiState::updates_open`.
   The transcript, and so what `thread_read` gives, is the batch as it was. Sent along with the operator's message,
   the bot gets it under a heading that says it's the app's (`after_users`). Editing that message puts the batch
   back in the queue (`NoticeBatch::sent`).
-- **A turn that ended folds its notes too.** `ui::chat::worked` folds a turn's thoughts and tool calls into
+- **A turn that answers the chat folds its notes once it ended.** `ui::chat::worked` folds a turn's thoughts and tool calls into
   "Worked for …" rows, with what the agent says between them. In a bot's own chat, once the turn is over, what the
   bot said before its final message is part of the row too, so one row opens to the notes and calls in order. The last
   message before each message to the bot (the operator's or the app's), before a stop or an error, and before a fresh
@@ -2123,7 +2131,7 @@ and the replies under it. Each is an entry of its own and never takes another's 
 sets a project's health and goes to Linear; it only looks like one ([`ui::post_page`](../src/ui/post_page.rs)).
 
 - **Sending**: `inbox_send`, for bots alone, from a turn or a script (`agent-hub call`).
-- **Whom a turn answers** (`ar_agents::delivery::Addressee`) is the chat, unless its message says otherwise:
+- **A turn for the inbox** has an `ar_agents::delivery::Addressee` (see [Whom a bot's turn answers](#whom-a-bots-turn-answers)), from its message:
   `Origin::InboxReply` for a reply under a post, `Origin::Automation` for an automation's message. Such a turn is its own:
   only the operator's chat message joins it, and brings it back to the chat (`ThreadRunner::back_to_chat`).
   [`runner::elsewhere`](../src/runner/elsewhere.rs) has all of it.
@@ -2141,8 +2149,8 @@ sets a project's health and goes to Linear; it only looks like one ([`ui::post_p
   happened to its own: it ended without a word, failed, or went to the chat. A turn someone stopped settles it as `Stopped`.
 - **An automation's report.** The final words of its turn become an update with the automation's name, unless the bot sent a
   post since the turn began (`after`, the last post's number then). A post of one of its scripts in that time counts too;
-  the words then stay in the chat. While a command it started runs, the report is what that comes to. A usage limit drops
-  a report, as before. An automation that makes a ticket tells the bot as `Origin::App`: the ticket has the news.
+  the words then stay in the turn's row in the chat. Words it said before it went on working, or that couldn't be sent, show in the chat (`settle_unsent`). While a command it started runs, the report is what that comes to. A known limit: one
+  a usage limit refused is dropped, and the next run reports. An automation that makes a ticket tells the bot as `Origin::App`: the ticket has the news.
 - **In the bot's chat** such a turn is one closed row (`Transcript::elsewhere_turn_at`), with those right after it in the
   same conversation. Its words are nobody's reply there, and don't count as an answer to the operator.
 

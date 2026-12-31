@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 
 use anyhow::{Context as _, Result, bail};
+use ar_agents::prompts::{ANSWERED, SKIPPED};
 use ar_agents::transcript::Asked;
 use ar_agents::{ASK_USER, Choice, PermissionRequest, Prompt, Question, ToolKind};
 use serde::Deserialize;
@@ -22,10 +23,6 @@ const MOST_OPTIONS: usize = 4;
 /// What the call answers once the questions are asked.
 pub const ASKED: &str = "Asked. Nothing waits for the answer here: end your turn now. The answer comes to you as a \
      message, which may take hours. If the user writes something else instead, that takes its place.";
-
-/// How the message with the answers starts.
-const ANSWERED: &str = "Your questions were answered:";
-const SKIPPED: &str = "Your questions were skipped, without an answer:";
 
 pub fn definition() -> Value {
     json!({
@@ -165,15 +162,10 @@ pub fn answer(asked: &Asked) -> String {
     text
 }
 
-/// Whether `text`, a message from the app, is an [`answer`], which the
-/// questions' own record in the conversation shows.
-pub fn is_answer(text: &str) -> bool {
-    text.starts_with(ANSWERED) || text.starts_with(SKIPPED)
-}
-
 #[cfg(test)]
 mod tests {
     use ar_agents::Answer;
+    use ar_agents::prompts::is_answer;
 
     use super::*;
 

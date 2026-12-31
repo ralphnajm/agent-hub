@@ -251,6 +251,16 @@ impl InboxEntry {
         }
     }
 
+    /// Whether it's only that a turn of a chat ended, which the chat's row says where it has one.
+    pub fn is_chat_reply(&self) -> bool {
+        matches!((&self.subject, &self.what), (Subject::Thread(_), What::Replied))
+    }
+
+    /// Whether the entry stays when its chat replies: what it asked or came to is unread, or still waits.
+    fn outlasts_reply(&self) -> bool {
+        !self.is_chat_reply() && (self.unread && !self.deleted || !self.waits.is_empty())
+    }
+
     /// Whether the entry says what `new` does already: what's in a place of its own happens there once, and what
     /// waits is said once until it's settled.
     fn says(&self, new: &Self) -> bool {
@@ -295,9 +305,10 @@ pub enum InboxAction {
     Delete(Subject),
     /// Takes back [`Self::Delete`].
     Restore(Subject),
-    ReadAll,
-    /// Deletes every read entry.
-    DeleteRead,
+    /// Marks these read: the ones listed, as a chat's reply isn't.
+    ReadAll(Vec<Subject>),
+    /// Deletes those of these that are read.
+    DeleteRead(Vec<Subject>),
     /// Something happened that isn't in the data layer, where [`observe`] would find it, such as in a thread.
     /// Said again of the same place, or while it still waits, as after a restart, it does nothing.
     Happened(News),
@@ -316,8 +327,8 @@ impl Action for InboxAction {
             Self::Unread(_) => "inbox.unread",
             Self::Delete(_) => "inbox.delete",
             Self::Restore(_) => "inbox.restore",
-            Self::ReadAll => "inbox.read_all",
-            Self::DeleteRead => "inbox.delete_read",
+            Self::ReadAll(_) => "inbox.read_all",
+            Self::DeleteRead(_) => "inbox.delete_read",
             Self::Happened(_) => "inbox.happened",
             Self::Settled { .. } => "inbox.settled",
         }
@@ -336,8 +347,8 @@ impl Action for InboxAction {
             Self::Unread(subject) => change(tx, subject, |entry| entry.unread = true),
             Self::Delete(subject) => change(tx, subject, |entry| entry.deleted = true),
             Self::Restore(subject) => change(tx, subject, |entry| entry.deleted = false),
-            Self::ReadAll => change_all(tx, |entry| entry.unread = false),
-            Self::DeleteRead => change_all(tx, |entry| entry.deleted |= !entry.unread),
+            Self::ReadAll(subjects) => change_all(tx, subjects, |entry| entry.unread = false),
+            Self::DeleteRead(subjects) => change_all(tx, subjects, |entry| entry.deleted |= !entry.unread),
             Self::Happened(news) => tell(tx, news.clone()),
             Self::Settled { subject, dealt_with } => settle(tx, subject, *dealt_with),
         }
@@ -351,9 +362,12 @@ fn change(tx: &mut Tx<'_>, subject: &Subject, change: impl Fn(&mut InboxEntry)) 
     Ok(())
 }
 
-fn change_all(tx: &mut Tx<'_>, change: impl Fn(&mut InboxEntry)) -> Result<(), Refused> {
-    for entry in load(&tx.read()).map_err(invalid)?.entries {
-        put_changed(tx, entry, &change);
+/// Changes the entries of `subjects` that are still there.
+fn change_all(tx: &mut Tx<'_>, subjects: &[Subject], change: impl Fn(&mut InboxEntry)) -> Result<(), Refused> {
+    for subject in subjects {
+        if let Some(entry) = tx.read().get::<InboxEntry>(&subject.to_string()).map_err(invalid)? {
+            put_changed(tx, entry, &change);
+        }
     }
     Ok(())
 }
@@ -367,7 +381,7 @@ fn put_changed(tx: &mut Tx<'_>, mut entry: InboxEntry, change: impl Fn(&mut Inbo
     }
 }
 
-/// Makes `news` its subject's entry.
+/// Makes `news` its subject's entry. A chat's reply leaves what's there that the operator still has to see.
 fn tell(tx: &mut Tx<'_>, news: News) -> Result<(), Refused> {
     let last = tx.read().get::<InboxEntry>(&news.subject.to_string()).map_err(invalid)?;
     let mut new = InboxEntry::of(news, last.as_ref());
@@ -376,7 +390,7 @@ fn tell(tx: &mut Tx<'_>, news: News) -> Result<(), Refused> {
     {
         new.title = post.title;
     }
-    if !last.is_some_and(|last| last.says(&new)) {
+    if !last.is_some_and(|last| last.says(&new) || new.is_chat_reply() && last.outlasts_reply()) {
         tx.put(&new);
     }
     Ok(())

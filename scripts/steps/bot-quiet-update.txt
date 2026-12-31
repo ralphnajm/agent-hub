@@ -1,5 +1,5 @@
 # A bot ends a turn without a reply when an update changes nothing for the user: the chat shows the update and no
-# message, and makes no entry of the inbox. The user's own message is asked about once and answered.
+# message, and has no dot in the list. The user's own message is asked about once and answered.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Conversations
 text Start a chat
@@ -15,7 +15,7 @@ type hello watcher
 key Return
 within 20 item OK: hello watcher
 entity thread "title=hello watcher" state=idle
-# News from another thread while the other chat is open: a reply, which is an entry of the inbox.
+# News from another thread while the other chat is open: a reply, whose chat has the dot.
 # A bot's updates are held for 20 s, to arrive together: wait longer than that.
 click Conversations
 click hello there
@@ -26,7 +26,7 @@ within 20 sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id = 
 click Watcher
 settled
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id = 'thread:19d0000000a-1-0' AND json_extract(body, '$.unread') => 0
-# Nothing new: the turn ends without a reply, and its entry stays read.
+# Nothing new: the turn ends without a reply, and its chat stays read.
 click Conversations
 click hello there
 settled

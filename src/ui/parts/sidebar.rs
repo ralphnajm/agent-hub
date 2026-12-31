@@ -224,6 +224,7 @@ impl SidebarRow {
             .typeset(Type::Body, cx)
             .selectable(self.selected, cx)
             .when(self.unread, |row| {
+                let row = row.aria_description("Unread");
                 let inset = h_flex().absolute().left_0().top_0().bottom_0().w(space::S).justify_center();
                 row.child(inset.child(unread_dot(cx)))
             })

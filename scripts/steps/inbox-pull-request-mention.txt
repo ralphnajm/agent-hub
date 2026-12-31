@@ -27,13 +27,13 @@ click Comment
 text You commented: No names, please.
 within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000c-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%The operator commented on pull request PR-1 (Say more about the demo): No names, please.%' => 1
 entity inbox_entry subject=pull_request:r1 unread=false n=2
-# On a line, with something else open. Genie's words in its own chat are that chat's entry.
+# On a line, with something else open. Genie's words in its own chat are only that chat's dot.
 entity inbox_entry what.type=replied by.id=genie unread=true
 click Conversations
 text Message Hubie
 sh python3 scripts/mcp-call.py "Genie chat" pull_request_comment '{"pull_request": "PR-1", "path": "README.md", "line": 5, "text": "Is this line enough, @you?"}'
 log Desktop notification: PR-1: Say more about the demo: Genie mentioned you: Is this line enough, @You?
-click Inbox, 2 unread
+click Inbox, 1 unread
 text PR-1, current page
 text Resolve
 settled

@@ -123,7 +123,8 @@ impl Bench {
     /// The unread entries, as what happened to whom; they're read then.
     fn news(&self) -> Vec<(String, What, String)> {
         let entries = self.0.read(inbox::load).unwrap().entries;
-        self.0.apply(&ar_data::Actor::Operator, &InboxAction::ReadAll).unwrap();
+        let all = entries.iter().map(|entry| entry.subject.clone()).collect();
+        self.0.apply(&ar_data::Actor::Operator, &InboxAction::ReadAll(all)).unwrap();
         let unread = entries.into_iter().filter(|entry| entry.unread);
         unread.map(|entry| (entry.subject.to_string(), entry.what, entry.excerpt)).collect()
     }

@@ -1,7 +1,7 @@
-# A turn that ends in a chat of the operator's, or a bot's own, while they look elsewhere is that chat's entry:
-# one a chat, without a desktop notification, and read once the chat is opened anywhere. On screen it makes
-# none. A turn that failed there says so, and notifies. Only the inbox counts what's new: the rest of the rail
-# and the rows of the chats and bots stay as they are.
+# A turn that ends in a chat of the operator's, or a bot's own, while they look elsewhere is a dot on that chat's
+# row, which moves nothing and goes once the chat is opened. It's no entry of the inbox, isn't counted and doesn't
+# notify. What the chat asks, or that a turn failed there, is an entry, also when a reply comes after it. The
+# answer of a ticket's agent, whose chat has no row, is one too.
 # env: AR_TEST_START=inbox
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
@@ -27,16 +27,17 @@ settled
 shot before
 mark
 sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "The paint is dry", "reply": false}' 'Sent to thread'
-text Inbox, 1 unread
+described paint the door => Unread
 entity inbox_entry what.type=replied by.type=agent unread=true n=1
 sql SELECT json_extract(body, '$.excerpt') LIKE '%The paint is dry%' FROM entities WHERE kind = 'inbox_entry' => 1
 entity thread "title=paint the door" state=idle
 settled
-# The rail under the inbox is as it was, and no row of the chat list has a dot.
-unchanged 0 88 52 200
+# The rail is as it was, the inbox's part too, and a row of the list has the dot.
+unchanged 0 40 52 248
+text Inbox
 shot conversations
-sh colors=$(convert "$XDG/../inbox-chat-answers-conversations.png" -crop 312x240+56+80 -format %c histogram:info:) && ! grep -qi '#74ADE8' <<< "$colors"
-# Another turn is the same entry; a bot's own chat has one of its own.
+sh colors=$(convert "$XDG/../inbox-chat-answers-conversations.png" -crop 12x240+56+80 -format %c histogram:info:) && grep -qi '#74ADE8' <<< "$colors"
+# A bot's own chat has it on the bot's row.
 sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "And so is the frame", "reply": false}' 'Sent to thread'
 entity inbox_entry what.type=replied by.type=agent unread=true n=2
 click Hubie
@@ -45,26 +46,31 @@ click last second chat
 text second chat, current page
 sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "19d0000000b-1-0", "message": "The index is ready", "reply": false}' 'Sent to thread'
 within 30 entity inbox_entry what.type=replied by.type=bot by.id=hubie unread=true n=1
-text Inbox, 2 unread
-click Inbox, 2 unread
-text paint the door, unread
-text Hubie, unread
-move 700 600
+described Hubie => Unread
+described paint the door => Unread
+settled
+shot unread
+# The inbox lists neither, and marking what it lists as read leaves the dots.
+click Inbox
+text Inbox, current page
+notext Hubie
 settled
 shot inbox
-# Opened from the list, it's read.
-click paint the door, unread
+key alt+u
+click Conversations
+described Hubie => Unread
+# Opened, a chat has none.
+click paint the door
 text paint the door, current page
 text Message Hub
 entity inbox_entry by.type=agent unread=false n=2
-settled
-shot answer
-# So it is opened in Conversations.
-click Conversations
 click Hubie
 text Message Hubie
 entity inbox_entry by.id=hubie unread=false
-text Inbox
+move 700 600
+settled
+shot opened
+sh colors=$(convert "$XDG/../inbox-chat-answers-opened.png" -crop 12x240+56+80 -format %c histogram:info:) && ! grep -qi '#74ADE8' <<< "$colors"
 # What they asked themselves, and left.
 click paint the door
 text paint the door, current page
@@ -81,8 +87,15 @@ nolog Desktop notification
 sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "Run into an error", "reply": false}' 'Sent to thread'
 log Desktop notification: paint the door: Agent failed: 
 entity inbox_entry by.type=agent what.type=failed unread=true n=4
-# The inbox opens it again, at what's new, and it's read; what fails on screen makes no news.
+# The agent goes on and replies: the failure stays until it's seen.
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "Dry again", "reply": false}' 'Sent to thread'
+item OK: Message from thread
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'agent' AND body LIKE '%Dry again%' => 1
+entity thread "title=paint the door" state=idle
+entity inbox_entry by.type=agent what.type=failed unread=true n=4
+# The inbox opens it, and it's read; what fails on screen makes no news.
 click Inbox, 1 unread
+click paint the door, unread
 text paint the door, current page
 entity inbox_entry by.type=agent unread=false
 settled
@@ -93,6 +106,34 @@ key Return
 item another error
 entity thread "title=paint the door" state=failed
 entity inbox_entry by.type=agent unread=false n=4
+# A question is an entry, answered from the inbox. The reply that comes next while they're elsewhere takes the entry
+# out, and the inbox opens on none.
+click Conversations
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "A question for the user", "reply": false}' 'Sent to thread'
+log Desktop notification: paint the door: Asks you: Which color do you prefer?
+click Inbox, 1 unread
+text paint the door, current page
+text Your own answer
+settled
+shot question
+key Return
+key 2 Return
+notext Your own answer
+item "text":"Blue."
+entity inbox_entry by.type=agent what.type=asks unread=false
+entity thread "title=paint the door" state=idle
+click Conversations
+text Message Hubie
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "Blue it is", "reply": false}' 'Sent to thread'
+described paint the door => Unread
+click Inbox
+text Inbox, current page
+notext paint the door, current page
+click Conversations
+click paint the door
+text paint the door, current page
 # An answer in the chat of a ticket's agent, while the ticket is blocked: nothing else would tell of it.
 sh python3 scripts/mcp-call.py "Hubie chat" task_create "{\"title\": \"Tidy the readme\", \"purpose\": \"One heading for each part.\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}" AH-1
 sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t1", "status": "in_development"}'
@@ -100,6 +141,7 @@ log Desktop notification: AH-1: Tidy the readme: Agent stopped
 sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t1", "status": "blocked", "comment": "Which heading, @you?"}'
 entity task "title=Tidy the readme" status=blocked
 sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'thread:%' => 2
+click Inbox, 1 unread
 click AH-1 Tidy the readme, unread
 click Open chat Task AH-1: Tidy the readme
 click Message Hub
@@ -115,3 +157,21 @@ text Inbox, 1 unread
 click Inbox, 1 unread
 click Task AH-1: Tidy the readme, unread
 text Task AH-1: Tidy the readme, current page
+# The app starts in the inbox, on the entry last open: not on a chat that replied since, whose dot is still there.
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "A question once more", "reply": false}' 'Sent to thread'
+click paint the door, unread
+text paint the door, current page
+text Your own answer
+key Return
+key 2 Return
+notext Your own answer
+entity thread "title=paint the door" state=idle
+click Conversations
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "One last coat", "reply": false}' 'Sent to thread'
+described paint the door => Unread
+restart
+within 30 text Inbox, current page
+click Conversations
+described paint the door => Unread

@@ -29,7 +29,7 @@ entity inbox_entry subject=ticket:t1 unread=false n=1
 text Watched by You
 settled
 shot watching
-# Hubie answers without a mention. What the bots say of it in their own chats are entries of those.
+# Hubie answers without a mention. What the bots say of it in their own chats isn't listed.
 entity inbox_entry what.type=replied by.id=genie unread=true
 entity inbox_entry what.type=replied by.id=hubie
 click Conversations
@@ -37,7 +37,7 @@ click Hubie
 text Message Hubie
 sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t1", "text": "Done, with dates in ISO 8601."}'
 log Desktop notification: AH-1: Export the board as CSV: Hubie: Done, with dates in ISO 8601.
-click Inbox, 2 unread
+click Inbox, 1 unread
 click AH-1 Export the board as CSV
 entity inbox_entry subject=ticket:t1 unread=false n=2 what.type=commented
 # They stop on the ticket, and hear no more of it.

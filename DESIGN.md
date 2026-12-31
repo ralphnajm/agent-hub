@@ -236,7 +236,7 @@ icon stands only where no particular bot is meant.
   something. A row is inset 4px and starts with a 24px slot for its icon, avatar or disclosure arrow, so every title
   starts 44px in, 16px further for each level of a tree. What opens onto rows of its own is led by its arrow, in place
   of an icon. Counts and state end the title's line, 12px from the edge. A second line, muted 12px, says where or what,
-  and ends with the time; a row without one has the time after its title. An unread row, which only the inbox has, has a semibold title and a dot
+  and ends with the time; a row without one has the time after its title. An unread row, in the inbox and in Conversations, has a semibold title and a dot
   in its left inset. A count says how many there are, always muted. Renaming puts a field over the title. Nothing in a row moves as it's hovered, selected, read or
   renamed.
 - **Selected, hovered and focused** are told apart: what's open has the selected fill and medium text, also while the
@@ -321,7 +321,8 @@ icon stands only where no particular bot is meant.
   of repos (No repo and Add repo… included); a repo opens its checkout and a new worktree where available in the same
   popover, with a back row. After sending, it opens the folder. A bot's conversation has none.
 - **Navigation rail** (Surface, 52px): Inbox first, then Conversations and Tickets, profile and Settings at the
-  bottom. Only the Inbox has a badge, which counts its unread entries: what's new is said there and nowhere else. Its section sidebar is a list, with **+** on the heading of what the
+  bottom. Only the Inbox has a badge, which counts its unread entries: what's new is said there, but for a chat's reply, which is only
+  the dot on the chat's row. Its section sidebar is a list, with **+** on the heading of what the
   section makes; Ctrl+P is what searches. In Tickets, which makes two things, each heading has its own **+**, and the
   title bar has one only while the sidebar is hidden.
 - **Find bar** (Ctrl+F: a chat, a process's output, a pull request's files): searching within a page is this
@@ -435,7 +436,7 @@ icon stands only where no particular bot is meant.
   Git keeps its place.
 - **Inbox list**: an entry is a sidebar row with a second line. It's led by the face of who did it (20px); then the
   subject's title with its status icon at the end, and under it its key, what happened and the time. A chat has its
-  title, or its bot's name, with a chat icon, and no key: "Asks you: Which color?", "Replied: It's blue". Actions are in the
+  title, or its bot's name, with a chat icon, and no key: "Asks you: Which color?". A chat's reply isn't listed. Actions are in the
   … menu over the list and each row's context menu, never on the row. What a bot wrote has its own title: "Time Watcher · Update". What's deleted has Undo in the status bar.
 - **What a bot wrote** (its page): one column of 760px as a ticket's text, with the title, then who, its kind and the time,
   and the text 8px under, flat as a project's update. The replies look the same, 24px apart, and the message box ends
@@ -449,7 +450,8 @@ icon stands only where no particular bot is meant.
   and the title bar has no toggle for them.
 - **Conversations list**: a heading per section, **Bots** then **Chats**. A bot row is
   its avatar, name and one mark: a "Needs you" badge, the working circle while it works, or
-  a pause icon while a usage limit holds it. The threads
+  a pause icon while a usage limit holds it. A bot or chat that replied while the user looked elsewhere is an unread row
+  until it's opened. The threads
   of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (the working circle while running), title, and under it the repo (and
   the branch or worktree when it isn't the default) and its time. No grouping by
   repo. **History** is pinned below the list and opens the full history page. Its rows show the

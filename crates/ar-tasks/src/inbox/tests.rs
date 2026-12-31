@@ -170,6 +170,10 @@ impl Bench {
         self.hub.read(load).unwrap()
     }
 
+    fn subjects(&self) -> Vec<Subject> {
+        self.inbox().entries.into_iter().map(|entry| entry.subject).collect()
+    }
+
     fn entry(&self, subject: &Subject) -> InboxEntry {
         self.hub.read(|read| read.get::<InboxEntry>(&subject.to_string())).unwrap().unwrap()
     }
@@ -179,7 +183,7 @@ impl Bench {
         let mut unread = self.inbox().entries;
         unread.retain(|entry| entry.unread);
         unread.sort_by(|a, b| a.subject.cmp(&b.subject));
-        self.act(&InboxAction::ReadAll);
+        self.act(&InboxAction::ReadAll(self.subjects()));
         let line = |entry: InboxEntry| {
             let what = match &entry.what {
                 What::Moved { to } => format!("moved to {}", to.label()),
@@ -448,10 +452,10 @@ fn news_about_a_subject_takes_its_one_entry_over() {
     assert_eq!((bench.inbox().unread, bench.entry(&subject).n), (1, 3));
 
     // Delete all read leaves the unread.
-    bench.act(&InboxAction::ReadAll);
+    bench.act(&InboxAction::ReadAll(bench.subjects()));
     let other = bench.watched();
     bench.comment(hubie(), other, "New");
-    bench.act(&InboxAction::DeleteRead);
+    bench.act(&InboxAction::DeleteRead(bench.subjects()));
     let left: Vec<Subject> = bench.inbox().entries.into_iter().map(|entry| entry.subject).collect();
     assert_eq!(left, [Subject::Ticket(other)]);
 }
@@ -489,7 +493,7 @@ fn a_refused_action_leaves_nothing_and_only_the_operator_changes_the_inbox() {
     bench.comment(hubie(), id, "Hi");
     let subject = Subject::Ticket(id);
     let bot = crate::data::actor(&hubie());
-    for action in [InboxAction::ReadAll, InboxAction::Delete(subject.clone())] {
+    for action in [InboxAction::ReadAll(vec![subject.clone()]), InboxAction::Delete(subject.clone())] {
         bench.hub.apply(&bot, &action).unwrap_err();
     }
     assert_eq!(bench.inbox().unread, 1);
@@ -877,7 +881,7 @@ fn the_first_inbox_has_what_asks_something_now_and_is_made_once() {
         "pull_request:q1 ReviewRequested by ivan",
     ];
     assert_eq!(bench.news(), first, "not {theirs}, which nobody asks about");
-    bench.act(&InboxAction::DeleteRead);
+    bench.act(&InboxAction::DeleteRead(bench.subjects()));
     bench.hub.apply(&DataActor::App, &Seed).unwrap();
     assert_eq!(bench.inbox(), Inbox::default());
 }
@@ -945,6 +949,48 @@ fn what_a_chat_asks_is_said_once_until_its_dealt_with() {
     // Only the app says so.
     bench.hub.apply(&DataActor::Operator, &settled(true)).unwrap_err();
     assert_eq!(subject.to_string().parse(), Ok(subject));
+}
+
+#[test]
+fn a_chats_reply_leaves_what_the_operator_still_has_to_see() {
+    let bench = Bench::new();
+    let subject = Subject::Thread("t1".into());
+    let app = |action: InboxAction| bench.hub.apply(&DataActor::App, &action).unwrap();
+    let reply = || app(thread_news("t1", What::Replied, "Done"));
+    let what = || bench.entry(&subject).what;
+
+    // A failure, until it's seen.
+    app(thread_news("t1", What::Failed, "Overloaded"));
+    reply();
+    assert_eq!((what(), bench.entry(&subject).n), (What::Failed, 1));
+    bench.act(&InboxAction::Read(subject.clone()));
+    reply();
+    assert_eq!((what(), bench.entry(&subject).unread), (What::Replied, true));
+
+    // A question takes the reply's place, and stays while it waits, read or deleted.
+    app(thread_news("t1", What::Asks, "Which color?"));
+    for seen in [InboxAction::Read(subject.clone()), InboxAction::Delete(subject.clone())] {
+        bench.act(&seen);
+        reply();
+        assert_eq!(what(), What::Asks);
+    }
+    app(InboxAction::Settled { subject: subject.clone(), dealt_with: true });
+    reply();
+    assert_eq!((what(), bench.entry(&subject).unread, bench.entry(&subject).deleted), (What::Replied, true, false));
+
+    // One deleted unread was dealt with.
+    app(thread_news("t1", What::Failed, "Overloaded"));
+    bench.act(&InboxAction::Delete(subject.clone()));
+    reply();
+    assert_eq!(what(), What::Replied);
+
+    // What's done to the entries listed leaves the reply as it is.
+    app(thread_news("t2", What::Failed, "Overloaded"));
+    let other = Subject::Thread("t2".into());
+    bench.act(&InboxAction::ReadAll(vec![other.clone()]));
+    bench.act(&InboxAction::DeleteRead(vec![other.clone(), Subject::Thread("gone".into())]));
+    assert!(bench.entry(&other).deleted);
+    assert!(bench.entry(&subject).unread && !bench.entry(&subject).deleted);
 }
 
 #[test]

@@ -176,7 +176,7 @@ fn a_report_is_sent_unless_the_bot_sent_something_since() {
 fn a_post_stays_until_its_entry_is_deleted_and_goes_with_it() {
     let bench = Bench::new();
     let (kept, deleted) = (bench.send(PostKind::Update, "Kept"), bench.send(PostKind::Update, "Deleted"));
-    bench.inbox(&InboxAction::ReadAll);
+    bench.inbox(&InboxAction::ReadAll(vec![Subject::Post(kept), Subject::Post(deleted)]));
     bench.inbox(&InboxAction::Delete(Subject::Post(deleted)));
     let age = |id: BotPostId| {
         let mut entry = bench.entry(id);

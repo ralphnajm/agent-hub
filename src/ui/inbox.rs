@@ -9,6 +9,7 @@
 //! What agents ask and come to is told here ([`WorkspaceView::tell_asked`] and those after it), as it
 //! isn't in the data layer.
 
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -178,11 +179,37 @@ struct Of {
     title: String,
 }
 
+/// The `entries` the inbox lists: not the reply of a chat that `has_row` in Conversations, which says it there.
+fn listed(entries: &[InboxEntry], has_row: impl Fn(&str) -> bool) -> impl Iterator<Item = &InboxEntry> {
+    entries.iter().filter(move |entry| match &entry.subject {
+        Subject::Thread(id) => !(entry.is_chat_reply() && has_row(id)),
+        _ => true,
+    })
+}
+
+/// Whether the chat of `thread` replied and the operator hasn't seen it, by its entry among `entries`.
+fn replied_unseen(entries: &[InboxEntry], thread: &str) -> bool {
+    entries.iter().any(|entry| {
+        entry.unread && entry.is_chat_reply() && matches!(&entry.subject, Subject::Thread(id) if id == thread)
+    })
+}
+
 impl WorkspaceView {
-    /// The entries listed: not one whose chat is in a repo that was taken off the list.
+    /// The entries listed: not one whose chat is in a repo that was taken off the list, nor a reply its
+    /// chat's row says.
     fn inbox_entries<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a InboxEntry> {
-        let entries = &self.inbox.entries.read(cx).get().entries;
-        entries.iter().filter(|entry| self.entry_title(&entry.subject, cx).is_some())
+        let chats = LazyCell::new(|| self.user_chats());
+        let has_row = move |id: &str| {
+            self.bot_of_thread(id).is_some()
+                || self.workspace.chat(id).is_some_and(|(_, meta)| chats.contains(id, &meta.participants))
+        };
+        listed(&self.inbox.entries.read(cx).get().entries, has_row)
+            .filter(|entry| self.entry_title(&entry.subject, cx).is_some())
+    }
+
+    /// Whether the row of the chat of `thread` has the dot: it replied while the operator looked elsewhere.
+    pub(super) fn has_unread_reply(&self, thread: &str, cx: &App) -> bool {
+        replied_unseen(&self.inbox.entries.read(cx).get().entries, thread)
     }
 
     fn inbox_entry(&self, subject: &Subject, cx: &App) -> Option<InboxEntry> {
@@ -264,8 +291,9 @@ impl WorkspaceView {
             // What it was about is gone.
             self.sidebar.inbox = None;
         }
-        let shown: Vec<InboxEntry> =
-            self.inbox_entries(cx).filter(|entry| self.shows_entry(entry, cx)).cloned().collect();
+        // Also a chat's reply, which isn't listed.
+        let entries = &self.inbox.entries.read(cx).get().entries;
+        let shown: Vec<InboxEntry> = entries.iter().filter(|entry| self.shows_entry(entry, cx)).cloned().collect();
         let on_screen: Vec<Subject> = shown.iter().map(|entry| entry.subject.clone()).collect();
         if on_screen == self.inbox.on_screen {
             return;
@@ -286,7 +314,7 @@ impl WorkspaceView {
     pub(super) fn inbox_changed(&mut self, cx: &mut Context<Self>) {
         let inbox = self.inbox.entries.read(cx).get().clone();
         for entry in news(&mut self.inbox.told, &inbox) {
-            // It's in the list, and no more than that: nothing waits on them.
+            // The chat's row or the list has it, and no more than that: nothing waits on them.
             let quiet = matches!(entry.what, What::Replied | What::Posted { kind: PostKind::Update });
             if quiet && !self.shows_entry(&entry, cx) {
                 continue;
@@ -386,8 +414,8 @@ impl WorkspaceView {
     }
 
     /// `event` may have ended a turn of a chat of the operator's or a bot's own while they looked
-    /// elsewhere: what it said is that chat's entry. What the agent of a ticket says is the ticket's,
-    /// but for its answer to a message they wrote in its chat.
+    /// elsewhere: what it said is that chat's entry, which its row shows as a dot in place of the inbox. What
+    /// the agent of a ticket says is the ticket's, but for its answer to a message they wrote in its chat.
     pub(super) fn tell_replied(&self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
         if !matches!(event, ThreadEvent::TurnEnded { .. }) || self.looks_at_chat(&thread.id, cx) {
             return;
@@ -465,15 +493,15 @@ impl WorkspaceView {
         }
     }
 
-    /// The agent of `thread` is at work again: that it stopped or failed is over.
+    /// The agent of `thread` is at work again: that it stopped or failed is over for its ticket. In a chat
+    /// without one, a failure stays until it's seen, as the reply that comes next isn't in the inbox.
     pub(super) fn agent_goes_on(&self, thread: &ThreadRef, cx: &mut Context<Self>) {
         let tasks = self.tasks.tasks();
-        let task = tasks.executed_by(thread).or_else(|| tasks.planned_by(thread)).map(|task| Subject::Ticket(task.id));
-        for subject in task.into_iter().chain([Subject::Thread(thread.id.clone())]) {
-            let over = |entry: InboxEntry| entry.unread && matches!(entry.what, What::Stopped | What::Failed);
-            if Self::stored_entry(&subject).is_some_and(over) {
-                self.settle_entry(&subject, true, cx);
-            }
+        let Some(task) = tasks.executed_by(thread).or_else(|| tasks.planned_by(thread)) else { return };
+        let subject = Subject::Ticket(task.id);
+        let over = |entry: InboxEntry| entry.unread && matches!(entry.what, What::Stopped | What::Failed);
+        if Self::stored_entry(&subject).is_some_and(over) {
+            self.settle_entry(&subject, true, cx);
         }
     }
 
@@ -601,10 +629,26 @@ impl WorkspaceView {
         self.open_fresh(step, window, cx);
     }
 
+    /// Closes the entry open if it's a chat whose reply took its place, which the inbox doesn't list.
+    pub(super) fn leave_reply_in_inbox(&mut self, cx: &mut Context<Self>) {
+        if self.on_entry()
+            && let Some(open @ Subject::Thread(_)) = self.open_entry_subject()
+            && self.inbox_entry(&open, cx).is_none()
+            && Self::stored_entry(&open).is_some_and(|entry| entry.is_chat_reply())
+        {
+            self.close_entry(cx);
+        }
+    }
+
     /// Shows the section from the rail, as it was left. News that came about the entry open since opens
     /// it again, at what's new.
     pub(super) fn show_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Not while it's on screen, where the operator may be in that chat.
+        let arrives = self.rail() != Rail::Inbox;
         self.show_rail(Rail::Inbox, cx);
+        if arrives {
+            self.leave_reply_in_inbox(cx);
+        }
         let open = self.open_entry_subject().filter(|_| self.on_entry());
         match open.and_then(|open| self.inbox_entry(&open, cx)).filter(|entry| entry.unread) {
             Some(entry) => self.open_entry(&entry.subject, window, cx),
@@ -667,12 +711,14 @@ impl WorkspaceView {
     }
 
     fn read_all_entries(&mut self, how: How, cx: &mut Context<Self>) {
-        if self.inbox_unread(cx) == 0 {
+        let unread: Vec<Subject> =
+            self.inbox_entries(cx).filter(|entry| entry.unread).map(|entry| entry.subject.clone()).collect();
+        if unread.is_empty() {
             return;
         }
         ran(Command::InboxReadAll, how);
         self.inbox.kept_unread = None;
-        self.inbox_action(&InboxAction::ReadAll, cx);
+        self.inbox_action(&InboxAction::ReadAll(unread), cx);
         cx.notify();
     }
 
@@ -701,7 +747,7 @@ impl WorkspaceView {
             return;
         }
         ran(Command::InboxDeleteRead, how);
-        self.inbox_action(&InboxAction::DeleteRead, cx);
+        self.inbox_action(&InboxAction::DeleteRead(read.clone()), cx);
         if self.open_entry_subject().is_some_and(|open| read.contains(&open)) {
             self.close_entry(cx);
         }
@@ -970,6 +1016,30 @@ mod tests {
         assert_eq!(new(vec![entry(1, 6, false)]), []);
         // Forgotten and made again, it counts from one.
         assert_eq!(new(vec![entry(1, 1, true)]), [Subject::Ticket(TaskId(1))]);
+    }
+
+    #[test]
+    fn a_chats_reply_is_its_rows_dot_and_no_entry_listed() {
+        let of = |subject, what, unread| InboxEntry { subject, what, ..entry(1, 1, unread) };
+        let thread = |id: &str| Subject::Thread(id.into());
+        let entries = [
+            of(thread("replied"), What::Replied, true),
+            of(thread("read"), What::Replied, false),
+            of(thread("asks"), What::Asks, true),
+            of(thread("failed"), What::Failed, true),
+            of(thread("hubie"), What::Unavailable, true),
+            // A ticket's agent, whose chat has no row to say it.
+            of(thread("worker"), What::Replied, true),
+            of(Subject::Post(BotPostId(3)), What::Replied, true),
+            entry(1, 1, true),
+        ];
+        let listed: Vec<String> =
+            listed(&entries, |id| id != "worker").map(|entry| entry.subject.to_string()).collect();
+        let kept = ["thread:asks", "thread:failed", "thread:hubie", "thread:worker", "post:bp3", "ticket:t1"];
+        assert_eq!(listed, kept);
+        // What the inbox lists has no dot too.
+        let dots = ["replied", "read", "asks", "failed", "hubie", "other"].map(|id| replied_unseen(&entries, id));
+        assert_eq!(dots, [true, false, false, false, false, false]);
     }
 
     #[test]

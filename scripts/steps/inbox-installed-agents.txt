@@ -1,5 +1,5 @@
-# An answer in a chat on Claude Code or Codex, or a turn that fails there, while the user looks elsewhere is that chat's
-# entry in the inbox, read once it's opened.
+# An answer in a chat on Claude Code or Codex while the user looks elsewhere is a dot on that chat's row, gone once it's
+# opened; a turn that fails there is its entry in the inbox.
 # setup: "$ROOT/scripts/ui-agents.py" claude codex
 click Message Claude Code
 type paint the door slowly
@@ -20,18 +20,18 @@ text Message Claude Code
 notext mow the lawn slowly, current page
 within 60 sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND json_extract(body, '$.what.type') = 'replied' AND json_extract(body, '$.unread') => 2
 sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND json_extract(body, '$.excerpt') LIKE '%slowly:%' => 2
-text Inbox, 2 unread
-click Inbox, 2 unread
-text paint the door slowly, unread
-click mow the lawn slowly, unread
-text mow the lawn slowly, current page
-text Inbox, 1 unread
+text Inbox
+described paint the door slowly => Unread
+described mow the lawn slowly => Unread
 settled
 shot answers
+click mow the lawn slowly
+text mow the lawn slowly, current page
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND json_extract(body, '$.unread') => 1
 # One that fails, sent by another chat while neither is on screen.
-click Conversations
 click paint the door slowly
-text Inbox
+text paint the door slowly, current page
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND json_extract(body, '$.unread') => 0
 click Start a chat
 text Message Claude Code
 notext paint the door slowly, current page

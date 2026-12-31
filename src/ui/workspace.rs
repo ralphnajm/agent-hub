@@ -750,6 +750,7 @@ impl WorkspaceView {
         this.drop_gone(cx);
         this.prepare_page(window, cx);
         if this.rail() == Rail::Inbox {
+            this.leave_reply_in_inbox(cx);
             this.show_inbox(window, cx);
         } else if this.page_on_top().is_some() || this.sidebar.history_open || this.review_history_showing() {
             this.focus_main(window, cx);

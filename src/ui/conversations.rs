@@ -592,6 +592,7 @@ impl WorkspaceView {
         let home = bot.thread.clone();
         let mut row = SidebarRow::new(SharedString::from(format!("bot-{}", bot.id)), bot.name.clone())
             .selected(selected)
+            .unread(self.has_unread_reply(&bot.thread, cx))
             .leading(crate::ui::avatar::BotAvatar::new(bot.id.clone(), IconSize::Xl.px()));
         if let Some(mark) = mark {
             row = row.trailing(mark);
@@ -681,6 +682,7 @@ impl WorkspaceView {
         let current = thread.title.clone();
         let mut row = SidebarRow::new(SharedString::from(format!("thread-{id}")), title)
             .selected(selected)
+            .unread(self.has_unread_reply(&id, cx))
             .leading(marker)
             .time(relative_time(now(), timestamp));
         if let Some(repo) = repo_label {

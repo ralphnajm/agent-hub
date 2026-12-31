@@ -2018,8 +2018,8 @@ thread. Restoring where the app left off does not repeat existing notifications.
 
 The operator's inbox ([`ar_tasks::inbox`](../crates/ar-tasks/src/inbox.rs)) says what's new for them about
 tickets, plans, pull requests and what agents ask and say in chats (the plan, with what comes next, is DOC-139). Each start of
-the app shows it. Nothing else says what's new: the lists of what waits (Waiting on me, Waiting on you, a chat's
-"Needs you") say what's open.
+the app shows it. A chat's ordinary reply is the one new thing it leaves out: that's a dot on the chat's row in
+Conversations. The lists of what waits (Waiting on me, Waiting on you, a chat's "Needs you") say what's open.
 
 - **One entry a subject.** An `inbox_entry` has its subject as its id (`ticket:t42`, `pull_request:r9`,
   `thread:<id>`, `post:bp3`), what happened
@@ -2038,10 +2038,15 @@ the app shows it. Nothing else says what's new: the lists of what waits (Waiting
   entry out once it's a bot's or deleted.
 - **Turns that end in a chat** (`tell_replied`): one that ends off screen (another page, or another app's window in
   front) in a chat of the operator's, or a bot's own, is that chat's entry, `What::Replied`, with the turn's last words
-  (`ThreadRunner::turn_ending`). It makes no desktop notification, and a silent turn (`quiet_end`) no entry. What a
+  (`ThreadRunner::turn_ending`). It makes no desktop notification, and a silent turn (`quiet_end`) no entry. The inbox
+  neither lists nor counts it (`listed`): while it's unread, the row of the chat or the bot has a dot
+  (`has_unread_reply`), which goes once the chat is on screen. The inbox closes such a chat as it's shown again
+  (`leave_reply_in_inbox`). What a
   ticket's agent says is its ticket's, but for an answer to a message the operator wrote in its chat that doesn't
-  leave the ticket stopped. One that failed off screen in a chat without an open ticket is `What::Failed` of the chat
-  (`tell_chat_failed`), which does notify. Both open at the end of the conversation.
+  leave the ticket stopped: that chat has no row, so the inbox does list this one. One that failed off screen in a chat without an open ticket is `What::Failed` of the chat
+  (`tell_chat_failed`), which does notify. Both open at the end of the conversation. A reply doesn't take over an entry
+  that's unread or still waits (`InboxEntry::outlasts_reply`), and the chat's agent going on doesn't read its failure, so
+  neither hides what the operator has yet to see.
 - **What waits is told once.** An entry keeps what it told that still waits (`waits`, by its words: an agent asks again
   after a restart in a request with another id), so a request said again after a restart, or questions held over it, are
   no news. `InboxAction::Settled` says it's over: read when it was answered, wherever and by whom, or the agent went
@@ -2086,7 +2091,8 @@ the app shows it. Nothing else says what's new: the lists of what waits (Waiting
   entries of the chats marked unread before (`tell_unread_chats`) and dropped the marks.
 
 [`ui::inbox`](../src/ui/inbox.rs) follows `inbox::KINDS` and reads `inbox::load`: the entries newest first. The list and
-the rail's count leave out chats of repos taken off the list, which come back with them. An `InboxAction` writes entries and nothing else, and nothing goes to a host.
+the rail's count leave out chats' replies, and chats of repos taken off the list, which come back with them. Marking all
+as read and deleting all read name the entries listed, so they change none that isn't. An `InboxAction` writes entries and nothing else, and nothing goes to a host.
 
 - **The page beside the list** is the first of the section's path (see [Pages and their paths](#pages-and-their-paths)):
   the ticket, the pull request, the plan's document or the chat as they are anywhere, with their own controls. A chat is

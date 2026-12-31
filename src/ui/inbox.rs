@@ -10,14 +10,16 @@
 //! isn't in the data layer.
 
 use std::cell::LazyCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _,
 };
-use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Disableable as _, WindowExt as _, v_flex};
 
 use super::board::{Rail, status_icon};
@@ -59,6 +61,56 @@ pub struct InboxPage {
     kept_unread: Option<Subject>,
     /// The key that did something once, until it's let go: what it repeats while held does nothing.
     spent: Option<Spent>,
+    selection: Selection,
+}
+
+/// The entries selected to act on together. Empty, the keys act on the open one.
+#[derive(Default)]
+struct Selection {
+    subjects: BTreeSet<Subject>,
+    /// Where a range starts: the entry last clicked with Ctrl, or the start of the range before.
+    from: Option<Subject>,
+}
+
+impl Selection {
+    fn is_empty(&self) -> bool {
+        self.subjects.is_empty()
+    }
+
+    fn contains(&self, subject: &Subject) -> bool {
+        self.subjects.contains(subject)
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Adds `clicked`, or takes it out. The first one takes in the `open` entry too, as in a file manager.
+    fn toggle(&mut self, clicked: &Subject, open: Option<&Subject>) {
+        if self.is_empty() {
+            self.subjects.extend(open.cloned());
+            self.subjects.insert(clicked.clone());
+        } else if !self.subjects.remove(clicked) {
+            self.subjects.insert(clicked.clone());
+        }
+        self.from = Some(clicked.clone());
+    }
+
+    /// Selects the entries `listed` from where the range starts, else the `open` one, else the first, to
+    /// `clicked`, in place of those selected before.
+    fn select_to(&mut self, clicked: &Subject, open: Option<&Subject>, listed: &[Subject]) {
+        let at = |subject: &Subject| listed.iter().position(|entry| entry == subject);
+        let Some(to) = at(clicked) else { return };
+        let from = self.from.as_ref().and_then(at).or_else(|| open.and_then(at)).unwrap_or(0);
+        self.subjects = listed[from.min(to)..=from.max(to)].iter().cloned().collect();
+        self.from = Some(listed[from].clone());
+    }
+
+    /// Lets go of the entries that aren't `listed` any more.
+    fn keep_listed(&mut self, listed: &BTreeSet<Subject>) {
+        self.subjects.retain(|subject| listed.contains(subject));
+        self.from = self.from.take().filter(|from| listed.contains(from));
+    }
 }
 
 /// A key held is let go and pressed again to X11, which GPUI mostly makes one: a press this soon after
@@ -91,6 +143,7 @@ impl InboxPage {
             on_screen: Vec::new(),
             kept_unread: None,
             spent: None,
+            selection: Selection::default(),
         }
     }
 
@@ -117,12 +170,23 @@ fn news(told: &mut BTreeMap<Subject, u64>, inbox: &Inbox) -> Vec<InboxEntry> {
         .collect()
 }
 
-/// The entry to open once `deleted` is gone from `entries`: the one after it, else the one before.
-fn after_delete<'a>(entries: impl Iterator<Item = &'a InboxEntry>, deleted: &Subject) -> Option<Subject> {
-    let entries: Vec<_> = entries.collect();
-    let at = entries.iter().position(|entry| entry.subject == *deleted)?;
-    let next = entries.get(at + 1).or_else(|| entries.get(at.checked_sub(1)?))?;
-    Some(next.subject.clone())
+/// The entry to open once `deleted`, the `open` one among them, are gone from `entries`: the next one that
+/// stays, else the one before.
+fn after_delete<'a>(
+    entries: impl Iterator<Item = &'a InboxEntry>,
+    open: &Subject,
+    deleted: &[Subject],
+) -> Option<Subject> {
+    let entries: Vec<_> = entries.map(|entry| &entry.subject).collect();
+    let at = entries.iter().position(|entry| *entry == open)?;
+    let stays = |entry: &&&Subject| !deleted.contains(entry);
+    let next = entries[at..].iter().find(stays).or_else(|| entries[..at].iter().rev().find(stays))?;
+    Some((*next).clone())
+}
+
+/// Those of `entries` that marking them `read`, or unread, changes.
+fn to_mark(entries: &[InboxEntry], read: bool) -> impl Iterator<Item = &InboxEntry> {
+    entries.iter().filter(move |entry| entry.unread == read)
 }
 
 /// What happened, in words, as the list and the notifications say it. `who` did it, if that's known.
@@ -361,8 +425,14 @@ impl WorkspaceView {
 
     /// Applies `action` at once, so what's done one after another is done in that order.
     fn inbox_action(&self, action: &InboxAction, cx: &mut Context<Self>) {
-        if let Err(err) = data::hub(cx).apply(&DataActor::Operator, action) {
-            tracing::warn!("Could not change the inbox: {err}");
+        self.inbox_actions(std::slice::from_ref(action), cx);
+    }
+
+    fn inbox_actions(&self, actions: &[InboxAction], cx: &mut Context<Self>) {
+        for action in actions {
+            if let Err(err) = data::hub(cx).apply(&DataActor::Operator, action) {
+                tracing::warn!("Could not change the inbox: {err}");
+            }
         }
         self.inbox.entries.update(cx, Live::read_again);
     }
@@ -611,6 +681,7 @@ impl WorkspaceView {
     /// the entry was deleted since.
     pub(super) fn open_told(&mut self, subject: &Subject, window: &mut Window, cx: &mut Context<Self>) {
         if self.inbox_entry(subject, cx).is_some() {
+            self.inbox.selection.clear();
             self.open_entry(subject, window, cx);
             return;
         }
@@ -677,9 +748,67 @@ impl WorkspaceView {
         self.leave_pages(Rail::Inbox, cx);
     }
 
+    // ---- selecting several ----
+
+    /// Whether entries are selected in the section on screen, which Escape clears.
+    pub(super) fn selecting_in_inbox(&self) -> bool {
+        self.rail() == Rail::Inbox && !self.inbox.selection.is_empty()
+    }
+
+    /// Lets go of the entries selected that left the list.
+    pub(super) fn settle_selection(&mut self, cx: &App) {
+        if self.inbox.selection.is_empty() && self.inbox.selection.from.is_none() {
+            return;
+        }
+        let listed = self.inbox_entries(cx).map(|entry| entry.subject.clone()).collect();
+        self.inbox.selection.keep_listed(&listed);
+    }
+
+    /// A click on the entry of `subject` opens it; with Ctrl or Shift it selects, and the page beside the
+    /// list stays.
+    fn click_entry(&mut self, subject: &Subject, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.modifiers();
+        if !modifiers.shift && !modifiers.secondary(cx) {
+            self.inbox.selection.clear();
+            self.open_entry(subject, window, cx);
+            return;
+        }
+        let listed: Vec<Subject> = self.inbox_entries(cx).map(|entry| entry.subject.clone()).collect();
+        // A chat open whose reply took its entry's place isn't listed.
+        let open = self.open_entry_subject().filter(|open| listed.contains(open));
+        if modifiers.shift {
+            self.inbox.selection.select_to(subject, open.as_ref(), &listed);
+        } else {
+            self.inbox.selection.toggle(subject, open.as_ref());
+        }
+        self.focus_inbox(window, cx);
+        cx.notify();
+    }
+
+    /// The entries the keys act on: those selected, else the open one.
+    fn entries_for_keys(&self) -> Vec<Subject> {
+        if self.inbox.selection.is_empty() {
+            return self.open_entry_subject().into_iter().collect();
+        }
+        self.inbox.selection.subjects.iter().cloned().collect()
+    }
+
+    /// The entries the menu of `subject`'s row acts on: all those selected when it's one of them. On
+    /// another row, the selection is over.
+    fn entries_for_menu(&mut self, subject: &Subject, cx: &mut Context<Self>) -> Vec<InboxEntry> {
+        if !self.inbox.selection.contains(subject) {
+            self.inbox.selection.clear();
+            cx.notify();
+            return self.inbox_entry(subject, cx).into_iter().collect();
+        }
+        self.inbox_entries(cx).filter(|entry| self.inbox.selection.contains(&entry.subject)).cloned().collect()
+    }
+
     // ---- the list's actions ----
 
     fn move_in_inbox(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.inbox.selection.clear();
+        cx.notify();
         let entries: Vec<Subject> = self.inbox_entries(cx).map(|entry| entry.subject.clone()).collect();
         let Some(last) = entries.len().checked_sub(1) else { return };
         let open = self.open_entry_subject();
@@ -694,19 +823,29 @@ impl WorkspaceView {
         }
     }
 
-    /// Marks the entry of `subject` read, or unread if it's read.
-    fn toggle_entry_read(&mut self, subject: &Subject, how: How, cx: &mut Context<Self>) {
-        let Some(entry) = self.inbox_entry(subject, cx) else { return };
-        ran(Command::InboxRead, how);
-        if entry.unread {
-            self.inbox.kept_unread = self.inbox.kept_unread.take().filter(|kept| kept != subject);
-            self.inbox_action(&InboxAction::Read(subject.clone()), cx);
-        } else {
-            if self.shows_entry(&entry, cx) {
-                self.inbox.kept_unread = Some(subject.clone());
-            }
-            self.inbox_action(&InboxAction::Unread(subject.clone()), cx);
+    /// Marks the entries of `subjects` read if any is unread, else unread.
+    fn toggle_entries_read(&mut self, subjects: &[Subject], how: How, cx: &mut Context<Self>) {
+        let any_unread = self.inbox_entries(cx).any(|entry| entry.unread && subjects.contains(&entry.subject));
+        self.mark_entries(subjects, any_unread, how, cx);
+    }
+
+    /// Marks the entries of `subjects` `read`, or unread.
+    fn mark_entries(&mut self, subjects: &[Subject], read: bool, how: How, cx: &mut Context<Self>) {
+        let entries: Vec<InboxEntry> =
+            self.inbox_entries(cx).filter(|entry| subjects.contains(&entry.subject)).cloned().collect();
+        let entries: Vec<&InboxEntry> = to_mark(&entries, read).collect();
+        if entries.is_empty() {
+            return;
         }
+        ran(Command::InboxRead, how);
+        if read {
+            self.inbox.kept_unread = self.inbox.kept_unread.take().filter(|kept| !subjects.contains(kept));
+        } else if let Some(shown) = entries.iter().find(|entry| self.shows_entry(entry, cx)) {
+            self.inbox.kept_unread = Some(shown.subject.clone());
+        }
+        let mark = if read { InboxAction::Read } else { InboxAction::Unread };
+        let actions: Vec<InboxAction> = entries.iter().map(|entry| mark(entry.subject.clone())).collect();
+        self.inbox_actions(&actions, cx);
         cx.notify();
     }
 
@@ -722,22 +861,36 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Deletes the entry of `subject`, and nothing of what it's about. The one after it opens in its place.
-    fn delete_entry(&mut self, subject: &Subject, how: How, window: &mut Window, cx: &mut Context<Self>) {
-        if self.inbox_entry(subject, cx).is_none() {
+    /// Deletes the entries of `subjects`, and nothing of what they're about. If the open one is among
+    /// them, the next that stays opens in its place.
+    fn delete_entries(&mut self, subjects: &[Subject], how: How, window: &mut Window, cx: &mut Context<Self>) {
+        let deleted: Vec<Subject> = self
+            .inbox_entries(cx)
+            .map(|entry| &entry.subject)
+            .filter(|subject| subjects.contains(subject))
+            .cloned()
+            .collect();
+        if deleted.is_empty() {
             return;
         }
         ran(Command::InboxDelete, how);
-        let next = after_delete(self.inbox_entries(cx), subject);
-        self.inbox_action(&InboxAction::Delete(subject.clone()), cx);
-        if self.open_entry_subject().as_ref() == Some(subject) {
+        self.inbox.selection.clear();
+        let open = self.open_entry_subject().filter(|open| deleted.contains(open));
+        let next = open.as_ref().and_then(|open| after_delete(self.inbox_entries(cx), open, &deleted));
+        let actions: Vec<InboxAction> = deleted.iter().cloned().map(InboxAction::Delete).collect();
+        self.inbox_actions(&actions, cx);
+        if open.is_some() {
             match next {
                 Some(next) => self.open_entry(&next, window, cx),
                 None => self.close_entry(cx),
             }
         }
         self.focus_inbox(window, cx);
-        Self::tell_deleted("Deleted from the inbox".into(), vec![subject.clone()], cx);
+        let said = match deleted.len() {
+            1 => "Deleted from the inbox".into(),
+            n => format!("Deleted {n} entries"),
+        };
+        Self::tell_deleted(said, deleted, cx);
     }
 
     fn delete_read_entries(&mut self, how: How, window: &mut Window, cx: &mut Context<Self>) {
@@ -761,9 +914,8 @@ impl WorkspaceView {
         let view = cx.weak_entity();
         let undo = move |_: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |this, cx| {
-                for subject in &deleted {
-                    this.inbox_action(&InboxAction::Restore(subject.clone()), cx);
-                }
+                let actions: Vec<InboxAction> = deleted.iter().cloned().map(InboxAction::Restore).collect();
+                this.inbox_actions(&actions, cx);
             });
         };
         say(Outcome::success(said).about("inbox-deleted").undo(undo), cx);
@@ -778,7 +930,6 @@ impl WorkspaceView {
         let modifiers = event.keystroke.modifiers;
         let (plain, shift) = (!modifiers.modified(), modifiers == gpui::Modifiers::shift());
         let alt = modifiers == gpui::Modifiers::alt();
-        let open = self.open_entry_subject();
         let key = event.keystroke.key.as_str();
         if let Some(spent) = &mut self.inbox.spent
             && spent.repeats(key, Instant::now())
@@ -795,16 +946,14 @@ impl WorkspaceView {
                     self.focus_page(&step, window, cx);
                 }
             }
-            "u" if plain => {
-                if let Some(open) = open {
-                    self.toggle_entry_read(&open, How::Shortcut, cx);
-                }
+            "escape" if plain && !self.inbox.selection.is_empty() => {
+                self.inbox.selection.clear();
+                cx.notify();
             }
+            "u" if plain => self.toggle_entries_read(&self.entries_for_keys(), How::Shortcut, cx),
             "u" if alt => self.read_all_entries(How::Shortcut, cx),
             "backspace" | "delete" if plain => {
-                if let Some(open) = open {
-                    self.delete_entry(&open, How::Shortcut, window, cx);
-                }
+                self.delete_entries(&self.entries_for_keys(), How::Shortcut, window, cx);
             }
             "backspace" | "delete" if shift => self.delete_read_entries(How::Shortcut, window, cx),
             _ => return,
@@ -911,13 +1060,14 @@ impl WorkspaceView {
         let Of { mark, key, title } = self.entry_of(&entry.subject, cx)?;
         let said = SharedString::from(words(entry, self.entry_actor(entry).as_deref()));
         let (subject, unread) = (entry.subject.clone(), entry.unread);
+        let selecting = !self.inbox.selection.is_empty();
         let named = key.as_ref().map_or_else(|| title.clone(), |key| format!("{key} {title}"));
         let name = SharedString::from(format!("{named}{}", if unread { ", unread" } else { "" }));
         let view = cx.weak_entity();
         let menu_of = subject.clone();
         // Its title leads, with where it stands at the end; then its key and what happened.
         let mut row = SidebarRow::new(SharedString::from(format!("inbox-{subject}")), title)
-            .selected(open)
+            .selected(if selecting { self.inbox.selection.contains(&subject) } else { open })
             .unread(unread)
             .keys_in_list()
             .trailing(mark)
@@ -933,26 +1083,12 @@ impl WorkspaceView {
             .build(cx)
             .aria_label(name)
             .aria_description(said)
+            .when(selecting && open, |row| row.open_among_selected(cx))
             .keys_here(open && focused, cx)
-            .on_click(cx.listener(move |this, _, window, cx| this.open_entry(&subject, window, cx)))
-            .context_menu(move |menu, _, _| {
-                let (read, delete) = (view.clone(), view.clone());
-                let (read_of, delete_of) = (menu_of.clone(), menu_of.clone());
-                let (label, glyph) = if unread {
-                    ("Mark as read", IconName::CheckCheck)
-                } else {
-                    ("Mark as unread", IconName::CircleDot)
-                };
-                menu.item(PopupMenuItem::new(label).icon(icon(glyph, IconSize::Sm)).on_click(move |_, _, cx| {
-                    let _ = read.update(cx, |this, cx| this.toggle_entry_read(&read_of, How::Menu, cx));
-                }))
-                .item(
-                    PopupMenuItem::new("Delete from inbox").icon(icon(IconName::Trash, IconSize::Sm)).on_click(
-                        move |_, window, cx| {
-                            let _ = delete.update(cx, |this, cx| this.delete_entry(&delete_of, How::Menu, window, cx));
-                        },
-                    ),
-                )
+            .on_click(cx.listener(move |this, event, window, cx| this.click_entry(&subject, event, window, cx)))
+            .context_menu(move |menu, _, cx| {
+                let entries = view.update(cx, |this, cx| this.entries_for_menu(&menu_of, cx)).unwrap_or_default();
+                entries_menu(menu, &view, &entries)
             });
         Some(row.into_any_element())
     }
@@ -967,6 +1103,31 @@ impl WorkspaceView {
         let state = empty_state(IconName::Inbox, title, hint, None, cx);
         div().flex_1().min_w_0().h_full().child(state).into_any_element()
     }
+}
+
+/// The menu of a row, for all of `entries`. How to mark them shows only where it changes some, and counts those.
+fn entries_menu(mut menu: PopupMenu, view: &WeakEntity<WorkspaceView>, entries: &[InboxEntry]) -> PopupMenu {
+    let subjects: Rc<[Subject]> = entries.iter().map(|entry| entry.subject.clone()).collect();
+    let several = subjects.len() > 1;
+    for (read, word, glyph) in [(true, "read", IconName::CheckCheck), (false, "unread", IconName::CircleDot)] {
+        let changes = to_mark(entries, read).count();
+        if changes == 0 {
+            continue;
+        }
+        let label = if several { format!("Mark {changes} as {word}") } else { format!("Mark as {word}") };
+        let (view, subjects) = (view.clone(), subjects.clone());
+        menu = menu.item(PopupMenuItem::new(label).icon(icon(glyph, IconSize::Sm)).on_click(move |_, _, cx| {
+            let _ = view.update(cx, |this, cx| this.mark_entries(&subjects, read, How::Menu, cx));
+        }));
+    }
+    if subjects.is_empty() {
+        return menu;
+    }
+    let label = if several { format!("Delete {} from inbox", subjects.len()) } else { "Delete from inbox".into() };
+    let view = view.clone();
+    menu.item(PopupMenuItem::new(label).icon(icon(IconName::Trash, IconSize::Sm)).on_click(move |_, window, cx| {
+        let _ = view.update(cx, |this, cx| this.delete_entries(&subjects, How::Menu, window, cx));
+    }))
 }
 
 #[cfg(test)]
@@ -1054,14 +1215,87 @@ mod tests {
         assert!(!spent.repeats("delete", start + Duration::from_millis(80)));
     }
 
+    fn ticket(id: u64) -> Subject {
+        Subject::Ticket(TaskId(id))
+    }
+
+    fn selected(selection: &Selection) -> Vec<Subject> {
+        selection.subjects.iter().cloned().collect()
+    }
+
     #[test]
-    fn the_next_entry_opens_once_one_is_deleted() {
-        let entries = [entry(1, 1, true), entry(2, 1, true), entry(3, 1, true)];
-        let after = |id| after_delete(entries.iter(), &Subject::Ticket(TaskId(id)));
-        assert_eq!(after(1), Some(Subject::Ticket(TaskId(2))));
-        assert_eq!(after(3), Some(Subject::Ticket(TaskId(2))));
-        assert_eq!(after(9), None);
-        assert_eq!(after_delete(entries[..1].iter(), &entries[0].subject), None);
+    fn the_next_entry_that_stays_opens_once_some_are_deleted() {
+        let entries = [1, 2, 3, 4].map(|id| entry(id, 1, true));
+        let after = |open, deleted: &[u64]| {
+            let deleted: Vec<Subject> = deleted.iter().copied().map(ticket).collect();
+            after_delete(entries.iter(), &ticket(open), &deleted)
+        };
+        assert_eq!(after(1, &[1]), Some(ticket(2)));
+        assert_eq!(after(4, &[4]), Some(ticket(3)));
+        assert_eq!(after(9, &[9]), None);
+        // Those after it that go as well are passed over, and so are those before.
+        assert_eq!(after(2, &[1, 2, 3]), Some(ticket(4)));
+        assert_eq!(after(3, &[2, 3, 4]), Some(ticket(1)));
+        assert_eq!(after(2, &[1, 2, 3, 4]), None);
+    }
+
+    #[test]
+    fn a_click_with_ctrl_adds_an_entry_or_takes_it_out() {
+        let mut selection = Selection::default();
+        selection.toggle(&ticket(3), Some(&ticket(1)));
+        assert_eq!(selected(&selection), [1, 3].map(ticket));
+        // Only the first takes in the open one.
+        selection.toggle(&ticket(1), Some(&ticket(1)));
+        selection.toggle(&ticket(2), Some(&ticket(1)));
+        assert_eq!(selected(&selection), [2, 3].map(ticket));
+        selection.clear();
+        selection.toggle(&ticket(2), None);
+        assert_eq!(selected(&selection), [ticket(2)]);
+        selection.toggle(&ticket(2), None);
+        assert!(selection.is_empty());
+        selection.toggle(&ticket(1), Some(&ticket(1)));
+        assert_eq!(selected(&selection), [ticket(1)]);
+    }
+
+    #[test]
+    fn a_click_with_shift_selects_a_range_in_the_lists_order() {
+        // Newest first, which isn't the order of their ids.
+        let listed = [5, 1, 4, 2, 3].map(ticket);
+        let mut selection = Selection::default();
+        selection.toggle(&ticket(4), None);
+        selection.select_to(&ticket(3), None, &listed);
+        assert_eq!(selected(&selection), [2, 3, 4].map(ticket));
+        // The other way from the same entry, in place of the range before.
+        selection.select_to(&ticket(5), None, &listed);
+        assert_eq!(selected(&selection), [1, 4, 5].map(ticket));
+        // Without one clicked it starts at the open entry, else at the first.
+        selection.clear();
+        selection.select_to(&ticket(4), Some(&ticket(2)), &listed);
+        assert_eq!(selected(&selection), [2, 4].map(ticket));
+        selection.clear();
+        selection.select_to(&ticket(1), None, &listed);
+        assert_eq!(selected(&selection), [1, 5].map(ticket));
+    }
+
+    #[test]
+    fn an_entry_that_left_the_list_is_neither_selected_nor_the_start_of_a_range() {
+        let mut selection = Selection::default();
+        selection.toggle(&ticket(1), None);
+        selection.toggle(&ticket(3), None);
+        let listed = [4, 1, 2].map(ticket);
+        selection.keep_listed(&listed.iter().cloned().collect());
+        assert_eq!(selected(&selection), [ticket(1)]);
+        selection.select_to(&ticket(2), Some(&ticket(1)), &listed);
+        assert_eq!(selected(&selection), [1, 2].map(ticket));
+    }
+
+    #[test]
+    fn marking_several_changes_only_those_that_arent_so_yet() {
+        let entries = [entry(1, 1, true), entry(2, 1, false), entry(3, 1, true)];
+        let marked = |read| to_mark(&entries, read).map(|entry| entry.subject.clone()).collect::<Vec<_>>();
+        assert_eq!(marked(true), [1, 3].map(ticket));
+        assert_eq!(marked(false), [ticket(2)]);
+        assert_eq!(to_mark(&entries[1..2], true).count(), 0);
     }
 
     #[test]

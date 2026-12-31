@@ -442,7 +442,9 @@ icon stands only where no particular bot is meant.
 - **Inbox list**: an entry is a sidebar row with a second line. It's led by the face of who did it (20px); then the
   subject's title with its status icon at the end, and under it its key, what happened and the time. A chat has its
   title, or its bot's name, with a chat icon, and no key: "Asks you: Which color?". A chat's reply isn't listed. Actions are in the
-  … menu over the list and each row's context menu, never on the row. What a bot wrote has its own title: "Time Watcher · Update". What's deleted has Undo in the status bar.
+  … menu over the list and each row's context menu, never on the row. Several are selected with Ctrl+click and Shift+click:
+  each has the selected fill, and the open one a thin muted outline, whether it's selected or not. There are no
+  checkboxes and no bar of actions: the context menu says how many it acts on ("Mark 3 as read"), and nothing moves. What a bot wrote has its own title: "Time Watcher · Update". What's deleted has Undo in the status bar.
 - **What a bot wrote** (its page): one column of 760px as a ticket's text, with the title, then who, its kind and the time,
   and the text 8px under, flat as a project's update. The replies look the same, 24px apart, and the message box ends
   them. How the last reply stands ("Maily is working", "Maily is paused until 14:30", "Maily was deleted") is muted at the

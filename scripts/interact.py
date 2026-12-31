@@ -20,6 +20,7 @@ in the window, from its top left, in pixels:
     fits A | B | C            wait for these named controls to fit without overlapping
     enabled name              wait for an enabled accessible button or tab with this name
     disabled name             wait for a disabled accessible button or tab with this name
+    selected A | B            wait for exactly these named rows to be selected; none without a name
     described name => text    wait for a visible button with this name whose accessible
                               description (its tooltip) holds the text
     move 120 40               to rest there; or `move Not them`, by name as a click
@@ -29,6 +30,7 @@ in the window, from its top left, in pixels:
                               it opens, and a person clicks a button where it stops
     click last Review CR-1    ... of the lowest of the visible nodes with that name, as the
                               newest message's link where earlier ones read the same
+    ctrl+click AH-1 Fix it    ... with keys held, by name or place; `shift+click` too
     drag 100 200 300 200      press, move, release
     scroll 600 400 3          wheel down 3 notches (negative: up)
     hscroll 600 400 3         wheel right 3 notches (negative: left)
@@ -224,6 +226,13 @@ def keycode(name):
     if not code:
         raise ValueError(f"no key {name!r}")
     return code
+
+
+def hold_keys(names, down):
+    """Presses the modifiers `names`, or lets them go."""
+    for name in names:
+        key_event(display, keycode(MODIFIERS[name]), int(down), 0)
+    settle(0.05)
 
 
 def chord(text):
@@ -494,6 +503,23 @@ def accessible_labels(button_enabled=None):
     return None if nodes is None else [node.name for node in nodes]
 
 
+def selected_rows(names):
+    """None if the visible list rows that are selected are those `names`, else what's wrong."""
+    import pyatspi
+    from gi.repository import GLib
+
+    try:
+        nodes = accessible_nodes()
+        if nodes is None:
+            return "the app's accessibility tree isn't available"
+        found = [node.name for node in nodes if node.getRole() == pyatspi.ROLE_LIST_ITEM
+                 and node.getState().contains(pyatspi.STATE_SELECTED)]
+    except GLib.Error as err:
+        # Views can be replaced while traversing the accessibility tree.
+        return str(err)
+    return None if sorted(found) == sorted(names) else f"selected are {found}"
+
+
 def center_of(name, lowest=False):
     """The center of the one visible node named `name` (the lowest of them with
     `lowest`), in the window, or why there's none."""
@@ -696,7 +722,7 @@ def run(steps, window, out, name):
                 sys.exit(f"{source}:{number}: {original}: {err}")
         verbatim = line.lstrip().startswith(("type ", "clipboard ", "sql ", "file ", "log ", "sh ", "entity ",
                                              "noentity ", "item ", "noitem ", "text ", "notext ", "textcount ",
-                                             "textmatch ", "enabled ", "disabled ", "fits "))
+                                             "textmatch ", "enabled ", "disabled ", "fits ", "selected "))
         line = line.rstrip("\n") if verbatim else re.split(r"(?:^|\s)#", line, maxsplit=1)[0].rstrip()
         if not line.strip():
             continue
@@ -740,6 +766,10 @@ def run(steps, window, out, name):
                 names = [name.strip() for name in rest.split("|")]
                 if error := eventually(lambda: fit_controls(window, names), timeout):
                     raise AssertionError(error)
+            elif verb == "selected":
+                names = [name.strip() for name in rest.split("|") if name.strip()]
+                if error := eventually(lambda: selected_rows(names), timeout):
+                    raise AssertionError(error)
             elif verb == "described":
                 from gi.repository import GLib
 
@@ -758,7 +788,7 @@ def run(steps, window, out, name):
                     return f"no button named {label!r} is described with {wanted!r}: {said}"
                 if error := eventually(check, timeout):
                     raise AssertionError(error)
-            elif verb in ("move", "click", "rclick", "dclick"):
+            elif verb in ("move", "click", "rclick", "dclick") or verb.endswith("+click"):
                 if len(args) != 2 or not all(arg.lstrip("-").isdigit() for arg in args):
                     # By name: the middle of the one visible node with it, once there is one.
                     found = []
@@ -774,7 +804,10 @@ def run(steps, window, out, name):
                     args = found
                 move(*args[:2])
                 if verb != "move":
+                    held = verb.split("+")[:-1]
+                    hold_keys(held, True)
                     press(3 if verb == "rclick" else 1, 2 if verb == "dclick" else 1)
+                    hold_keys(held, False)
             elif verb == "drag":
                 move(*args[:2])
                 button(display, 1, 1, 0)

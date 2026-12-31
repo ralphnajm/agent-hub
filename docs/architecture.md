@@ -2123,6 +2123,10 @@ as read and deleting all read name the entries listed, so they change none that 
   its Delete can't reach the ticket's own. A held key does its thing once (`Spent`), as X11 repeats aren't marked.
   A question doesn't take the keys as it opens: Enter goes into it. From a chat (`ChatView::from_inbox`), Escape
   stops a running turn as in Conversations (`stop_in_entry`), but leaves a question as it is and goes back to the list.
+- **Several at once** (`Selection`): Ctrl+click and Shift+click select by `Subject`, opening and reading nothing. It's
+  only in memory. The row's menu, U and Delete act on what's selected, else on the row or the open entry. An entry that
+  leaves the list leaves it as the window draws (`settle_selection`). Escape clears it before it goes back anywhere: Stop
+  Turn, which has the same key, lets it through (`selecting_in_inbox`).
 - **Desktop notifications**: each time an entry's `n` isn't the one last seen, if it's unread, not on screen and
   more than a chat's reply or a bot's update, in the
   words of its row (`words`). Those there at start were told before. A click opens the entry (`open_told`).

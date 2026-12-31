@@ -2046,6 +2046,7 @@ impl Render for WorkspaceView {
             chat.update(cx, |chat, _| chat.from_inbox = from_inbox);
         }
         self.read_on_screen(cx);
+        self.settle_selection(cx);
         self.note_places(cx);
         self.count_places(cx);
         let theme = cx.theme().clone();
@@ -2167,9 +2168,11 @@ impl Render for WorkspaceView {
                 this.run(Command::FocusMessage, dispatched(window), window, cx);
             }))
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                if this.page_on_top().is_some() || this.reviews_screen_focused(window, cx) {
-                    // The global Stop Turn binding matches Escape before a page's own keys, and before
-                    // the way back below: the turn of a chat under the page isn't what's stopped.
+                if this.page_on_top().is_some() || this.reviews_screen_focused(window, cx) || this.selecting_in_inbox()
+                {
+                    // The global Stop Turn binding matches Escape before the keys of a page or of the
+                    // inbox's list, and before the way back below: the turn of a chat under the page
+                    // isn't what's stopped.
                     if !this.stop_in_entry(window, cx) {
                         cx.propagate();
                     }

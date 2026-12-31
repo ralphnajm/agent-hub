@@ -1,0 +1,134 @@
+# Several inbox entries at once: Ctrl+click adds one or takes it out, Shift+click selects a range, and
+# neither opens nor reads one. The menu, U and Delete act on all of them, with one Undo; Escape, a click
+# and J end the selection, and so does the menu of another row.
+# env: AR_TEST_START=inbox
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Conversations
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "First", "assignee": "operator", "status": "to_do"}'
+text Inbox, 1 unread
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Second", "assignee": "operator", "status": "to_do"}'
+text Inbox, 2 unread
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Third", "assignee": "operator", "status": "to_do"}'
+text Inbox, 3 unread
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Fourth", "assignee": "operator", "status": "to_do"}'
+text Inbox, 4 unread
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Fifth", "assignee": "operator", "status": "to_do"}'
+text Inbox, 5 unread
+click Inbox, 5 unread
+# With nothing open, a range starts at the first entry, and Escape has no page to go back from.
+shift+click AH-4 Fourth, unread
+selected AH-5 Fifth, unread | AH-4 Fourth, unread
+notext AH-5, current page
+text Inbox, 5 unread
+key Escape
+selected
+click AH-5 Fifth, unread
+text AH-5, current page
+selected AH-5 Fifth
+# The first one takes in the open entry. The page stays, and nothing is read.
+ctrl+click AH-3 Third, unread
+selected AH-5 Fifth | AH-3 Third, unread
+text AH-5, current page
+text Inbox, 4 unread
+# Both ways from the entry last clicked, in place of what was selected.
+shift+click AH-1 First, unread
+selected AH-3 Third, unread | AH-2 Second, unread | AH-1 First, unread
+settled
+shot open-outside
+shift+click AH-5 Fifth
+selected AH-5 Fifth | AH-4 Fourth, unread | AH-3 Third, unread
+ctrl+click AH-4 Fourth, unread
+selected AH-5 Fifth | AH-3 Third, unread
+ctrl+click AH-4 Fourth, unread
+text AH-5, current page
+text Inbox, 4 unread
+settled
+shot selected
+sh python3 scripts/mcp-call.py "Hubie chat" settings_set '{"id":"appearance.theme","value":"light"}' 'Changed Appearance'
+settled
+shot selected-light
+# The menu is for all three, and each way to mark them counts those it changes.
+rclick AH-4 Fourth, unread
+text Mark 2 as read
+text Mark 1 as unread
+text Delete 3 from inbox
+settled
+shot menu
+click Mark 2 as read
+text Inbox, 2 unread
+selected AH-5 Fifth | AH-4 Fourth | AH-3 Third
+rclick AH-3 Third
+text Mark 3 as unread
+notext Mark 2 as read
+key Escape
+notext Mark 3 as unread
+# News doesn't join them, and one that moves up stays selected.
+sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t3", "text": "One more thing, @you."}'
+text AH-3 Third, unread
+selected AH-5 Fifth | AH-4 Fourth | AH-3 Third, unread
+# U reads them all while one is unread, else marks them unread, also the open one.
+key u
+text Inbox, 2 unread
+selected AH-5 Fifth | AH-4 Fourth | AH-3 Third
+key u
+text Inbox, 5 unread
+selected AH-5 Fifth, unread | AH-4 Fourth, unread | AH-3 Third, unread
+# Escape ends the selection and stays in the list; the entry is still open and unread.
+key Escape
+selected AH-5 Fifth, unread
+text AH-5, current page
+# Another row's menu is for that row alone, and ends the selection.
+ctrl+click AH-4 Fourth, unread
+selected AH-5 Fifth, unread | AH-4 Fourth, unread
+rclick AH-1 First, unread
+text Mark as read
+text Delete from inbox
+notext Delete 2 from inbox
+key Escape
+selected AH-5 Fifth, unread
+# So does J, which opens the next: AH-3 is first now.
+ctrl+click AH-4 Fourth, unread
+key j
+text AH-4, current page
+selected AH-4 Fourth
+# And a click.
+ctrl+click AH-2 Second, unread
+selected AH-4 Fourth | AH-2 Second, unread
+click AH-5 Fifth, unread
+text AH-5, current page
+selected AH-5 Fifth
+# Delete takes them all, and the next that stays opens.
+ctrl+click AH-4 Fourth
+ctrl+click AH-2 Second, unread
+key Delete
+text Deleted 3 entries
+notext AH-5 Fifth
+notext AH-4 Fourth
+notext AH-2 Second, unread
+text AH-1, current page
+selected AH-1 First
+entity inbox_entry subject=ticket:t5 deleted=true
+entity inbox_entry subject=ticket:t2 deleted=true
+shot deleted
+click Undo
+text AH-5 Fifth
+text AH-4 Fourth
+text AH-2 Second, unread
+selected AH-1 First
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND json_extract(body, '$.deleted') IS 1 => 0
+# From the menu, with the open one not among them: it stays open.
+ctrl+click AH-5 Fifth
+ctrl+click AH-4 Fourth
+ctrl+click AH-1 First
+selected AH-5 Fifth | AH-4 Fourth
+rclick AH-5 Fifth
+click Delete 2 from inbox
+text Deleted 2 entries
+notext AH-5 Fifth
+text AH-1, current page
+selected AH-1 First
+# Every ticket is as it was.
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.deleted') IS NOT 1 AND json_extract(body, '$.status') = 'to_do' => 5

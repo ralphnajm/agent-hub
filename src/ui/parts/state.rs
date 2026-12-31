@@ -95,6 +95,12 @@ pub trait Selectable: InteractiveElement + StatefulInteractiveElement + Styled +
     fn keys_here(self, here: bool, cx: &App) -> Self {
         self.when(here, |this| this.shadow(ring(cx)))
     }
+
+    /// Outlines what's open in a list where several are selected, itself among them or not.
+    fn open_among_selected(self, cx: &App) -> Self {
+        let color = cx.theme().muted_foreground;
+        self.shadow(vec![BoxShadow::new(px(0.), px(0.), color).spread_radius(px(1.)).inset()])
+    }
 }
 
 impl<E: InteractiveElement + StatefulInteractiveElement + Styled + FluentBuilder> Selectable for E {}

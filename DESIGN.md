@@ -60,8 +60,8 @@ bounds, and nothing else does: a click never brings blue. Checked is said with a
 
 Text on the accent is `primary.foreground` (`#1b1e23` dark, white light). Meaning colors are for icons, small text and thin borders;
 never for large fills, with one exception: the work panel's bar takes its state's color at 14% while something stands
-in the way or it's the user's turn, and **Merge** or **Approve** is then solid green (`button.success`), the only button
-that is.
+in the way or it's the user's turn, and **Merge**, **Approve** or a chat's **Review** is then solid green
+(`button.success`), the only button that is.
 
 The lanes of a repo's commit graph take the theme's `chart.1` to `chart.5` in turn: data colors, which
 tell one line from the next and carry no status. Nothing else in the chrome uses them.
@@ -245,7 +245,7 @@ icon stands only where no particular bot is meant.
   it's used, never from a click. What's open always has a row to mark: a project that isn't in progress gets one after
   All projects while it's open.
 - **Tabs** (`Tabs`): labels, or icons with a tooltip, with a count after them where there's something to count, 28px
-  high in a group of 32, 4px apart, no outlines. The one shown has the selected fill. The keyboard is on the group as
+  high in a group of 32, 4px apart, no outlines. One that can't be shown yet is dimmed, and its tooltip says why. The one shown has the selected fill. The keyboard is on the group as
   a whole, and the arrows move between them. A tab is as wide shown as not. One that closes keeps a 28px slot for its ×.
   A row of them never wraps: those there's no room for are in **More** at its end, which takes the name and the × of the
   one shown.
@@ -367,6 +367,15 @@ icon stands only where no particular bot is meant.
     its log under it, or its page on GitHub.
   - Where the page has no room for it, or it's hidden, the bar's state, button and menu are in the title bar, the button
     in a place as wide for every word. Under 720px of main area its tabs come under the page's text.
+  - **In a chat** it's over the tabs of the right panel, 420px wide: **Changes** with a count, **Checks**, **App** and
+    **Files**. After its icon the bar has the pull request's key, which opens it, or the branch while there's none, with
+    **Create PR**. Nothing is approved or merged here: in place of those is **Review**, which opens the pull request on
+    its files. Before the first message, and while nothing changed, there's no bar and the tabs are at the top. Hidden,
+    its state, key, button and menu are in the title bar.
+  - **Changes** lists all the work since the branch left its base, rows of 32px: a file, one with a plus or one with a
+    minus in the color of the change, its name and folder, a 6px warning dot while it isn't committed, and its lines in
+    two columns that line up. Under a hairline are the commits on their line, with their age. The totals end the tabs'
+    row, and go first where it's narrow.
 - **Pull request page**: its title, in up to two lines, over one bar of 44px that is the same on Overview and
   Files and never wraps: the tabs, the totals and the branches ("main ← work"). What only Files uses, the viewed count
   and the diff's layout, is over its list of files. The branches go to the properties, as **Branch** and **Into**, where

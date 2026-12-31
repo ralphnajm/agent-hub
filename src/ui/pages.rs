@@ -83,6 +83,19 @@ pub(crate) fn open_page(step: PageStep, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Opens pull request `id` from the content area on its files, where it's answered.
+pub(crate) fn open_review(id: PullRequestId, window: &mut Window, cx: &mut App) {
+    let Some(workspace) = super::hover_card::workspace(cx) else { return };
+    window.defer(cx, move |window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_page(trail::pull_request(id), window, cx);
+            if let Some(screen) = workspace.reviews_page.screen(id).cloned() {
+                screen.update(cx, |screen, cx| screen.show_files(window, cx));
+            }
+        });
+    });
+}
+
 fn document_key(key: &str) -> Option<DocId> {
     key.parse().ok()
 }
@@ -534,7 +547,7 @@ impl WorkspaceView {
             PageStep::Thread(chat) if self.bot_of_thread(&chat.id).is_some() => Vec::new(),
             PageStep::Thread(chat) | PageStep::File { chat, .. } => {
                 let chat = self.chats.get(&chat.id).cloned();
-                chat.into_iter().map(|chat| chat.update(cx, ChatView::files_toggle)).collect()
+                chat.map_or_default(|chat| chat.update(cx, ChatView::header_actions))
             }
             PageStep::Process { id, .. } => {
                 let log = self.pages.processes.get(id).map(|(log, _)| log.clone());

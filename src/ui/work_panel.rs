@@ -2,6 +2,10 @@
 //! its tabs. Where it stands is [`ar_tasks::work`]'s to say, from what's stored. What Details shows is the page's that
 //! has the panel, as are the menu's rows that are only about that page. Where the page has no room for the panel, or it's
 //! hidden, the bar's state, button and menu are in the title bar ([`WorkPanel::compact`]).
+//!
+//! In a chat it's about the work in the folder of the chat, whose pull request it finds. It draws only the bar there,
+//! and what Checks shows: the tabs are the files panel's (`ui::files`). Nothing is approved or merged from a chat, so
+//! **Review** opens the pull request in place of what does.
 
 mod checks;
 
@@ -22,17 +26,22 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_f
 use super::outcomes::{Outcome, say};
 use super::question::Question;
 use crate::pull_requests::PullRequests;
+use crate::runner::ThreadRunner;
 use crate::ui::assets::host_icon;
+use crate::ui::files::Folder;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::pages::{open_page, open_review};
 use crate::ui::parts::{Tab, Tabs};
 use crate::ui::person_card::with_card;
 use crate::ui::sizes::{IconSize, SizeExt as _, Type, space};
+use crate::ui::trail;
 use crate::ui::work_circle::{Look, work_circle};
+use ar_agents::delivery::{MessageCard, Origin};
 use ar_tasks::hosted::github_edits;
 use ar_tasks::model::Verdict;
 use ar_tasks::pull_request_checks::ChecksAction;
-use ar_tasks::work::{Act, Offer, State, Work};
-use ar_tasks::{Host, Party, PullRequest, PullRequestHost, PullRequestId};
+use ar_tasks::work::{self, Act, ChatWork, Offer, Seen, State, Work};
+use ar_tasks::{Host, Party, PullRequest, PullRequestHost, PullRequestId, ThreadRef};
 
 /// The bar and the row of tabs, as high as a page's title and its toolbar beside them.
 const BAR: Pixels = px(44.);
@@ -57,6 +66,57 @@ type Details = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 /// What such a row does.
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Where the panel is.
+enum On {
+    /// The pull request's own page.
+    Page {
+        details: Details,
+        tab: PanelTab,
+        /// What has the keys on the page, which a tab picked gives them back to.
+        page: FocusHandle,
+        /// The keyboard on the tabs.
+        tabs: FocusHandle,
+    },
+    Chat(Chat),
+}
+
+/// The chat whose work it's about.
+struct Chat {
+    runner: Entity<ThreadRunner>,
+    /// The folder it works in.
+    folder: Entity<Folder>,
+    _follow: Subscription,
+}
+
+impl Chat {
+    fn new(runner: Entity<ThreadRunner>, folder: Entity<Folder>, cx: &mut Context<WorkPanel>) -> Self {
+        let follow = cx.observe(&folder, |this, _, cx| this.find(cx));
+        Self { runner, folder, _follow: follow }
+    }
+
+    fn thread(&self, cx: &App) -> ThreadRef {
+        let runner = self.runner.read(cx);
+        ThreadRef { repo: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
+    }
+
+    /// Whether its agent is at work: none where the operator can't ask it for something, before the first message, in a
+    /// bot's thread or once it's done.
+    fn agent(&self, cx: &App) -> Option<bool> {
+        let runner = self.runner.read(cx);
+        let asked = !runner.transcript.items.is_empty() && runner.works_for().is_none() && !runner.is_done();
+        asked.then(|| runner.is_busy() || runner.in_background())
+    }
+
+    /// Its work as it is without a pull request: none before the first message, or while nothing changed.
+    fn alone(&self, cx: &App) -> Option<Work> {
+        let folder = self.folder.read(cx);
+        let there = ChatWork { thread: &self.thread(cx), info: &folder.info, changes: &folder.changes }.is_there();
+        let started = !self.runner.read(cx).transcript.items.is_empty();
+        let branch = folder.info.branch.as_deref().unwrap_or("detached HEAD");
+        (there && started).then(|| work::branch(branch, self.agent(cx)))
+    }
+}
+
 /// A row of the menu that's only about the page the panel is on.
 #[derive(Clone)]
 pub struct Extra {
@@ -68,18 +128,14 @@ pub struct Extra {
 }
 
 pub struct WorkPanel {
-    id: PullRequestId,
+    /// The pull request it's about; none for a chat's work that has none.
+    id: Option<PullRequestId>,
     reviews: Entity<PullRequests>,
-    details: Details,
+    on: On,
     /// The page's own rows of the menu.
     pub extras: Vec<Extra>,
     /// It's under the page's text rather than beside it, with its bar in the title bar.
     pub stacked: bool,
-    tab: PanelTab,
-    /// What has the keys on the page, which a tab picked gives them back to.
-    page: FocusHandle,
-    /// The keyboard on the tabs.
-    tabs: FocusHandle,
     /// The checks whose logs are open, by name, and what those say.
     open: HashSet<String>,
     logs: HashMap<String, SharedString>,
@@ -112,6 +168,7 @@ fn act_icon(act: Act) -> IconName {
     match act {
         Act::Merge | Act::MergeAnyway => IconName::GitMerge,
         Act::Approve => IconName::Check,
+        Act::Review => IconName::Eye,
         Act::Retry | Act::RunChecks => IconName::RotateCw,
         Act::SendBack => IconName::SentBack,
         Act::Fix => IconName::Wrench,
@@ -130,19 +187,34 @@ impl WorkPanel {
         details: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        let on = On::Page { details: Rc::new(details), tab: PanelTab::Details, page, tabs: cx.focus_handle() };
+        Self::on(on, Some(id), reviews, cx)
+    }
+
+    /// The panel of the work `runner`'s chat does in `folder`.
+    pub fn in_chat(
+        runner: Entity<ThreadRunner>,
+        folder: Entity<Folder>,
+        reviews: Entity<PullRequests>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let on = On::Chat(Chat::new(runner, folder, cx));
+        let mut this = Self::on(on, None, reviews, cx);
+        this.find(cx);
+        this
+    }
+
+    fn on(on: On, id: Option<PullRequestId>, reviews: Entity<PullRequests>, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&reviews, |this, _, cx| {
+            this.find(cx);
             this.read_logs(cx);
-            cx.notify();
         });
         Self {
             id,
             reviews,
-            details: Rc::new(details),
+            on,
             extras: Vec::new(),
             stacked: false,
-            tab: PanelTab::Details,
-            page,
-            tabs: cx.focus_handle(),
             open: HashSet::new(),
             logs: HashMap::new(),
             reading: Task::ready(()),
@@ -150,19 +222,55 @@ impl WorkPanel {
         }
     }
 
+    /// The chat went on in another folder.
+    pub fn set_folder(&mut self, folder: Entity<Folder>, cx: &mut Context<Self>) {
+        if let On::Chat(chat) = &self.on {
+            self.on = On::Chat(Chat::new(chat.runner.clone(), folder, cx));
+            self.find(cx);
+        }
+    }
+
+    /// Looks for the pull request of the chat's work again, as what it's found by may have changed.
+    fn find(&mut self, cx: &mut Context<Self>) {
+        if let On::Chat(chat) = &self.on {
+            let folder = chat.folder.read(cx);
+            let of = ChatWork { thread: &chat.thread(cx), info: &folder.info, changes: &folder.changes };
+            let id = self.reviews.read(cx).of_chat(of);
+            if id != self.id {
+                self.id = id;
+                self.open.clear();
+                self.logs.clear();
+            }
+        }
+        cx.notify();
+    }
+
     fn work(&self, cx: &App) -> Option<Work> {
-        self.reviews.read(cx).work(self.id, cx)
+        let reviews = self.reviews.read(cx);
+        let On::Chat(chat) = &self.on else { return reviews.work(self.id?, cx) };
+        let Some(id) = self.id else { return chat.alone(cx) };
+        let mut seen = reviews.seen(id, cx)?;
+        // Where nothing says whose work it is, it's this chat's.
+        seen.agent = seen.agent.or_else(|| chat.agent(cx));
+        Some(work::work(&seen).in_chat())
     }
 
     fn review<'a>(&self, cx: &'a App) -> Option<&'a PullRequest> {
-        self.reviews.read(cx).get(self.id)
+        self.reviews.read(cx).get(self.id?)
+    }
+
+    fn seen(&self, cx: &App) -> Option<Seen> {
+        self.reviews.read(cx).seen(self.id?, cx)
+    }
+
+    fn in_a_chat(&self) -> bool {
+        matches!(self.on, On::Chat(_))
     }
 
     /// The state in words. One that's ready but can't be answered yet says why instead.
     fn words(&self, work: &Work, cx: &App) -> String {
-        let held = work.next.as_ref().and_then(|next| next.off.clone()).filter(|_| work.state == State::Ready);
-        let base = self.reviews.read(cx).seen(self.id, cx).and_then(|seen| seen.base);
-        held.unwrap_or_else(|| work.state.words(base.as_deref(), |party| super::avatar::name(party, cx)))
+        let base = self.seen(cx).and_then(|seen| seen.base);
+        work.held.clone().unwrap_or_else(|| work.state.words(base.as_deref(), |party| super::avatar::name(party, cx)))
     }
 
     /// Whose faces are beside the state: those it waits on, else who asked, unless that's the operator's own work.
@@ -174,11 +282,37 @@ impl WorkPanel {
         author.filter(|author| !author.is_operator()).into_iter().collect()
     }
 
-    /// The state's icon, how many where it counts something, and the faces.
-    fn render_state(&self, work: &Work, cx: &App) -> impl IntoElement + use<> {
+    /// What the work is called in a chat, whose path doesn't say it: its pull request's key, which opens it, or else
+    /// the branch it's on.
+    fn render_name(&self, work: &Work, color: Hsla, cx: &App) -> Option<AnyElement> {
+        if !self.in_a_chat() {
+            return None;
+        }
+        let name = div().min_w_0().truncate().typeset(Type::Label, cx).text_color(color);
+        let Some(review) = self.review(cx) else {
+            let State::NoPullRequest(branch) = &work.state else { return None };
+            return Some(name.child(SharedString::from(branch.clone())).into_any_element());
+        };
+        let (id, key, title) = (review.id, SharedString::from(review.key()), SharedString::from(review.title.clone()));
+        let hovered = cx.theme().foreground;
+        let name = name
+            .id("work-pull-request")
+            .role(gpui::Role::Link)
+            .aria_label(key.clone())
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(move |style| style.text_color(hovered))
+            .focus_visible(move |style| style.text_color(hovered))
+            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+            .on_click(move |_, window, cx| open_page(trail::pull_request(id), window, cx));
+        Some(name.child(key).into_any_element())
+    }
+
+    /// The state's icon, what the work is called where that's `named`, how many where it counts something, and the
+    /// faces.
+    fn render_state(&self, work: &Work, named: bool, cx: &App) -> impl IntoElement + use<> {
         let (glyph, color, _) = look(&work.state, cx);
-        let held = work.state == State::Ready && work.next.as_ref().is_some_and(|next| next.off.is_some());
-        let color = if held { cx.theme().muted_foreground } else { color };
+        let color = if work.held.is_some() { cx.theme().muted_foreground } else { color };
         let words = SharedString::from(self.words(work, cx));
         let count = match work.state {
             State::Unsent(count) | State::Behind(count) => Some(count),
@@ -192,30 +326,36 @@ impl WorkPanel {
             State::Merging => work_circle("work-merging", IconSize::Md, Look::Working).into_any_element(),
             _ => icon(glyph, IconSize::Md).text_color(color).into_any_element(),
         };
+        let count = count
+            .map(|count| div().typeset(Type::Label, cx).text_color(color).child(SharedString::from(count.to_string())));
+        let name = named.then(|| self.render_name(work, color, cx)).flatten();
+        // Beside its icon, or after the name.
+        let (beside, after) = if name.is_some() { (None, count) } else { (count, None) };
         h_flex()
-            .flex_none()
+            .min_w_0()
             .gap(space::S)
             .child(
                 h_flex()
                     .id("work-state")
+                    .flex_none()
                     .role(gpui::Role::Status)
                     .aria_label(words.clone())
                     .gap(space::XS)
                     .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
                     .child(mark)
-                    .children(count.map(|count| {
-                        div().typeset(Type::Label, cx).text_color(color).child(SharedString::from(count.to_string()))
-                    })),
+                    .children(beside),
             )
+            .children(name)
+            .children(after)
             .children(faces)
     }
 
     /// The one thing to do next.
     fn render_next(&self, work: &Work, cx: &mut Context<Self>) -> Option<Button> {
         let Offer { act, off } = work.next.clone()?;
-        let merging = work.state == State::Merging;
+        let merging = work.state == State::Merging && act == Act::Merge;
         let tip = off.clone().unwrap_or_else(|| self.tip(act, work, cx));
-        let solid = matches!(work.state, State::Ready) && off.is_none();
+        let solid = work.state == State::Ready && work.held.is_none();
         Some(
             Button::new("work-next")
                 .icon(icon(act_icon(act), IconSize::Sm))
@@ -233,12 +373,15 @@ impl WorkPanel {
     /// What the button does, where its word leaves something out.
     fn tip(&self, act: Act, work: &Work, cx: &App) -> String {
         let hosted = self.hosted(cx);
+        // The page's own shortcut.
+        let keys = if self.in_a_chat() { "" } else { ": Ctrl+Enter" };
         match act {
             Act::Merge if hosted => "Squash and merge on GitHub, where the repo allows it".into(),
-            Act::Merge => "Approve and merge: Ctrl+Enter".into(),
-            Act::Approve => "Approve: Ctrl+Enter".into(),
-            Act::SendBack if self.only_private(cx) => "Send only to your bots: Ctrl+Enter".into(),
-            Act::SendBack => "Send your comments: Ctrl+Enter".into(),
+            Act::Merge => format!("Approve and merge{keys}"),
+            Act::Approve => format!("Approve{keys}"),
+            Act::Review => "Open its files".into(),
+            Act::SendBack if self.only_private(cx) => format!("Send only to your bots{keys}"),
+            Act::SendBack => format!("Send your comments{keys}"),
             Act::Fix => "Ask the agent to fix it".into(),
             Act::Update => "Ask the agent to rebase it".into(),
             Act::CreatePullRequest => "Ask the agent to open a pull request".into(),
@@ -253,7 +396,7 @@ impl WorkPanel {
 
     /// Whether all that's written stays in Agent Hub, for the bots.
     fn only_private(&self, cx: &App) -> bool {
-        self.hosted(cx) && self.reviews.read(cx).only_private(self.id)
+        self.hosted(cx) && self.id.is_some_and(|id| self.reviews.read(cx).only_private(id))
     }
 
     /// The "…" menu, or its place while there's nothing in it.
@@ -304,12 +447,16 @@ impl WorkPanel {
     /// The bar's state, button and menu, for the title bar.
     pub fn compact(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let work = self.work(cx)?;
+        // Of a chat's branch the message box says the name.
+        let named = self.id.is_some();
         Some(
             h_flex()
                 .id("work-compact")
                 .flex_none()
+                // Clear of the path before it, also where that's cut short.
+                .pl(space::M)
                 .gap(space::S)
-                .child(self.render_state(&work, cx))
+                .child(self.render_state(&work, named, cx))
                 .child(h_flex().min_w(COMPACT_BUTTON).justify_end().children(self.render_next(&work, cx)))
                 .child(self.render_menu(&work, cx))
                 .into_any_element(),
@@ -319,7 +466,7 @@ impl WorkPanel {
     fn render_bar(&self, work: &Work, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (_, color, tinted) = look(&work.state, cx);
         // Ready, but not to be answered yet: nothing is lit.
-        let tinted = tinted && !(work.state == State::Ready && work.next.as_ref().is_some_and(|n| n.off.is_some()));
+        let tinted = tinted && work.held.is_none();
         let border = cx.theme().border;
         h_flex()
             .id("work-bar")
@@ -331,29 +478,27 @@ impl WorkPanel {
             .border_b_1()
             .border_color(if tinted { border.blend(color.opacity(TINT * 2.)) } else { border })
             .when(tinted, |bar| bar.bg(color.opacity(TINT)))
-            .child(self.render_state(work, cx))
-            .child(div().flex_1())
+            .child(h_flex().flex_1().min_w_0().child(self.render_state(work, true, cx)))
             .children(self.render_next(work, cx))
             .child(self.render_menu(work, cx))
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (name, glyph, color) = self.checks_mark(cx);
-        let tabs = vec![
-            Tab::icon("work-tab-details", "Details", IconName::Info),
-            Tab::icon("work-tab-checks", name, glyph).colored(color),
-        ];
+    /// The page's tabs, with `shown` picked and the keyboard on `focus`.
+    fn render_tabs(&self, shown: PanelTab, focus: FocusHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tabs = vec![Tab::icon("work-tab-details", "Details", IconName::Info), self.checks_tab(cx)];
         let view = cx.weak_entity();
-        let selected = TABS.iter().position(|tab| *tab == self.tab).unwrap_or_default();
-        let tabs = Tabs::new("work-tabs", self.tabs.clone(), tabs, selected, move |index, window, cx| {
+        let selected = TABS.iter().position(|tab| *tab == shown).unwrap_or_default();
+        let tabs = Tabs::new("work-tabs", focus, tabs, selected, move |index, window, cx| {
             let _ = view.update(cx, |this, cx| {
-                this.tab = TABS[index];
-                this.page.focus(window, cx);
+                if let On::Page { tab, page, .. } = &mut this.on {
+                    *tab = TABS[index];
+                    page.focus(window, cx);
+                }
                 cx.notify();
             });
         });
         // What's done to the tab shown ends its row.
-        let actions = (self.tab == PanelTab::Checks).then(|| self.render_run_again(cx)).flatten();
+        let actions = (shown == PanelTab::Checks).then(|| self.render_run_again(cx)).flatten();
         h_flex().flex_none().h(BAR).px(space::S).gap(space::S).child(tabs).child(div().flex_1()).children(actions)
     }
 
@@ -361,15 +506,24 @@ impl WorkPanel {
     fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         let Some(work) = self.work(cx) else { return };
         let offered = work.next.iter().chain(&work.more).any(|offer| offer.act == act && offer.off.is_none());
-        let Some(key) = self.review(cx).filter(|_| offered).map(PullRequest::key) else { return };
-        let (id, hosted) = (self.id, self.hosted(cx));
-        let yours = self.reviews.read(cx).seen(id, cx).is_some_and(|seen| seen.yours);
+        if !offered {
+            return;
+        }
+        let Some((id, key)) = self.review(cx).map(|review| (review.id, review.key())) else {
+            if act == Act::CreatePullRequest {
+                self.ask_for_one(cx);
+            }
+            return;
+        };
+        let hosted = self.hosted(cx);
+        let yours = self.seen(cx).is_some_and(|seen| seen.yours);
         match act {
             Act::Merge if hosted && yours => super::github_sync::land(id, true, cx),
             Act::Merge if !hosted => self.answer(Verdict::Approved, cx),
             // Someone else's code, and what the gate stops, are asked about.
             Act::Merge | Act::MergeAnyway => self.ask_to_merge(act == Act::MergeAnyway, window, cx),
             Act::Approve => self.answer(Verdict::Approved, cx),
+            Act::Review => open_review(id, window, cx),
             Act::SendBack => {
                 // GitHub takes no request for changes from its author, and a private one goes nowhere.
                 let comments = self.only_private(cx) || (hosted && yours);
@@ -383,7 +537,11 @@ impl WorkPanel {
                 }
             }
             Act::Fix | Act::Update | Act::Retry | Act::CreatePullRequest => {
-                self.reviews.update(cx, |_, cx| PullRequests::ask(id, act, cx));
+                let chat = match &self.on {
+                    On::Chat(chat) => Some(chat.thread(cx)),
+                    On::Page { .. } => None,
+                };
+                self.reviews.update(cx, |_, cx| PullRequests::ask(id, act, chat, cx));
                 let to = match act {
                     Act::Fix => "fix",
                     Act::Update => "rebase",
@@ -415,15 +573,24 @@ impl WorkPanel {
         }
     }
 
+    /// Has the chat's agent open a pull request for its work.
+    fn ask_for_one(&self, cx: &mut Context<Self>) {
+        let On::Chat(chat) = &self.on else { return };
+        let text = work::create_message(&chat.folder.read(cx).info);
+        let card = MessageCard { title: "Create a pull request".into(), text: text.clone(), source: None };
+        chat.runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::App, vec![card], cx));
+        say(Outcome::success("Asked the agent for a pull request"), cx);
+    }
+
     fn answer(&self, verdict: Verdict, cx: &mut Context<Self>) {
-        let id = self.id;
+        let Some(id) = self.id else { return };
         self.reviews.update(cx, |reviews, cx| reviews.answer(id, verdict, cx));
     }
 
     /// Asks before it's merged, which can't be taken back.
     fn ask_to_merge(&self, anyway: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(review) = self.review(cx) else { return };
-        let into = self.reviews.read(cx).seen(self.id, cx).and_then(|seen| seen.base);
+        let into = self.seen(cx).and_then(|seen| seen.base);
         let question = Question {
             id: "merge",
             glyph: IconName::GitMerge,
@@ -431,7 +598,7 @@ impl WorkPanel {
             text: review.title.clone().into(),
             yes: if anyway { "Merge anyway" } else { "Merge" },
         };
-        let (id, reviews) = (self.id, self.reviews.clone());
+        let (id, reviews) = (review.id, self.reviews.clone());
         question.ask(window, cx, move |cx| {
             if anyway {
                 reviews.update(cx, |reviews, cx| reviews.answer_anyway(id, cx));
@@ -475,21 +642,26 @@ fn merge_question(key: &str, into: Option<&str>, anyway: bool) -> String {
 
 impl Render for WorkPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let details = self.details.clone();
-        let content = match self.tab {
+        let bar = self.work(cx).filter(|_| !self.stacked).map(|work| self.render_bar(&work, cx));
+        let panel = v_flex().id("work-panel").role(gpui::Role::Group).aria_label("Work").w_full();
+        let On::Page { details, tab, tabs, .. } = &self.on else {
+            return bar.map_or_else(|| gpui::Empty.into_any_element(), |bar| panel.child(bar).into_any_element());
+        };
+        let (details, tab, tabs) = (details.clone(), *tab, tabs.clone());
+        let content = match tab {
             PanelTab::Details => details(window, cx),
             PanelTab::Checks => self.render_checks(cx),
         };
-        let tabs = self.render_tabs(cx);
-        let panel = v_flex().id("work-panel").role(gpui::Role::Group).aria_label("Work").w_full();
+        let tabs = self.render_tabs(tab, tabs, cx);
         if self.stacked {
-            return panel.child(tabs).child(content);
+            return panel.child(tabs).child(content).into_any_element();
         }
         panel
             .h_full()
-            .children(self.work(cx).map(|work| self.render_bar(&work, cx)))
+            .children(bar)
             .child(tabs)
             .child(div().flex_1().min_h_0().child(div().size_full().overflow_y_scrollbar().child(content)))
+            .into_any_element()
     }
 }
 

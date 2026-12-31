@@ -15,7 +15,7 @@ use super::WorkPanel;
 use crate::ui::assets::host_icon;
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::parts::Selectable as _;
+use crate::ui::parts::{Selectable as _, Tab};
 use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
 use ar_tasks::Host;
 use ar_tasks::pull_request_checks::{CheckRun, CheckSource, CheckState, ChecksAction};
@@ -29,18 +29,25 @@ const LOG_EVERY: Duration = Duration::from_secs(1);
 impl WorkPanel {
     /// The checks of the commit the pull request shows, the repo's own before GitHub's.
     fn runs(&self, cx: &App) -> Vec<CheckRun> {
-        let reviews = self.reviews.read(cx);
-        let head = reviews.request(self.id).and_then(|request| Some(request.snapshot.as_ref()?.head.as_str()));
-        head.map_or_default(|head| reviews.checks(cx).runs_of(self.id, head).into_iter().cloned().collect())
+        let Some(review) = self.review(cx) else { return Vec::new() };
+        let head = review.request.snapshot.as_ref().map(|snapshot| snapshot.head.as_str());
+        let book = self.reviews.read(cx).checks(cx);
+        head.map_or_default(|head| book.runs_of(review.id, head).into_iter().cloned().collect())
     }
 
     /// What's wrong with the repo's checks file.
     fn check_errors(&self, cx: &App) -> Vec<String> {
-        self.reviews.read(cx).checks(cx).of(self.id).map_or_default(|checks| checks.errors.clone())
+        let checks = self.id.and_then(|id| self.reviews.read(cx).checks(cx).of(id));
+        checks.map_or_default(|checks| checks.errors.clone())
     }
 
-    /// The tab's name, icon and color: how they went together.
-    pub(super) fn checks_mark(&self, cx: &App) -> (&'static str, IconName, Option<Hsla>) {
+    /// The tab, whose name, icon and color say how they went together.
+    pub fn checks_tab(&self, cx: &App) -> Tab {
+        let (name, glyph, color) = self.checks_mark(cx);
+        Tab::icon("work-tab-checks", name, glyph).colored(color)
+    }
+
+    fn checks_mark(&self, cx: &App) -> (&'static str, IconName, Option<Hsla>) {
         let (runs, theme) = (self.runs(cx), cx.theme());
         let failed = |run: &CheckRun| !run.state.is_clear() && !run.state.is_live();
         if runs.iter().any(failed) || !self.check_errors(cx).is_empty() {
@@ -54,7 +61,7 @@ impl WorkPanel {
         }
     }
 
-    pub(super) fn render_run_again(&self, cx: &mut Context<Self>) -> Option<Button> {
+    pub fn render_run_again(&self, cx: &mut Context<Self>) -> Option<Button> {
         let offer = self.work(cx)?.more.into_iter().find(|offer| offer.act == Act::RunChecks)?;
         let tip = offer.off.clone().unwrap_or_else(|| "Run again".to_owned());
         Some(
@@ -69,7 +76,7 @@ impl WorkPanel {
         )
     }
 
-    pub(super) fn render_checks(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_checks(&self, cx: &mut Context<Self>) -> AnyElement {
         let (runs, errors) = (self.runs(cx), self.check_errors(cx));
         if runs.is_empty() && errors.is_empty() {
             let empty = empty_state(IconName::ListChecks, "No checks", "", None, cx);
@@ -119,7 +126,7 @@ impl WorkPanel {
         };
         let label = SharedString::from(format!("{}, {}", run.name, run.state.label().to_lowercase()));
         let open = !hosted && self.open.contains(&run.name);
-        let (id, name, url) = (self.id, run.name.clone(), run.url.clone().filter(|_| hosted));
+        let (id, name, url) = (run.review, run.name.clone(), run.url.clone().filter(|_| hosted));
         let again = (open && can_run && !run.state.is_live()).then(|| {
             Button::new(SharedString::from(format!("check-rerun-{n}")))
                 .icon(icon(IconName::RotateCw, IconSize::Sm))

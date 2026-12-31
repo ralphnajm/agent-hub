@@ -23,8 +23,8 @@ within 30 log highlighted=true
 shot file
 scroll 800 500 150
 shot scrolled
-click 941 123                 # extra.rs, not committed yet, in the changes: its diff
+click src/extra.rs, added, not committed   # in the changes: its diff
 text Diff
 shot unified
-click 508 97                  # side by side
+click Side by side
 shot split

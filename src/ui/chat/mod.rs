@@ -46,6 +46,7 @@ use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
+use crate::pull_requests::PullRequests;
 use crate::runner::{ContinueWith, ItemsChanged, ItemsPrepended, TRANSCRIPT_PAGE, ThreadRunner};
 use crate::ui::app_panel::AppPanel;
 use crate::ui::copy_button::CopyFeedback;
@@ -53,6 +54,7 @@ use crate::ui::files::{FilesPanel, Folder};
 use crate::ui::outcomes::{Outcome, say};
 use crate::ui::processes::ProcessesSection;
 use crate::ui::sizes::{SizeExt as _, Text};
+use crate::ui::work_panel::WorkPanel;
 use crate::ui::workspace::Catalog;
 use ar_agents::transcript::Transcript;
 use ar_agents::{AgentKind, DetectedAgent, ModelOption};
@@ -272,7 +274,7 @@ impl ChatView {
         if std::env::var_os("AR_TEST_PROMPT").is_some() && !empty {
             runner.update(cx, ThreadRunner::test_prompts);
         }
-        let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cwd.clone(), cx));
+        let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cx));
         // The user's own repo folder or worktree has an app to run; a bot's thread and a chat with no repo don't.
         if runner.read(cx).bot.is_none() && !ar_store::settings::is_no_repo(&cwd) {
             let app = cx.new(|cx| AppPanel::new(&runner, &folder, window, cx));
@@ -432,6 +434,30 @@ impl ChatView {
 
     pub fn set_workspace(&mut self, workspace: gpui::WeakEntity<crate::ui::workspace::WorkspaceView>) {
         self.workspace = Some(workspace);
+    }
+
+    /// Has its panel say where its work stands, by the pull requests in `reviews`. A bot's own thread and a chat with no
+    /// repo have none.
+    pub fn follow_work(&mut self, reviews: Entity<PullRequests>, cx: &mut Context<Self>) {
+        if self.runner.read(cx).bot.is_some() || ar_store::settings::is_no_repo(&self.cwd) {
+            return;
+        }
+        let (runner, folder) = (self.runner.clone(), self.folder.clone());
+        let work = cx.new(|cx| WorkPanel::in_chat(runner, folder, reviews, cx));
+        let view = cx.weak_entity();
+        let keys = move |window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| this.give_keys_back(window, cx));
+        };
+        self.panel.update(cx, |panel, cx| panel.show_work(work, keys, cx));
+    }
+
+    /// The keys go to the file open beside the panel, or the message box.
+    fn give_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.read(cx).has_open() {
+            self.panel.update(cx, |panel, cx| panel.take_keys(window, cx));
+        } else {
+            self.focus_input(window, cx);
+        }
     }
 
     pub fn runner(&self) -> &Entity<ThreadRunner> {

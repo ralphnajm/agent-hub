@@ -28,8 +28,8 @@ use ar_tasks::model::{LineComment, PullRequestFile, ReviewAnswer, ReviewReply, R
 use ar_tasks::pull_request_checks::{self, Book};
 use ar_tasks::pull_request_git::{self, PullRequestGit};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
-use ar_tasks::work::{self, Act, Agent, Facts, Seen, Work};
-use ar_tasks::{FileStore, Party, PullRequest, PullRequestId, PullRequestOn, PullRequestRef, TaskId, Tasks};
+use ar_tasks::work::{self, Act, Agent, ChatWork, Facts, Seen, Work};
+use ar_tasks::{FileStore, Party, PullRequest, PullRequestId, PullRequestOn, PullRequestRef, TaskId, Tasks, ThreadRef};
 
 /// What the operator did on a review.
 #[derive(Debug, Clone)]
@@ -44,8 +44,9 @@ pub enum PullRequestEvent {
     AddReviewer { id: PullRequestId, party: Party },
     /// Rewrote its title or summary.
     EditReview { id: PullRequestId, title: Option<String>, summary: Option<String> },
-    /// Asked the agent that did the work for something: to fix, update or merge it.
-    Ask { id: PullRequestId, act: Act },
+    /// Asked the agent that did the work for something: to fix, update or merge it. That's the one of `chat`, where
+    /// it was asked from, when nothing says whose the work is.
+    Ask { id: PullRequestId, act: Act, chat: Option<ThreadRef> },
     /// Lets the review through the merge gate at its head anyway.
     OverrideGate { id: PullRequestId },
     /// Rewrote one of the operator's posted comments, or (without text) deleted it.
@@ -221,6 +222,11 @@ impl PullRequests {
     /// Where review `id` stands and what's to be done about it.
     pub fn work(&self, id: PullRequestId, cx: &App) -> Option<Work> {
         Some(work::work(&self.seen(id, cx)?))
+    }
+
+    /// The review of a chat's work.
+    pub fn of_chat(&self, chat: ChatWork<'_>) -> Option<PullRequestId> {
+        work::pull_request_of(self.reviews.values(), chat, |id| self.agent(id).map(|agent| &agent.thread))
     }
 
     /// What of review `id` waits to go out to GitHub.
@@ -512,9 +518,9 @@ impl PullRequests {
         self.answer(id, Verdict::Merge, cx);
     }
 
-    /// Asks the agent that did the work of review `id` for `act`.
-    pub fn ask(id: PullRequestId, act: Act, cx: &mut Context<Self>) {
-        cx.emit(PullRequestEvent::Ask { id, act });
+    /// Asks the agent that did the work of review `id` for `act`, or that of the `chat` it's asked from.
+    pub fn ask(id: PullRequestId, act: Act, chat: Option<ThreadRef>, cx: &mut Context<Self>) {
+        cx.emit(PullRequestEvent::Ask { id, act, chat });
     }
 
     pub fn submitted(&mut self, id: PullRequestId, cx: &mut Context<Self>) {

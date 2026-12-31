@@ -12,9 +12,9 @@ click Start the app
 within 15 textmatch localhost:\d+
 sh python3 scripts/mcp-call.py "Round order totals once" process_start '{"command":"python3 -u -m http.server 0 --bind 127.0.0.1","name":"storybook"}'
 within 15 textmatch 127\.0\.0\.1:\d+
-fits Changes | Files | App, running | Restart the app | Stop the app
+fits Changes | Checks | App, running | Files | Restart the app | Stop the app
 settled
 shot running
 # The port opens the whole address.
-click 850 103
+click 850 147
 within 10 sh [ "$(cat "$REPO/../opened.txt")" = "$(grep -o 'http://localhost:[0-9]*/' "$XDG/data/agent-hub/processes/p1.log")" ]

@@ -625,12 +625,13 @@ impl WorkspaceView {
                     }
                 }
             }
-            PullRequestEvent::Ask { id, act } => {
+            PullRequestEvent::Ask { id, act, chat } => {
                 let (tasks, reviews) = (self.tasks.tasks(), self.reviews.read(cx));
                 let asked = tasks.review(*id).zip(reviews.seen(*id, cx)).and_then(|(review, seen)| {
                     // Who's told to merge is whoever was asked for it; the rest is for who did the work.
                     let requester = || tasks.requester(*id).filter(|_| *act == Act::Retry);
-                    let thread = requester().or_else(|| Some(reviews.agent(*id)?.thread.clone()))?;
+                    let did = || reviews.agent(*id).map(|agent| agent.thread.clone());
+                    let thread = requester().or_else(did).or_else(|| chat.clone())?;
                     let for_bot = tasks.works_for_bot(&thread).is_some();
                     Some((work::message(*act, review, &seen, for_bot)?, thread))
                 });

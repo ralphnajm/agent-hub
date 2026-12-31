@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use ar_data::{Entity as _, Error, Reader};
+use ar_repo::files::{Changes, WorkspaceInfo};
 use ar_store::thread_data::{StoredQueue, StoredThread};
 use ar_store::threads::ThreadState;
 
@@ -91,6 +92,8 @@ pub enum Act {
     MergeAnyway,
     /// Approves someone else's, or what has nothing to merge.
     Approve,
+    /// Opens the pull request on its files, where it's answered: what a chat has in place of the three above.
+    Review,
     /// Merges it again.
     Retry,
     /// Sends the comments written, for changes.
@@ -110,6 +113,7 @@ impl Act {
             Self::Merge => "Merge",
             Self::MergeAnyway => "Merge anyway",
             Self::Approve => "Approve",
+            Self::Review => "Review",
             Self::Retry => "Retry",
             Self::SendBack => "Send back",
             Self::Fix => "Fix",
@@ -143,6 +147,22 @@ pub struct Work {
     pub next: Option<Offer>,
     /// What else can be done, for the menu.
     pub more: Vec<Offer>,
+    /// Why one that waits on the operator can't be answered yet.
+    pub held: Option<String>,
+}
+
+impl Work {
+    /// The same in a chat, where nothing is approved or merged: that takes having seen its files, so the button opens
+    /// them.
+    #[must_use]
+    pub fn in_chat(mut self) -> Self {
+        let answers = |act: Act| matches!(act, Act::Merge | Act::MergeAnyway | Act::Approve);
+        if self.next.as_ref().is_some_and(|next| answers(next.act)) {
+            self.next = Some(Offer::on(Act::Review));
+        }
+        self.more.retain(|offer| !answers(offer.act));
+        self
+    }
 }
 
 /// How the checks that a merge waits on went.
@@ -354,7 +374,85 @@ pub fn branch(branch: &str, agent: Option<bool>) -> Work {
         state: State::NoPullRequest(branch.to_owned()),
         next: ask_agent(Act::CreatePullRequest, agent),
         more: Vec::new(),
+        held: None,
     }
+}
+
+/// What a chat works on.
+#[derive(Debug, Clone, Copy)]
+pub struct ChatWork<'a> {
+    pub thread: &'a ThreadRef,
+    /// The folder it works in, and what changed there.
+    pub info: &'a WorkspaceInfo,
+    pub changes: &'a Changes,
+}
+
+impl ChatWork<'_> {
+    /// Whether there's anything: a file changed, or a commit since the base branch.
+    pub fn is_there(&self) -> bool {
+        !self.changes.files.is_empty() || !self.changes.commits.is_empty()
+    }
+
+    /// The branch it's on, when that's one of its own.
+    fn branch(&self) -> Option<&str> {
+        self.info.branch.as_deref().filter(|branch| self.info.base_branch.as_deref() != Some(*branch))
+    }
+
+    /// Whether `review` is of the branch it's on. One of someone else's may have the same name in their own copy of
+    /// the repository, so its commit has to be here too.
+    fn is_on(&self, review: &PullRequest) -> bool {
+        let snapshot = review.request.snapshot.as_ref();
+        let Some(snapshot) = snapshot.filter(|_| review.repo.as_deref() == Some(self.thread.repo.as_path())) else {
+            return false;
+        };
+        let known = review.host() == PullRequestHost::Local
+            || review.created_by == Actor::Operator
+            || self.changes.commits.iter().any(|commit| commit.id == snapshot.head);
+        known && self.branch().is_some() && self.branch() == snapshot.branch.as_deref()
+    }
+
+    /// Whether `review`, which is over, has all that's here: nothing was changed or committed since.
+    fn ended_with(&self, review: &PullRequest) -> bool {
+        let ended = review.request.merged.as_ref().map_or(review.updated, |merged| merged.at);
+        let head = review.request.snapshot.as_ref().map(|snapshot| &snapshot.head);
+        let last = self.changes.commits.first();
+        self.changes.files.is_empty() && last.is_none_or(|last| Some(&last.id) == head || last.time <= ended)
+    }
+}
+
+/// The pull request of a chat's work among `reviews`: the one its thread asked for, or whose work it did (`agent` says
+/// whose did), else the one of the branch it's on. An open one goes first, and one that's over counts until something
+/// new is there. With work on another branch, that's what the chat is at now.
+pub fn pull_request_of<'a>(
+    reviews: impl Iterator<Item = &'a PullRequest>,
+    chat: ChatWork<'_>,
+    agent: impl Fn(PullRequestId) -> Option<&'a ThreadRef>,
+) -> Option<PullRequestId> {
+    let found = reviews.filter_map(|review| {
+        let on = matches!(&review.on, PullRequestOn::Thread { thread } if thread == chat.thread);
+        let asked = [&review.linked_from, &review.requester].into_iter().flatten().any(|thread| thread == chat.thread);
+        let own = on || asked || agent(review.id) == Some(chat.thread);
+        let here = chat.is_on(review);
+        // Until it's pinned its branch isn't known.
+        let of = review.request.snapshot.as_ref().and_then(|snapshot| snapshot.branch.as_deref());
+        let elsewhere = of.is_some() && chat.branch().is_some_and(|branch| Some(branch) != of) && chat.is_there();
+        let (open, id) = (review.is_open(), review.id);
+        let fits = (own && !elsewhere || here) && (open || chat.ended_with(review));
+        fits.then_some((open, own, here, id))
+    });
+    found.max().map(|(.., id)| id)
+}
+
+/// What a chat's agent is told to have a pull request opened for its work.
+pub fn create_message(info: &WorkspaceInfo) -> String {
+    let base = info.base_branch.as_deref().unwrap_or("the base branch");
+    let commit = match info.branch.as_deref().filter(|branch| *branch != base) {
+        Some(branch) => format!("Open a pull request for the work on {branch}. Commit what isn't committed yet"),
+        None => "Open a pull request for your work here. Commit it on a branch of its own".to_owned(),
+    };
+    format!(
+        "{commit}, then call pull_request_open with {base} as the target, or open it as the repo's instructions say."
+    )
 }
 
 /// An act the agent that did the work is asked for: none without one, and off while it works.
@@ -367,7 +465,8 @@ pub fn work(seen: &Seen) -> Work {
     let state = state(seen);
     let next = next(&state, seen);
     let more = more(&state, next.as_ref(), seen);
-    Work { state, next, more }
+    let held = next.as_ref().and_then(|next| next.off.clone()).filter(|_| state == State::Ready);
+    Work { state, next, more, held }
 }
 
 fn state(seen: &Seen) -> State {

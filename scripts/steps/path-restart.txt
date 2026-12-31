@@ -8,10 +8,10 @@ sh printf 'More\n' >> "$REPO/README.md"
 sh python3 scripts/mcp-call.py "The worker" task_create '{"title":"Check the greeting"}' AH-1
 sh python3 scripts/mcp-call.py "The worker" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "The worker" pull_request_open '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "on AH-1"
-click Show files and changes (1)
+click Show files and changes (2)
 text Hide files
 settled
-click 1000 125                # README.md
+click README.md, modified, not committed
 text README.md, current page
 click Tickets
 click All tickets

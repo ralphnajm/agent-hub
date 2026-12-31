@@ -18,8 +18,8 @@ in the window, from its top left, in pixels:
     textcount N some text     wait for exactly N matches in the accessibility tree
     textmatch regex           wait for an accessibility name matching the entire regex
     fits A | B | C            wait for these named controls to fit without overlapping
-    enabled name              wait for an enabled accessible button with this name
-    disabled name             wait for a disabled accessible button with this name
+    enabled name              wait for an enabled accessible button or tab with this name
+    disabled name             wait for a disabled accessible button or tab with this name
     described name => text    wait for a visible button with this name whose accessible
                               description (its tooltip) holds the text
     move 120 40               to rest there; or `move Not them`, by name as a click
@@ -458,7 +458,7 @@ def eventually(check, seconds=POLL_TIMEOUT):
 
 
 def accessible_nodes(button_enabled=None):
-    """Visible nodes with names, optionally restricted to buttons in the given state."""
+    """Visible nodes with names, optionally restricted to buttons and tabs in the given state."""
     import pyatspi
 
     pid = int(os.environ["AR_UI_PID"])
@@ -476,7 +476,7 @@ def accessible_nodes(button_enabled=None):
             continue
         state = node.getState()
         matches_button = button_enabled is None or (
-            node.getRole() == pyatspi.ROLE_PUSH_BUTTON
+            node.getRole() in (pyatspi.ROLE_PUSH_BUTTON, pyatspi.ROLE_PAGE_TAB)
             and state.contains(pyatspi.STATE_ENABLED) == button_enabled
         )
         if matches_button and state.contains(pyatspi.STATE_SHOWING) and node.name:
@@ -488,7 +488,7 @@ def accessible_nodes(button_enabled=None):
 
 
 def accessible_labels(button_enabled=None):
-    """Names of visible nodes, optionally restricted to buttons in the given state."""
+    """Names of visible nodes, optionally restricted to buttons and tabs in the given state."""
     nodes = accessible_nodes(button_enabled)
     return None if nodes is None else [node.name for node in nodes]
 

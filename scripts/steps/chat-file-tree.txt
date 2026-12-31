@@ -2,8 +2,8 @@
 text Show files and changes
 click 1167 19
 text Hide files
-click 941 60
+click Files
 text README.md
 text src
-click 950 94
+click src
 text main.rs

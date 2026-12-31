@@ -1392,7 +1392,11 @@ impl WorkspaceView {
         let runner = self.runners.get(id)?.clone();
         let chat = cx.new(|cx| ChatView::new(runner, window, cx));
         let workspace = cx.weak_entity();
-        chat.update(cx, |chat, _| chat.set_workspace(workspace));
+        let reviews = self.reviews.clone();
+        chat.update(cx, |chat, cx| {
+            chat.set_workspace(workspace);
+            chat.follow_work(reviews, cx);
+        });
         Self::open_from_chat(&chat, window, cx);
         // A bot's processes show in the column beside its thread, which comes and goes with them.
         if self.runners.get(id).is_some_and(|runner| runner.read(cx).bot.is_some()) {
@@ -2069,8 +2073,8 @@ impl Render for WorkspaceView {
             }
             (Some(settings), _) => Some(settings.read(cx).render_header(cx)),
             (None, _) => chat.clone().map(|chat| {
-                let files = chat.update(cx, ChatView::files_toggle);
-                self.render_path(vec![files], window, cx)
+                let actions = chat.update(cx, ChatView::header_actions);
+                self.render_path(actions, window, cx)
             }),
         };
         let leading = title_bar::leading(self.navigation_width(window, cx), cx)

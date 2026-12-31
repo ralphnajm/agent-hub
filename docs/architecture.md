@@ -802,6 +802,19 @@ pull request, as it does every ticket.
   merge it (`PullRequestEvent::Ask`), so they aren't there without one. The merge of a local one counts as failed once
   that agent's turn ended after it was asked with nothing waiting for it and no claim in; a bot's turn says that only
   when it failed, as it hands work on. Close closes it here (`Verdict::Closed`) or on GitHub (`pr.close`).
+- **The work panel in a chat** is the same view (`WorkPanel::in_chat`), whose bar and checks the files panel
+  ([`src/ui/files.rs`](../src/ui/files.rs)) shows with its own tabs. Its pull request is worked out from the thread, its
+  folder's branch and what's there (`work::pull_request_of`), and stored nowhere: the one the thread asked for or did
+  the work of, else the one of the branch checked out, an open one first. One that's over counts until something is
+  changed or committed after it, and the thread's own doesn't while the folder has work on another branch. Someone else's
+  on GitHub is matched by its commit too, as a fork's branch may have the same name. `Work::in_chat` puts Review in place
+  of what approves or merges. With none, `work::branch` offers Create PR, a message to the chat's agent
+  (`work::create_message`); not in a bot's thread, before the first message or once the chat is done. What Fix and
+  Update ask goes to the agent that did the work, or to the chat's where nothing says whose it is.
+- **What a chat's Changes lists** is `Changes::work_files` ([`ar_repo::files`](../crates/ar-repo/src/files.rs)): the
+  working tree against where the branch left its base, read by the git connector with what isn't committed. The diffs are
+  kept with it up to 20,000 changed lines; past that a file opens whole. Agents and Repos still get only what isn't
+  committed (`Changes::files`).
 - **Publishing to GitHub** ([`hosted::publish`](../crates/ar-tasks/src/hosted/publish.rs)). The operator alone makes a
   local pull request one on GitHub (`PublishAction::Start`, with the head and the threads they were shown). It goes out
   as two effects, each queued by the acknowledgement of the one before: `branch.push`, sent by a connector that does

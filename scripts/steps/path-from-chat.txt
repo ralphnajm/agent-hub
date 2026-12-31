@@ -9,13 +9,13 @@ sh python3 scripts/mcp-call.py "The worker" task_create '{"title":"Check the gre
 sh python3 scripts/mcp-call.py "The worker" doc_create '{"title":"Release guide","text":"First draft","ticket":"AH-1"}' DOC-1
 click Show files and changes (2)
 settled
-click 1000 125                # README.md
+click README.md, modified, not committed
 text README.md, current page
 text Back to The worker
 notext Message Hub
 text Hide files
 shot file
-click 1000 157                # src/main.rs, in the list still beside it
+click src/main.rs, modified, not committed   # in the list still beside it
 text main.rs, current page
 notext Back to README.md
 key bracketleft

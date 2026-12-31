@@ -10,6 +10,7 @@ use gpui::{
     ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     TextRun, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_base::A11yDisabledExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -21,6 +22,8 @@ use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Type, space};
 
 /// The widest a label gets before it's cut short.
 const LABEL_MOST: Pixels = px(220.);
+/// How a tab that can't be shown now looks.
+const OFF: f32 = 0.5;
 /// The slot of what closes a tab.
 const CLOSE: Pixels = px(28.);
 
@@ -44,6 +47,8 @@ pub struct Tab {
     /// Its icon's own color, where that says something.
     color: Option<Hsla>,
     closes: bool,
+    /// Why it can't be shown now.
+    off: Option<SharedString>,
 }
 
 impl Tab {
@@ -56,12 +61,13 @@ impl Tab {
             glyph: None,
             color: None,
             closes: false,
+            off: None,
         }
     }
 
     pub fn icon(id: impl Into<ElementId>, name: impl Into<SharedString>, glyph: IconName) -> Self {
         let face = Face::Icon(glyph);
-        Self { id: id.into(), name: name.into(), face, count: None, glyph: None, color: None, closes: false }
+        Self { id: id.into(), name: name.into(), face, count: None, glyph: None, color: None, closes: false, off: None }
     }
 
     /// How many there are of what it shows.
@@ -85,6 +91,12 @@ impl Tab {
     /// Has it close, by the button at its end or a middle click ([`Tabs::on_close`]).
     pub fn closes(mut self) -> Self {
         self.closes = true;
+        self
+    }
+
+    /// Has it say why it can't be shown, and do nothing.
+    pub fn off(mut self, why: Option<impl Into<SharedString>>) -> Self {
+        self.off = why.map(Into::into);
         self
     }
 
@@ -216,14 +228,14 @@ impl RenderOnce for Segments {
     }
 }
 
-/// The tab `key` goes to from the one at `selected` of `count`, if it moves between tabs.
-fn stepped(key: &str, selected: usize, count: usize) -> Option<usize> {
-    let last = count.checked_sub(1)?;
+/// The tab `key` goes to from the one at `selected` of those that are `on`, if it moves between tabs.
+fn stepped(key: &str, selected: usize, on: &[bool]) -> Option<usize> {
+    let mut to = (0..on.len()).filter(|at| on[*at]);
     match key {
-        "left" => Some(selected.saturating_sub(1)),
-        "right" => Some((selected + 1).min(last)),
-        "home" => Some(0),
-        "end" => Some(last),
+        "left" => to.rfind(|at| *at < selected).or(Some(selected)),
+        "right" => to.find(|at| *at > selected).or(Some(selected)),
+        "home" => to.next(),
+        "end" => to.next_back(),
         _ => None,
     }
 }
@@ -321,7 +333,7 @@ impl RenderOnce for Tabs {
             }
             scroll.clone()
         });
-        let (count, step, handle) = (tabs.len(), on_pick.clone(), focus.clone());
+        let (step, handle) = (on_pick.clone(), focus.clone());
         let (height, segment) = (RowHeight::Heading.px(cx), RowHeight::Heading.px(cx) - space::XS);
         let (group, one) = if choices {
             (gpui::Role::RadioGroup, gpui::Role::RadioButton)
@@ -336,9 +348,10 @@ impl RenderOnce for Tabs {
             let fit = tabs_that_fit(&widths, word, IconSize::Sm.px() + space::XS + end, room).max(1);
             tabs.split_off(fit.min(tabs.len()))
         });
+        let widths: Vec<Pixels> = tabs.iter().map(|tab| tab.face_width(window, cx)).collect();
+        let on: Vec<bool> = tabs.iter().chain(&hidden).map(|tab| tab.off.is_none()).collect();
         let more = (!hidden.is_empty())
             .then(|| more(hidden, tabs.len(), selected, on_pick.clone(), on_close.clone(), window, cx));
-        let widths: Vec<Pixels> = tabs.iter().map(|tab| tab.face_width(window, cx)).collect();
         h_flex()
             .id(id)
             .role(group)
@@ -356,7 +369,7 @@ impl RenderOnce for Tabs {
                 if event.keystroke.modifiers != gpui::Modifiers::default() || !handle.is_focused(window) {
                     return;
                 }
-                let Some(to) = stepped(&event.keystroke.key, selected, count) else { return };
+                let Some(to) = stepped(&event.keystroke.key, selected, &on) else { return };
                 cx.stop_propagation();
                 if to != selected {
                     step(to, window, cx);
@@ -367,6 +380,8 @@ impl RenderOnce for Tabs {
             .children(tabs.into_iter().zip(widths).enumerate().map(|(index, (tab, width))| {
                 let (here, pick) = (index == selected, on_pick.clone());
                 let name = tab.name.clone();
+                let off = tab.off.is_some();
+                let tip = tab.off.unwrap_or_else(|| tab.name.clone());
                 let close = on_close.clone().filter(|_| tab.closes);
                 let middle = close.clone();
                 h_flex()
@@ -380,11 +395,16 @@ impl RenderOnce for Tabs {
                     .pl(space::S)
                     .when(close.is_none(), |this| this.pr(space::S))
                     .rounded(cx.theme().radius)
-                    .cursor_pointer()
                     .typeset(Type::Body, cx)
                     .text_color(cx.theme().muted_foreground)
-                    .selectable(here, cx)
-                    .on_click(move |_, window, cx| pick(index, window, cx))
+                    .map(|this| {
+                        if off {
+                            return this.opacity(OFF);
+                        }
+                        this.cursor_pointer()
+                            .selectable(here, cx)
+                            .on_click(move |_, window, cx| pick(index, window, cx))
+                    })
                     .when_some(middle, |this, close| {
                         this.on_mouse_up(MouseButton::Middle, move |_, window, cx| {
                             cx.stop_propagation();
@@ -394,13 +414,11 @@ impl RenderOnce for Tabs {
                     .children(tab.glyph.map(|glyph| div().flex_none().mr(space::S).child(icon(glyph, IconSize::Sm))))
                     .map(|this| match tab.face {
                         Face::Label(label) => {
-                            let tip = name.clone();
                             this.child(div().w(width).truncate().child(label)).when(width >= LABEL_MOST, |this| {
                                 this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                             })
                         }
                         Face::Icon(glyph) => {
-                            let tip = name.clone();
                             let glyph = icon(glyph, IconSize::Md);
                             this.child(tab.color.map_or(glyph.clone(), |color| glyph.text_color(color)))
                                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -414,6 +432,7 @@ impl RenderOnce for Tabs {
                             .child(SharedString::from(count.to_string()))
                     }))
                     .children(close.map(|close| close_button(&name, index, close)))
+                    .a11y_disabled(off)
             }))
             .children(more)
     }
@@ -439,12 +458,16 @@ mod tests {
 
     #[test]
     fn the_arrows_stop_at_the_ends() {
-        assert_eq!(stepped("right", 0, 3), Some(1));
-        assert_eq!(stepped("right", 2, 3), Some(2));
-        assert_eq!(stepped("left", 0, 3), Some(0));
-        assert_eq!(stepped("end", 0, 3), Some(2));
-        assert_eq!(stepped("home", 2, 3), Some(0));
-        assert_eq!(stepped("down", 0, 3), None);
-        assert_eq!(stepped("right", 0, 0), None);
+        let all = [true; 3];
+        assert_eq!(stepped("right", 0, &all), Some(1));
+        assert_eq!(stepped("right", 2, &all), Some(2));
+        assert_eq!(stepped("left", 0, &all), Some(0));
+        assert_eq!(stepped("end", 0, &all), Some(2));
+        assert_eq!(stepped("home", 2, &all), Some(0));
+        assert_eq!(stepped("down", 0, &all), None);
+        // Past one that's off, and never onto it.
+        assert_eq!(stepped("right", 0, &[true, false, true]), Some(2));
+        assert_eq!(stepped("right", 0, &[true, false]), Some(0));
+        assert_eq!(stepped("end", 0, &[true, true, false]), Some(1));
     }
 }

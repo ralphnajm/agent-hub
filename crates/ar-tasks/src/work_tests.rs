@@ -170,6 +170,116 @@ fn the_menu_has_the_other_ways_on_and_says_why_one_is_off() {
 }
 
 #[test]
+fn a_chat_has_review_in_place_of_what_answers_it() {
+    let chat = |seen: &Seen| {
+        let work = work(seen).in_chat();
+        (work.next.as_ref().map_or_else(String::new, said), work.more.iter().map(said).collect::<Vec<_>>())
+    };
+    let shown = |next: &str, more: &[&str]| (next.to_owned(), more.iter().map(|act| (*act).to_owned()).collect());
+    assert_eq!(chat(&yours()), shown("Review", &["Close"]));
+    assert_eq!(chat(&theirs()), shown("Review", &["Close"]));
+    let checked = Seen { checks: Checks::Running(Vec::new()), reruns: Some(true), ..theirs() };
+    assert_eq!(chat(&checked), shown("Review", &["!Run checks", "Close"]));
+    assert_eq!(chat(&Seen { merging: Merging::Asked, ..yours() }), shown("Review", &["Close"]));
+    // Held back from an answer, it still opens, and isn't lit.
+    let held = Seen { held: Some("Pinning the diff…".into()), ..yours() };
+    assert_eq!(chat(&held), shown("Review", &["Close"]));
+    assert_eq!(work(&held).in_chat().held.as_deref(), Some("Pinning the diff…"));
+    // What the agent is asked for, and what's written, stay.
+    let failed = Seen { checks: Checks::Failed(Vec::new()), reruns: Some(false), behind: 2, ..yours() };
+    assert_eq!(chat(&failed), shown("Fix", &["Run checks", "Update", "Close"]));
+    assert_eq!(chat(&Seen { behind: 2, ..yours() }), shown("Update", &["Close"]));
+    assert_eq!(chat(&Seen { unsent: 1, ..yours() }).0, "Send back");
+    assert_eq!(chat(&Seen { merging: Merging::Failed("no".into()), ..yours() }).0, "Retry");
+    // It waits on someone else: no button here either.
+    assert_eq!(chat(&Seen { your_turn: false, waits_on: vec![hubie()], ..yours() }), shown("", &["Close"]));
+}
+
+/// A folder on `branch` with one commit, `head`, made at `time`, and an uncommitted file if it's `dirty`.
+fn folder(branch: Option<&str>, head: Option<(&str, i64)>, dirty: bool) -> (WorkspaceInfo, Changes) {
+    let info = WorkspaceInfo {
+        folder: "/p".into(),
+        root: Some("/p".into()),
+        worktree_of: None,
+        branch: branch.map(str::to_owned),
+        base_branch: Some("main".into()),
+    };
+    let mut changes = Changes::default();
+    changes.commits.extend(head.map(|(id, time)| ar_repo::git::Commit {
+        id: id.into(),
+        author: String::new(),
+        email: String::new(),
+        time,
+        subject: "Fix login".into(),
+        body: String::new(),
+    }));
+    if dirty {
+        changes.files.push(ar_repo::files::FileChange {
+            path: "a.rs".into(),
+            kind: ar_repo::changes::ChangeKind::Modified,
+            additions: 1,
+            deletions: 0,
+        });
+    }
+    (info, changes)
+}
+
+#[test]
+fn a_chats_pull_request_is_its_threads_or_its_branchs_until_something_new_is_there() {
+    let found = |reviews: &[PullRequest], of: &str, (info, changes): &(WorkspaceInfo, Changes)| {
+        let thread = thread(of);
+        pull_request_of(reviews.iter(), ChatWork { thread: &thread, info, changes }, |_| None).map(|id| id.0)
+    };
+    let open = local(vec![Party::operator()]);
+    let here = folder(Some("fix"), Some(("h1", 5)), true);
+    let on_main = folder(Some("main"), None, true);
+    // Its own, wherever it has the work, and another chat's on the same branch.
+    assert_eq!(found(std::slice::from_ref(&open), "a", &here), Some(1));
+    assert_eq!(found(std::slice::from_ref(&open), "a", &on_main), Some(1));
+    assert_eq!(found(std::slice::from_ref(&open), "b", &here), Some(1));
+    assert_eq!(found(std::slice::from_ref(&open), "b", &on_main), None);
+    // At work on another branch since, that has none; one not pinned yet has no branch to tell by.
+    let other = folder(Some("next"), Some(("n1", 9)), false);
+    assert_eq!(found(std::slice::from_ref(&open), "a", &other), None);
+    let mut unpinned = open.clone();
+    unpinned.request.snapshot = None;
+    assert_eq!(found(&[unpinned], "a", &other), Some(1));
+    // Merged, it stays until something new is there.
+    let mut merged = open.clone();
+    merged.status = PullRequestStatus::Closed;
+    merged.request.merged = Some(MergeCommit { commit: "c".into(), subject: "s".into(), at: 10 });
+    let clean = folder(Some("fix"), Some(("h1", 5)), false);
+    assert_eq!(found(std::slice::from_ref(&merged), "a", &clean), Some(1));
+    assert_eq!(found(std::slice::from_ref(&merged), "a", &here), None);
+    assert_eq!(found(std::slice::from_ref(&merged), "a", &folder(Some("fix"), Some(("h2", 11)), false)), None);
+    assert_eq!(
+        found(std::slice::from_ref(&merged), "a", &folder(Some("fix"), Some(("h2", 9)), false)),
+        Some(1),
+        "rebased first"
+    );
+    // An open one goes first.
+    let next = PullRequest { id: PullRequestId(2), ..open.clone() };
+    let newer = PullRequest { id: PullRequestId(3), ..merged };
+    assert_eq!(found(&[next, newer], "a", &clean), Some(2));
+    // Someone else's may only share the branch's name.
+    let mut ada = hosted(Actor::Person { id: "ada".into() }, Vec::new());
+    (ada.on, ada.requester) = (PullRequestOn::Unlinked, None);
+    assert_eq!(found(std::slice::from_ref(&ada), "a", &here), Some(1));
+    assert_eq!(found(std::slice::from_ref(&ada), "a", &folder(Some("fix"), Some(("x", 5)), true)), None);
+    ada.created_by = Actor::Operator;
+    assert_eq!(found(&[ada], "a", &folder(Some("fix"), Some(("x", 5)), true)), Some(1));
+}
+
+#[test]
+fn a_chat_is_asked_for_a_pull_request_from_a_branch_of_its_own() {
+    let on = |branch| create_message(&folder(branch, None, true).0);
+    assert!(on(Some("fix")).starts_with("Open a pull request for the work on fix. Commit what isn't committed yet,"));
+    for branch in [Some("main"), None] {
+        assert!(on(branch).contains("Commit it on a branch of its own, then call pull_request_open with main"));
+    }
+}
+
+#[test]
 fn the_state_reads_in_words() {
     let name = |party: &Party| if *party == hubie() { "Hubie".to_owned() } else { "Ada".to_owned() };
     let words = |state: State| state.words(Some("main"), name);

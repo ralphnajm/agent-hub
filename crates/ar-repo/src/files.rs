@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 
 use crate::changes::{ChangeKind, ChangedFile};
 use crate::diff::{FileDiff, MAX_TEXT_BYTES};
-use crate::git::{self, Commit, EMPTY_TREE, Repo};
+use crate::git::{self, Commit, EMPTY_TREE, Repo, Snapshot};
 
 /// Where a thread works.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -75,9 +75,35 @@ pub struct Changes {
     diffs: HashMap<String, FileDiff>,
     /// The commits made since the base branch, newest first; none when on it.
     pub commits: Vec<Commit>,
+    /// What those commits and the working tree changed together, since the branch left its base;
+    /// none without commits, when it's what isn't committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work: Option<WorkChanges>,
+}
+
+/// The files of a branch's work, and their diffs since it left its base branch.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct WorkChanges {
+    files: Vec<FileChange>,
+    diffs: HashMap<String, FileDiff>,
 }
 
 impl Changes {
+    /// Every file the work changed, committed or not, by path.
+    pub fn work_files(&self) -> &[FileChange] {
+        self.work.as_ref().map_or(&self.files, |work| &work.files)
+    }
+
+    /// What the work changed in `path`, committed or not.
+    pub fn work_diff(&self, path: &str) -> Option<&FileDiff> {
+        self.work.as_ref().and_then(|work| work.diffs.get(path)).or_else(|| self.diff(path))
+    }
+
+    /// Whether `path` has changes that aren't committed.
+    pub fn is_uncommitted(&self, path: &str) -> bool {
+        self.files.iter().any(|file| file.path == path)
+    }
+
     pub fn diff(&self, path: &str) -> Option<&FileDiff> {
         self.diffs.get(path)
     }
@@ -90,6 +116,10 @@ impl Changes {
 /// The most commits since the base branch the changes list.
 const MAX_COMMITS: usize = 100;
 
+/// The most changed lines of a branch's work kept with it. It's read again with every change in the
+/// folder: past this its files are listed without their diffs.
+const MAX_WORK_LINES: u32 = 20_000;
+
 /// What changed in `info`'s repository: the working tree against its own
 /// `HEAD`, with the commits made since the merge-base with the base branch
 /// when on another branch. Empty outside a repository.
@@ -99,26 +129,41 @@ pub fn changes(info: &WorkspaceInfo) -> Result<Changes> {
     let head = repo.head();
     let snapshot = repo.snapshot_since(head.as_deref().unwrap_or(EMPTY_TREE))?;
     let on_base = info.branch.is_some() && info.branch == info.base_branch;
-    let commits = match (&info.base_branch, &head) {
-        (Some(base), Some(head)) if !on_base => {
-            repo.merge_base(base, head).and_then(|fork| repo.commits_since(&fork, MAX_COMMITS)).unwrap_or_default()
-        }
-        _ => Vec::new(),
+    let fork = match (&info.base_branch, &head) {
+        (Some(base), Some(head)) if !on_base => repo.merge_base(base, head).ok(),
+        _ => None,
     };
-    let files = snapshot
-        .files
-        .iter()
-        .map(|ChangedFile { path, kind }| {
-            let diff = snapshot.diffs.get(path);
-            FileChange {
-                path: path.clone(),
-                kind: *kind,
-                additions: diff.map_or(0, |d| d.additions),
-                deletions: diff.map_or(0, |d| d.deletions),
-            }
-        })
-        .collect();
-    Ok(Changes { base: "HEAD".to_owned(), files, diffs: snapshot.diffs, commits })
+    let commits = fork.as_deref().and_then(|fork| repo.commits_since(fork, MAX_COMMITS).ok()).unwrap_or_default();
+    let files = changed_files(&snapshot);
+    let work = fork.filter(|_| !commits.is_empty()).and_then(|fork| repo.snapshot_since(&fork).ok());
+    let work = work.map(|work| work_changes(work, &files));
+    Ok(Changes { base: "HEAD".to_owned(), files, diffs: snapshot.diffs, commits, work })
+}
+
+/// The files of `snapshot`, with how much changed in each.
+fn changed_files(snapshot: &Snapshot) -> Vec<FileChange> {
+    let change = |ChangedFile { path, kind }: &ChangedFile| {
+        let diff = snapshot.diffs.get(path);
+        FileChange {
+            path: path.clone(),
+            kind: *kind,
+            additions: diff.map_or(0, |d| d.additions),
+            deletions: diff.map_or(0, |d| d.deletions),
+        }
+    };
+    snapshot.files.iter().map(change).collect()
+}
+
+/// The work of a branch as `snapshot` has it since it left its base. The `uncommitted` files that put
+/// back what a commit changed are part of it too.
+fn work_changes(snapshot: Snapshot, uncommitted: &[FileChange]) -> WorkChanges {
+    let mut files = changed_files(&snapshot);
+    let lines: u32 = files.iter().map(|file| file.additions.saturating_add(file.deletions)).sum();
+    let back = uncommitted.iter().filter(|file| !snapshot.diffs.contains_key(&file.path));
+    files.extend(back.cloned());
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let diffs = if lines > MAX_WORK_LINES { HashMap::new() } else { snapshot.diffs };
+    WorkChanges { files, diffs }
 }
 
 /// What a branch or worktree changed, as a pull request shows it.
@@ -151,19 +196,7 @@ pub fn branch_changes(info: &WorkspaceInfo) -> Result<BranchChanges> {
     let base = fork.clone().or(head).unwrap_or_else(|| EMPTY_TREE.to_owned());
     let (snapshot, patch) = repo.patch_since(&base)?;
     let commits = fork.as_deref().map(|fork| repo.commits_since(fork, MAX_COMMITS)).transpose()?.unwrap_or_default();
-    let files = snapshot
-        .files
-        .iter()
-        .map(|ChangedFile { path, kind }| {
-            let diff = snapshot.diffs.get(path);
-            FileChange {
-                path: path.clone(),
-                kind: *kind,
-                additions: diff.map_or(0, |d| d.additions),
-                deletions: diff.map_or(0, |d| d.deletions),
-            }
-        })
-        .collect();
+    let files = changed_files(&snapshot);
     Ok(BranchChanges { base, forked: fork.is_some(), files, patch, commits })
 }
 
@@ -393,6 +426,28 @@ mod tests {
         assert!(changes.diff("b.txt").is_none());
         let subjects: Vec<_> = changes.commits.iter().map(|commit| commit.subject.as_str()).collect();
         assert_eq!(subjects, ["Add b"]);
+        // The work is both together.
+        let work: Vec<_> = changes.work_files().iter().map(|file| (file.path.as_str(), file.kind)).collect();
+        assert_eq!(work, [("a.txt", ChangeKind::Modified), ("b.txt", ChangeKind::Added)]);
+        assert!(changes.is_uncommitted("a.txt") && !changes.is_uncommitted("b.txt"));
+        assert!(changes.work_diff("a.txt").is_some() && changes.work_diff("b.txt").is_some());
+    }
+
+    #[test]
+    fn a_branchs_work_has_what_puts_a_commit_back_and_is_what_isnt_committed_before_the_first() {
+        let (_dir, root) = repo();
+        git(&root, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        let before = changes(&WorkspaceInfo::of(&root)).unwrap();
+        assert_eq!(before.work_files(), before.files);
+        git(&root, &["commit", "-qam", "Shorten a"]);
+        let committed = changes(&WorkspaceInfo::of(&root)).unwrap();
+        assert!(committed.files.is_empty() && !committed.is_uncommitted("a.txt"));
+        assert_eq!(committed.work_files(), before.files);
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        let back = changes(&WorkspaceInfo::of(&root)).unwrap();
+        assert_eq!(back.work_files(), back.files, "what's put back is still there, not committed");
+        assert!(back.work_diff("a.txt").is_some());
     }
 
     #[test]

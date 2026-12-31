@@ -30,7 +30,7 @@ notext Changed files
 shot chat
 click 578 835
 shot file-list
-click 950 121
+click preview.png
 text Image preview
 text 640 × 200
 text Open with system app

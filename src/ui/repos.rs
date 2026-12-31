@@ -110,7 +110,7 @@ impl WorkspaceView {
             })
             .collect();
         let panel = cx.new(|cx| {
-            let mut panel = FilesPanel::new(folder, repo.to_path_buf(), cx);
+            let mut panel = FilesPanel::new(folder, cx);
             panel.lead_to_histories();
             panel.expand(open, cx);
             panel

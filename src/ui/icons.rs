@@ -100,6 +100,7 @@ icon_names! {
     Eye => "eye",
     FastForward => "fast-forward",
     File => "file",
+    FileMinus => "file-minus",
     FilePlus => "file-plus",
     FileText => "file-text",
     FileTextFill => "file-text-fill",
@@ -114,8 +115,6 @@ icon_names! {
     GitBranch => "git-branch",
     /// Phosphor's commit, turned upright by [`icon`].
     GitCommitVertical => "git-commit",
-    /// What changed, between two trees.
-    GitDiff => "git-diff",
     GitMerge => "git-merge",
     GitPullRequest => "git-pull-request",
     GitPullRequestFill => "git-pull-request-fill",

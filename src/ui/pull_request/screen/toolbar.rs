@@ -64,6 +64,11 @@ impl PullRequestScreen {
             .child(h_flex().flex_1().min_w_0().children(branches))
     }
 
+    /// Shows what the work changed, where it's answered.
+    pub fn show_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_tab(ScreenTab::Files, window, cx);
+    }
+
     fn show_tab(&mut self, tab: ScreenTab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         if tab != ScreenTab::Files {

@@ -1,0 +1,33 @@
+# In a window of 900 px the panel of a chat keeps its bar and its tabs whole, and hidden, the title bar has the state,
+# the button and the menu beside the chat's name, in the dark theme and the light one.
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=700); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more" send-refunds-in-the-customers-language && printf 'fn main() { println!("changed"); }\n' > "$REPO/src/main.rs"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Send refunds in the language of the customer who asked" "" idle
+# env: AR_TEST_THREAD=19e0000000a-1-0
+text Message Hub
+fits No pull request for send-refunds-in-the-customers-language | Create PR | Show files and changes (2)
+settled
+shot branch-hidden
+click Show files and changes (2)
+fits No pull request for send-refunds-in-the-customers-language | Create PR
+fits Changes | Checks | App | Files | Open a terminal here
+settled
+shot branch
+sh python3 scripts/mcp-call.py "Send refunds in the language of the customer who asked" settings_set '{"id":"appearance.theme","value":"light"}' 'Changed Appearance'
+settled
+shot branch-light
+sh python3 scripts/mcp-call.py "Send refunds in the language of the customer who asked" pull_request_open '{"target":"main","title":"Send refunds in the customer'"'"'s language","summary":"In theirs."}' "Pull request PR-1 is open for the operator"
+within 30 text Ready for you
+fits PR-1 | Review | More actions
+settled
+shot ready-light
+click Hide files
+fits Ready for you | PR-1 | Review | More actions | Show files and changes (2)
+settled
+shot ready-hidden-light
+sh python3 scripts/mcp-call.py "Send refunds in the language of the customer who asked" settings_set '{"id":"appearance.theme","value":"dark"}' 'Changed Appearance'
+settled
+shot ready-hidden
+click Show files and changes (2)
+settled
+shot ready

@@ -1,0 +1,122 @@
+# The panel in a chat says where its work stands, over Changes, Checks, App and Files: nothing before anything changed,
+# then the branch with Create PR, checks that run and fail with Fix, both of which ask the chat's agent, and ready with
+# Review, which opens the pull request on its files. Nothing is approved or merged from a chat. With the panel hidden
+# the title bar has it.
+# setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"while [ -f \"$HOLD\" ]; do sleep 0.2; done; test ! -f BROKEN || { echo expected 19.99, got 20.00; exit 1; }","env":{"HOLD":"'"$XDG/state/hold"'"}},{"name":"docs","command":"false","paths":["docs/**"]}]}' > .agent-hub/checks.json && git add -A && git commit -qm "Add the checks"
+# setup: mkdir -p "$XDG/state" && touch "$XDG/state/hold"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+click Show files and changes
+text No changes
+fits Changes | Checks | App | Files
+notext Create PR
+notext More actions
+settled
+shot nothing
+click Checks
+text No checks
+click Files
+text README.md
+# The keys stay in the message box.
+type still here
+sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' => still here
+key ctrl+a BackSpace
+# Something changed, not committed yet.
+click Changes
+sh cd "$REPO" && printf '\nMore about the demo.\n' >> README.md && touch BROKEN
+text No pull request for main
+text README.md, modified, not committed
+text BROKEN, added, not committed
+text Create PR
+# Committed on a branch, with one more file: the work is both, and the dot is on the one that isn't.
+sh scripts/commit-work.sh "$REPO" "Say more" work && cd "$REPO" && mkdir -p notes && echo one > notes/later.txt
+text No pull request for work
+text README.md, modified
+text notes/later.txt, added, not committed
+text Say more
+settled
+shot no-pull-request
+# A file that's committed opens on what the work changed in it.
+click README.md, modified
+text README.md, current page
+text Diff
+text Next changed file
+settled
+shot file
+key Escape
+text Message Hub
+click Create PR
+text Asked the agent for a pull request
+item Open a pull request for the work on work. Commit what isn't committed yet, then call pull_request_open with main as the target
+sh cd "$REPO" && rm -r notes
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Say more about the demo","summary":"The README says what the demo is for."}' "Pull request PR-1 is open for the operator"
+within 30 text Checks running: waiting for check unit
+text PR-1
+notext Create PR
+notext Review
+click Checks running
+within 30 text unit, running
+settled 960 90 330 300
+shot running
+# It fails: Fix asks the chat's agent.
+sh rm "$XDG/state/hold"
+within 30 text Checks failed: check unit failed
+click unit, failed
+text Check log
+fits PR-1 | Fix | More actions
+settled
+shot failed
+click More actions
+text Run checks
+text Close
+notext Merge anyway
+notext Merge
+notext Approve
+settled
+shot failed-menu
+key Escape
+click Fix
+text Asked the agent to fix PR-1
+item Pull request PR-1: its checks failed: check unit failed. Read them with pull_request_get and fix what's wrong.
+# The agent (here the steps) does: ready, with Review.
+sh cd "$REPO" && git rm -q BROKEN && git commit -qm "Fix the check"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Say more about the demo","summary":"Fixed."}' "is updated"
+within 60 text Ready for you
+text Checks passed
+notext Merge
+click Changes
+text README.md, modified
+settled
+shot ready
+# Hidden, the title bar has it.
+click Hide files
+fits Ready for you | PR-1 | Review | More actions | Show files and changes (1)
+settled
+shot hidden
+click Show files and changes (1)
+# The key opens the pull request, and Review its files.
+click PR-1
+text PR-1, current page
+text Edit title
+key Escape
+text Message Hub
+click Review
+text PR-1, current page
+text Changed files
+text Merge
+settled
+shot review
+click Merge
+within 30 entity review id=r1 status=closed request.merged.subject="Merge the work of work"
+click Conversations
+within 30 text Merged
+text PR-1
+notext Review
+settled
+shot merged
+# Something new is there: that has none.
+sh echo more >> "$REPO/README.md"
+textmatch No pull request for .*
+notext PR-1

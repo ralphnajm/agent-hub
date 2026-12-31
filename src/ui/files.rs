@@ -1,5 +1,6 @@
-//! A thread's file viewer: beside the chat, what changed in the thread's
-//! workspace and its files; on a page of its own, the file opened from them,
+//! A thread's file viewer: beside the chat, where its work stands
+//! (`ui::work_panel`) over what changed in the thread's workspace, its checks,
+//! its app and its files; on a page of its own, the file opened from them,
 //! as its diff (unified or side by side) or its whole contents with the
 //! changes in place. Reviews have their own screen (`ui::pull_request`).
 //!
@@ -21,10 +22,9 @@ use gpui::{
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::data::Live;
 
@@ -36,16 +36,18 @@ use crate::ui::parts::{Selectable as _, SidebarRow, Tab as Choice, Tabs, heading
 use crate::ui::repo_graph::NARROW;
 use crate::ui::resize_handle::{Split, pane_visible};
 use crate::ui::syntax;
+use crate::ui::work_panel::WorkPanel;
 
 use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
 use ar_data::{Actor, Entity as _};
 use ar_repo::changes::ChangeKind;
-use ar_repo::diff::{DiffLine, LineKind};
-use ar_repo::files::{self, Changes, Contents, Entry, WorkspaceInfo};
+use ar_repo::diff::{DiffLine, FileDiff, LineKind};
+use ar_repo::files::{self, Changes, Contents, Entry, FileChange, WorkspaceInfo};
 use ar_repo::git::Repo;
 use ar_repo::watcher::{self, WatchHandle};
 use ar_store::git_data::{self, GitAction, GitState};
 use ar_store::processes::Status;
+use ar_store::threads::relative_time;
 use ar_store::ui_state::Pane;
 use ar_syntax::Language;
 use ar_syntax::rows::{self as syntax_row, RowHighlights, cached_rows, highlight_rows};
@@ -304,8 +306,36 @@ impl Folder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Changes,
-    Files,
+    Checks,
     App,
+    Files,
+}
+
+impl Tab {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Changes => "changes",
+            Self::Checks => "checks",
+            Self::App => "app",
+            Self::Files => "files",
+        }
+    }
+
+    fn named(name: &str) -> Self {
+        let tabs = [Self::Checks, Self::App, Self::Files];
+        tabs.into_iter().find(|tab| tab.name() == name).unwrap_or(Self::Changes)
+    }
+}
+
+/// Gives the keys back to what had them.
+type GiveBack = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Where the work of the chat's folder stands, over the tabs.
+struct FolderWork {
+    panel: Entity<WorkPanel>,
+    /// What has the keys once a tab is picked.
+    keys: GiveBack,
+    _follow: Subscription,
 }
 
 /// How an open file shows.
@@ -360,6 +390,10 @@ impl Layout {
 
 /// The narrowest file view that shows changes side by side, until the user picks a layout.
 const SPLIT_WIDTH: f32 = 960.;
+/// What a chat's tabs take of their row, with the button at its end.
+const TABS_ROOM: Pixels = px(232.);
+/// The dot of a file that isn't committed, and of a commit.
+const DOT: Pixels = px(6.);
 /// The height of a line of the file view.
 const ROW_HEIGHT: f32 = 22.;
 
@@ -456,6 +490,43 @@ struct OpenFile {
     line: Option<u32>,
 }
 
+/// How wide the lines added and removed are in a list of files, so that they line up: as the widest of each.
+#[derive(Clone, Copy)]
+struct Columns {
+    added: Pixels,
+    removed: Pixels,
+}
+
+impl Columns {
+    fn of_all(files: &[FileChange], window: &Window, cx: &App) -> Self {
+        let widest = |most: Option<u32>, sign: &str| {
+            let most = most.filter(|most| *most > 0);
+            most.map_or(px(0.), |most| text_width(&format!("{sign}{most}").into(), Type::Meta, window, cx))
+        };
+        Self {
+            added: widest(files.iter().map(|file| file.additions).max(), "+"),
+            removed: widest(files.iter().map(|file| file.deletions).max(), "-"),
+        }
+    }
+
+    /// The place of a file's added or removed lines, empty where there are none.
+    fn cell(width: Pixels, count: u32, sign: &str, color: Hsla, cx: &App) -> gpui::Div {
+        let cell = div().flex_none().w(width).text_right().typeset(Type::Meta, cx).text_color(color);
+        cell.when(count > 0, |cell| cell.child(SharedString::from(format!("{sign}{count}"))))
+    }
+
+    fn render(self, file: &FileChange, cx: &App) -> impl IntoElement + use<> {
+        let (theme, none) = (cx.theme(), px(0.));
+        let added = Self::cell(self.added, file.additions, "+", theme.success, cx);
+        let removed = Self::cell(self.removed, file.deletions, "-", theme.danger, cx);
+        h_flex()
+            .flex_none()
+            .gap(space::S)
+            .children((self.added > none).then_some(added))
+            .children((self.removed > none).then_some(removed))
+    }
+}
+
 /// What a [`FilesPanel`] tells whoever shows it.
 pub enum FileEvent {
     /// The file at this path was opened, from the panel's lists or a link in the chat.
@@ -471,9 +542,9 @@ impl gpui::EventEmitter<FileEvent> for FilesPanel {}
 /// A thread's file viewer, or a repo's in Repos.
 pub struct FilesPanel {
     folder: Entity<Folder>,
-    /// The repo the thread belongs to, which commit authors are looked up in.
-    repo: PathBuf,
     tab: Tab,
+    /// The keyboard on the tabs.
+    tabs_focus: FocusHandle,
     expanded: BTreeSet<String>,
     open: Option<OpenFile>,
     scroll: UniformListScrollHandle,
@@ -496,17 +567,19 @@ pub struct FilesPanel {
     left: Option<(String, usize)>,
     /// The app of the chat's folder, for a chat in a repo.
     app: Option<(Entity<AppPanel>, Subscription)>,
+    /// Where the chat's work stands, for a chat in a repo.
+    work: Option<FolderWork>,
     /// Whether it leads to files' histories ([`FileEvent::History`]), as a repo's does.
     histories: bool,
 }
 
 impl FilesPanel {
-    pub fn new(folder: Entity<Folder>, repo: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(folder: Entity<Folder>, cx: &mut Context<Self>) -> Self {
         let subscriptions = Self::follow(&folder, cx);
-        let mut this = Self {
+        Self {
             folder,
-            repo,
             tab: Tab::Changes,
+            tabs_focus: cx.focus_handle(),
             expanded: BTreeSet::new(),
             open: None,
             scroll: UniformListScrollHandle::new(),
@@ -521,16 +594,14 @@ impl FilesPanel {
             highlighting: None,
             left: None,
             app: None,
+            work: None,
             histories: false,
-        };
-        this.look_up_authors(cx);
-        this
+        }
     }
 
     fn follow(folder: &Entity<Folder>, cx: &mut Context<Self>) -> [Subscription; 2] {
         [
             cx.observe(folder, |this, _, cx| {
-                this.look_up_authors(cx);
                 if let Some(open) = &this.open {
                     let (path, line) = (open.path.clone(), open.line);
                     let requested = open.requested.clone();
@@ -548,6 +619,9 @@ impl FilesPanel {
         if let Some((app, _)) = &self.app {
             app.update(cx, |app, cx| app.set_folder(&folder, cx));
         }
+        if let Some(work) = &self.work {
+            work.panel.update(cx, |panel, cx| panel.set_folder(folder.clone(), cx));
+        }
         self.folder = folder;
         self.expanded.clear();
         self.open = None;
@@ -560,10 +634,31 @@ impl FilesPanel {
         self.app = Some((app, follow));
     }
 
-    /// The tab shown: the app's only while the chat has one.
+    /// Has it say where the chat's work stands, over its tabs, with a tab for the checks. A tab picked gives the keys
+    /// back with `keys`.
+    pub fn show_work(
+        &mut self,
+        panel: Entity<WorkPanel>,
+        keys: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let follow = cx.observe(&panel, |_, _, cx| cx.notify());
+        self.work = Some(FolderWork { panel, keys: Rc::new(keys), _follow: follow });
+    }
+
+    /// Where the chat's work stands and what's next, for the title bar.
+    pub fn compact_work(&self, cx: &mut App) -> Option<AnyElement> {
+        self.work.as_ref()?.panel.update(cx, WorkPanel::compact)
+    }
+
+    /// The tab shown: the app's and the checks' only while the chat has them.
     fn shown(&self, cx: &App) -> Tab {
-        let has_app = self.app.as_ref().is_some_and(|(app, _)| app.read(cx).waits(cx).is_none());
-        if self.tab == Tab::App && !has_app { Tab::Changes } else { self.tab }
+        let there = match self.tab {
+            Tab::App => self.app.as_ref().is_some_and(|(app, _)| app.read(cx).waits(cx).is_none()),
+            Tab::Checks => self.work.is_some(),
+            Tab::Changes | Tab::Files => true,
+        };
+        if there { self.tab } else { Tab::Changes }
     }
 
     /// Whether it's on the folder's app.
@@ -613,12 +708,7 @@ impl FilesPanel {
     /// Where the viewer is, to open it there again: its tab, and how the open file shows.
     pub fn place(&self, panel_hidden: bool) -> ar_store::ui_state::FileViewer {
         ar_store::ui_state::FileViewer {
-            tab: match self.tab {
-                Tab::Changes => "changes",
-                Tab::Files => "files",
-                Tab::App => "app",
-            }
-            .to_owned(),
+            tab: self.tab.name().to_owned(),
             mode: match (&self.open, &self.left) {
                 (Some(OpenFile { mode: Mode::File, .. }), _) => "file".to_owned(),
                 (None, Some((mode, _))) => mode.clone(),
@@ -641,11 +731,7 @@ impl FilesPanel {
     /// Puts the viewer as `place` says, as [`Self::place`] gave it. The file it had open opens with
     /// [`Self::open_again`], once its page shows.
     pub fn go_to(&mut self, place: &ar_store::ui_state::FileViewer, cx: &mut Context<Self>) {
-        self.tab = match place.tab.as_str() {
-            "files" => Tab::Files,
-            "app" => Tab::App,
-            _ => Tab::Changes,
-        };
+        self.tab = Tab::named(&place.tab);
         self.layout = Layout::named(&place.layout);
         self.left = Some((place.mode.clone(), place.top));
         cx.notify();
@@ -682,7 +768,7 @@ impl FilesPanel {
 
     fn show(&mut self, path: String, requested: Option<Mode>, line: Option<u32>, cx: &mut Context<Self>) {
         let folder = self.folder.read(cx);
-        let diff = folder.changes.diff(&path);
+        let diff = self.diff_of(&folder.changes, &path);
         let mode = match &requested {
             Some(Mode::File) => Mode::File,
             // The line asked for is among those the diff leaves out.
@@ -737,8 +823,7 @@ impl FilesPanel {
             None if delta > 0 => Some(0),
             None => count.checked_sub(1),
         };
-        let Some(path) = next.and_then(|next| self.folder.read(cx).changes.files.get(next)).map(|f| f.path.clone())
-        else {
+        let Some(path) = next.and_then(|next| self.files(cx).get(next)).map(|f| f.path.clone()) else {
             return;
         };
         // How it shows stays, unless it's since a version of the file left.
@@ -749,7 +834,7 @@ impl FilesPanel {
 
     /// The place of `path` among the changed files, and how many there are.
     fn changed_position(&self, path: Option<&str>, cx: &App) -> (Option<usize>, usize) {
-        let files = &self.folder.read(cx).changes.files;
+        let files = self.files(cx);
         let at = path.and_then(|path| files.iter().position(|file| file.path == path));
         (at, files.len())
     }
@@ -809,115 +894,130 @@ impl FilesPanel {
         self.open.as_ref().map(|open| open.path.as_str())
     }
 
-    /// Asks who made the commits since the base branch.
-    fn look_up_authors(&mut self, cx: &mut Context<Self>) {
-        let commits = self.folder.read(cx).changes.commits.iter().map(|commit| ar_profiles::CommitAuthor {
-            sha: commit.id.clone(),
-            name: commit.author.clone(),
-            email: commit.email.clone(),
-        });
-        let commits: Vec<_> = commits.collect();
-        crate::ui::avatar::look_up_authors(&self.repo, commits, cx);
+    /// The files listed as changed: the whole work of a chat, committed or not, and in Repos what isn't.
+    fn files<'a>(&self, cx: &'a App) -> &'a [FileChange] {
+        let changes = &self.folder.read(cx).changes;
+        if self.histories { &changes.files } else { changes.work_files() }
     }
 
-    /// The commits since the base branch, each with its author's face.
+    /// What changed in `path`, of those.
+    fn diff_of<'a>(&self, changes: &'a Changes, path: &str) -> Option<&'a FileDiff> {
+        if self.histories { changes.diff(path) } else { changes.work_diff(path) }
+    }
+
+    /// The commits since the base branch, newest first, on the line they make.
     fn render_commits(&self, cx: &App) -> Option<AnyElement> {
         let theme = cx.theme();
         let commits = &self.folder.read(cx).changes.commits;
-        if commits.is_empty() {
-            return None;
-        }
-        let rows = commits.iter().map(|commit| {
-            let author = Who::commit(&commit.author, &commit.email);
-            let name = crate::ui::avatar::name(author, cx);
+        let (last, now) = (commits.len().checked_sub(1)?, crate::clock::now());
+        let rows = commits.iter().enumerate().map(|(index, commit)| {
+            let subject = SharedString::from(commit.subject.clone());
+            let name = crate::ui::avatar::name(Who::commit(&commit.author, &commit.email), cx);
+            let tip = SharedString::from(format!("{subject}\n{name} · {}", commit.short_id()));
+            let line = |shown: bool| div().w(px(1.)).flex_1().when(shown, |line| line.bg(theme.primary));
             h_flex()
-                .px_2()
-                .h_8()
-                .gap_2()
-                .child(crate::ui::avatar::face(author, IconSize::Md, cx))
-                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(commit.subject.clone())))
+                .id(("work-commit", index))
+                .role(gpui::Role::ListItem)
+                .aria_label(subject.clone())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .h(RowHeight::Heading.px(cx))
+                .px(space::S)
+                .gap(space::S)
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .w(IconSize::Md.px())
+                        .h_full()
+                        .items_center()
+                        .child(line(index > 0))
+                        .child(div().flex_none().size(DOT).rounded_full().bg(theme.primary))
+                        .child(line(index < last)),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(subject))
                 .child(
                     div()
                         .flex_none()
-                        .text(Text::Xs, cx)
+                        .typeset(Type::Meta, cx)
                         .text_color(theme.muted_foreground)
-                        .child(SharedString::from(format!("{name} · {}", commit.short_id()))),
+                        .child(SharedString::from(relative_time(now, commit.time))),
                 )
         });
-        Some(
-            v_flex()
-                .gap_0p5()
-                .child(
-                    div()
-                        .px_2()
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(format!("Commits ({})", commits.len()))),
-                )
-                .children(rows)
-                .into_any_element(),
-        )
+        let column = v_flex().id("work-commits").role(gpui::Role::List).aria_label("Commits").children(rows);
+        Some(column.into_any_element())
     }
 
-    fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// A changed file: what became of it by its icon, its name and folder, a dot while it isn't committed, and its
+    /// lines.
+    fn render_change(&self, index: usize, file: &FileChange, lines: Columns, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let changes = self.folder.read(cx).changes.clone();
-        if changes.files.is_empty() && changes.commits.is_empty() {
-            let branch = self.folder.read(cx).info.branch.clone();
-            let hint = "Files the agent edits in this workspace show up here.";
-            return empty_state(IconName::GitDiff, "No changes", hint, branch, cx).into_any_element();
-        }
-        let base = "Uncommitted";
-        let open = self.open_path();
-        let rows = changes.files.iter().enumerate().map(|(index, file)| {
-            let (dir, name) = split_path(&file.path);
-            let path = file.path.clone();
-            h_flex()
-                .id(("change", index))
-                .px_2()
-                .h_8()
-                .gap_2()
-                .rounded_md()
-                .cursor_pointer()
-                .selectable(open == Some(file.path.as_str()), cx)
-                .on_click(cx.listener(move |this, _, window, cx| this.pick_file(&path, window, cx)))
-                .child(kind_badge(file.kind, cx))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1p5()
-                        .child(div().flex_none().child(SharedString::from(name)))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(theme.muted_foreground)
-                                .child(SharedString::from(dir)),
-                        ),
-                )
-                .child(line_counts(file.additions, file.deletions, cx))
+        let (dir, name) = split_path(&file.path);
+        let uncommitted = self.folder.read(cx).changes.is_uncommitted(&file.path);
+        let label = format!("{}, {}", file.path, file.kind.label().to_lowercase());
+        let label = if uncommitted { format!("{label}, not committed") } else { label };
+        let glyph = match file.kind {
+            ChangeKind::Added => IconName::FilePlus,
+            ChangeKind::Deleted => IconName::FileMinus,
+            ChangeKind::Modified | ChangeKind::Renamed => IconName::File,
+        };
+        let path = file.path.clone();
+        let dot = div().id(("uncommitted", index)).flex_none().size(DOT).when(uncommitted, |dot| {
+            dot.rounded_full().bg(theme.warning).tooltip(|window, cx| Tooltip::new("Not committed").build(window, cx))
         });
-        v_flex()
-            .size_full()
-            .gap_1()
-            .child(div().px_2().text_color(theme.muted_foreground).child(SharedString::from(base)))
+        h_flex()
+            .id(("change", index))
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(label))
+            .h(RowHeight::Heading.px(cx))
+            .px(space::S)
+            .gap(space::S)
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .selectable(self.open_path() == Some(file.path.as_str()), cx)
+            .on_click(cx.listener(move |this, _, window, cx| this.pick_file(&path, window, cx)))
+            .child(icon(glyph, IconSize::Md).flex_none().text_color(kind_color(file.kind, cx)))
             .child(
-                v_flex()
-                    .id("changes")
+                h_flex()
                     .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows)
-                    .children(self.render_commits(cx).map(|commits| div().pt_3().child(commits))),
+                    .min_w_0()
+                    .gap(space::S)
+                    .child(div().flex_shrink_0().max_w_full().truncate().child(SharedString::from(name)))
+                    .child(
+                        div().min_w_0().truncate().text_color(theme.muted_foreground).child(SharedString::from(dir)),
+                    ),
             )
+            .child(dot)
+            .child(lines.render(file, cx))
+            .into_any_element()
+    }
+
+    fn render_changes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let files = self.files(cx).to_vec();
+        let commits = self.render_commits(cx);
+        if files.is_empty() && commits.is_none() {
+            let branch = self.folder.read(cx).info.branch.clone();
+            let empty = empty_state(IconName::PlusMinus, "No changes", None, branch, cx);
+            let said = div().id("no-changes").role(gpui::Role::Status).aria_label("No changes");
+            return said.size_full().child(empty).into_any_element();
+        }
+        let line = !files.is_empty() && commits.is_some();
+        let border = cx.theme().border;
+        let lines = Columns::of_all(&files, window, cx);
+        let rows: Vec<_> =
+            files.iter().enumerate().map(|(index, file)| self.render_change(index, file, lines, cx)).collect();
+        v_flex()
+            .id("changes")
+            .size_full()
+            .overflow_y_scroll()
+            .children(rows)
+            .when(line, |list| list.child(div().flex_none().h(px(1.)).mx(space::S).my(space::M).bg(border)))
+            .children(commits)
             .into_any_element()
     }
 
     fn render_files(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.render_tree(false, true, cx);
         if rows.is_empty() {
-            let hint = "The workspace folder has no files yet.";
-            return empty_state(IconName::FileTree, "No files", hint, None, cx).into_any_element();
+            return empty_state(IconName::FileTree, "No files", None, None, cx).into_any_element();
         }
         v_flex().id("tree").size_full().overflow_y_scroll().children(rows).into_any_element()
     }
@@ -930,7 +1030,7 @@ impl FilesPanel {
         let theme = cx.theme().clone();
         let mut rows = Vec::new();
         self.tree("", usize::from(sidebar), &mut rows, cx);
-        let changes = self.folder.read(cx).changes.clone();
+        let changed = self.files(cx).to_vec();
         let open = self.open_path().filter(|_| mark_open).map(str::to_owned);
         let items = rows.into_iter().enumerate().map(|(index, (depth, entry))| {
             #[allow(clippy::cast_precision_loss)]
@@ -952,10 +1052,10 @@ impl FilesPanel {
                     .into_any_element();
             };
             let expanded = self.expanded.contains(&entry.path);
-            let kind = changes.kind_of(&entry.path);
+            let kind = changed.iter().find(|file| file.path == entry.path).map(|file| file.kind);
             // A folder holding changes is marked too.
             let holds_changes =
-                entry.is_dir && changes.files.iter().any(|file| file.path.starts_with(&format!("{}/", entry.path)));
+                entry.is_dir && changed.iter().any(|file| file.path.starts_with(&format!("{}/", entry.path)));
             let path = entry.path.clone();
             let history = (self.histories && !entry.is_dir).then(|| (cx.weak_entity(), entry.path.clone()));
             let glyph = match (entry.is_dir, expanded) {
@@ -1030,7 +1130,7 @@ impl FilesPanel {
         const LAYOUTS: [Layout; 2] = [Layout::Unified, Layout::Split];
         // Not measured yet, it has the room it mostly has.
         let narrow = self.view_width > px(0.) && self.view_width < px(NARROW);
-        let changed = self.folder.read(cx).changes.diff(&open.path).is_some();
+        let changed = self.diff_of(&self.folder.read(cx).changes, &open.path).is_some();
         let modes = changed.then(|| {
             let (view, path) = (cx.weak_entity(), open.path.clone());
             let choices = vec![Choice::label("mode-diff", "Diff", "Diff"), Choice::label("mode-file", "File", "File")];
@@ -1250,91 +1350,88 @@ impl FilesPanel {
     }
 }
 
-impl Render for FilesPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let count = self.folder.read(cx).changes.files.len();
-        let badge = (count > 0).then(|| {
-            div()
-                .px_1p5()
-                .rounded_full()
-                .bg(theme.primary.opacity(0.2))
-                .text_color(theme.primary)
-                .text(Text::Xs, cx)
-                .child(SharedString::from(count.to_string()))
-        });
-        let shown = self.shown(cx);
-        let app_tab = self.app.as_ref().map(|(app, _)| {
+impl FilesPanel {
+    /// The tabs there are, in order, each as it shows itself.
+    fn tabs(&self, cx: &App) -> Vec<(Tab, Choice)> {
+        let count = Some(self.files(cx).len()).filter(|count| *count > 0);
+        let changes = Choice::icon("tab-changes", "Changes", IconName::PlusMinus).count(count);
+        let checks = self.work.as_ref().map(|work| (Tab::Checks, work.panel.read(cx).checks_tab(cx)));
+        let app = self.app.as_ref().map(|(app, _)| {
             let (waits, process) = (app.read(cx).waits(cx), app.read(cx).process(cx));
+            let theme = cx.theme();
             let (color, name) = match process {
                 Some(process) if process.status == Status::Running => (Some(theme.success), "App, running"),
                 Some(process) if process.failed() => (Some(theme.danger), "App, failed"),
                 _ => (None, "App"),
             };
-            Button::new("tab-app")
-                .ghost()
-                .small()
-                .selected(shown == Tab::App)
-                .disabled(waits.is_some())
-                .tooltip(waits.unwrap_or("App"))
-                .accessibility_label(name)
-                .child(icon(IconName::AppWindow, IconSize::Md).when_some(color, gpui::Styled::text_color))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.tab = Tab::App;
-                    cx.notify();
-                }))
+            (Tab::App, Choice::icon("tab-app", name, IconName::AppWindow).colored(color).off(waits))
         });
-        let app_actions =
-            self.app.as_ref().filter(|_| shown == Tab::App).map_or_default(|(app, _)| AppPanel::actions(app, cx));
+        let files = Choice::icon("tab-files", "Files", IconName::FileTree);
+        let first = std::iter::once((Tab::Changes, changes));
+        first.chain(checks).chain(app).chain([(Tab::Files, files)]).collect()
+    }
+
+    /// What's done to the tab `shown`, for the end of the tabs' row.
+    fn tab_actions(&self, shown: Tab, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        match (shown, &self.app, &self.work) {
+            (Tab::App, Some((app, _)), _) => return AppPanel::actions(app, cx),
+            (Tab::Checks, _, Some(work)) => {
+                let again = work.panel.update(cx, |panel, cx| panel.render_run_again(cx));
+                return again.into_iter().map(IntoElement::into_any_element).collect();
+            }
+            _ => {}
+        }
+        let totals = (shown == Tab::Changes).then(|| {
+            let add = |(a, d), file: &FileChange| (a + file.additions, d + file.deletions);
+            let (additions, deletions) = self.files(cx).iter().fold((0, 0), add);
+            let words = SharedString::from(format!("+{additions} -{deletions}"));
+            // They give way first: the tabs stay whole.
+            let fits = Split::chat_panel(window, cx).width - TABS_ROOM >= text_width(&words, Type::Meta, window, cx);
+            fits.then(|| line_counts(additions, deletions, cx).into_any_element())
+        });
+        // A terminal in the folder, as the right panel's way to one.
+        let folder = self.folder.read(cx).info.folder.clone();
+        let terminal = heading_button("open-terminal", IconName::Terminal, "Open a terminal here")
+            .on_click(move |_, window, cx| crate::ui::terminal::open_shell(&folder, window, cx));
+        totals.flatten().into_iter().chain([terminal.into_any_element()]).collect()
+    }
+}
+
+impl Render for FilesPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let shown = self.shown(cx);
+        let (kinds, choices): (Vec<Tab>, Vec<Choice>) = self.tabs(cx).into_iter().unzip();
+        let selected = kinds.iter().position(|tab| *tab == shown).unwrap_or_default();
+        let view = cx.weak_entity();
+        let tabs = Tabs::new("panel-tabs", self.tabs_focus.clone(), choices, selected, move |index, window, cx| {
+            let back = view.update(cx, |this, cx| {
+                this.tab = kinds[index];
+                cx.notify();
+                this.work.as_ref().map(|work| work.keys.clone())
+            });
+            // The keys go back to what had them.
+            if let Ok(Some(back)) = back {
+                back(window, cx);
+            }
+        });
         // As tall as the buttons a tab may have at its end, which come and go.
-        let tabs = h_flex()
+        let row = h_flex()
             .flex_none()
             .h(px(28.) + space::S * 2.)
             .px(space::S)
-            .gap_1()
-            .child(
-                Button::new("tab-changes")
-                    .ghost()
-                    .small()
-                    .selected(shown == Tab::Changes)
-                    .tooltip("Changes")
-                    .accessibility_label("Changes")
-                    .child(h_flex().gap_1().child(icon(IconName::GitDiff, IconSize::Md)).children(badge))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tab = Tab::Changes;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("tab-files")
-                    .ghost()
-                    .small()
-                    .selected(shown == Tab::Files)
-                    .tooltip("Files")
-                    .accessibility_label("Files")
-                    .child(icon(IconName::FileTree, IconSize::Md))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tab = Tab::Files;
-                        cx.notify();
-                    })),
-            );
-        // A terminal in the folder, as the right panel's way to one; the app's tab has its own at their place.
-        let folder = self.folder.read(cx).info.folder.clone();
-        let terminal = (shown != Tab::App).then(|| {
-            Button::new("open-terminal")
-                .ghost()
-                .small()
-                .tooltip("Open a terminal here")
-                .accessibility_label("Open a terminal here")
-                .child(icon(IconName::Terminal, IconSize::Md))
-                .on_click(move |_, window, cx| crate::ui::terminal::open_shell(&folder, window, cx))
-        });
-        let tabs = tabs.children(app_tab).child(div().flex_1()).children(app_actions).children(terminal);
-        let app = self.app.as_ref().map(|(app, _)| app.clone());
-        let content = match (shown, app) {
-            (Tab::App, Some(app)) => div().child(app),
-            (Tab::Files, _) => div().px(space::S).pb(space::S).child(self.render_files(cx)),
-            _ => div().px(space::S).pb(space::S).child(self.render_changes(cx)),
+            .gap(space::S)
+            .child(tabs)
+            .child(div().flex_1())
+            .children(self.tab_actions(shown, window, cx));
+        let content = match (shown, &self.app, &self.work) {
+            (Tab::App, Some((app, _)), _) => div().child(app.clone()),
+            (Tab::Checks, _, Some(work)) => {
+                let checks = work.panel.update(cx, |panel, cx| panel.render_checks(cx));
+                div().child(div().size_full().overflow_y_scrollbar().child(checks))
+            }
+            (Tab::Files, ..) => div().px(space::S).pb(space::S).child(self.render_files(cx)),
+            _ => div().px(space::S).pb(space::S).child(self.render_changes(window, cx)),
         };
         v_flex()
             .size_full()
@@ -1342,7 +1439,8 @@ impl Render for FilesPanel {
             .bg(theme.background)
             .border_l_1()
             .border_color(theme.border)
-            .child(tabs)
+            .children(self.work.as_ref().map(|work| div().flex_none().w_full().child(work.panel.clone())))
+            .child(row)
             .child(content.flex_1().min_h_0())
     }
 }
@@ -1543,12 +1641,12 @@ fn syntax_rows(rows: &[Row]) -> Vec<syntax_row::Row<'_>> {
 }
 
 /// Whether `diff` shows line `line` of the file now.
-fn has_line(diff: &ar_repo::diff::FileDiff, line: u32) -> bool {
+fn has_line(diff: &FileDiff, line: u32) -> bool {
     diff.hunks.iter().flat_map(|hunk| &hunk.lines).any(|shown| shown.new_no == Some(line))
 }
 
 /// A changed file as diff rows.
-fn diff_rows(diff: &ar_repo::diff::FileDiff) -> Vec<Row> {
+fn diff_rows(diff: &FileDiff) -> Vec<Row> {
     if diff.is_binary {
         return vec![Row::Note("Binary file")];
     }
@@ -1569,7 +1667,7 @@ fn diff_rows(diff: &ar_repo::diff::FileDiff) -> Vec<Row> {
 }
 
 /// A file as rows: every line, with its changes in place when it changed.
-fn whole_rows(folder: &Path, path: &str, diff: Option<&ar_repo::diff::FileDiff>) -> Vec<Row> {
+fn whole_rows(folder: &Path, path: &str, diff: Option<&FileDiff>) -> Vec<Row> {
     match (files::read(folder, path), diff) {
         (_, Some(diff)) if diff.is_binary => vec![Row::Note("Binary file")],
         (Ok(Contents::Text(text)), Some(diff)) => {

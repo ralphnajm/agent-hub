@@ -368,7 +368,8 @@ impl WorkspaceView {
             return;
         }
         let Some(runner) = self.runners.get(&thread.id).map(|runner| runner.read(cx)) else { return };
-        if runner.quiet_end() {
+        // What it asks stays its chat's entry until it's answered.
+        if runner.quiet_end() || runner.asks_operator() {
             return;
         }
         let ending = runner.turn_ending();

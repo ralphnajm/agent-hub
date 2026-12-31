@@ -259,6 +259,38 @@ impl Tool {
         self.output = Some(output);
     }
 
+    /// The request it waits on an answer to, whichever way that goes to the agent; none for questions from before
+    /// a restart, which wait for the thread to resume.
+    pub fn waiting(&self) -> Option<&PermissionRequest> {
+        match &self.status {
+            ToolStatus::Asking(request) => Some(request),
+            ToolStatus::Held(request) if request.is_posted() && self.asked.is_none() => Some(request),
+            _ => None,
+        }
+    }
+
+    /// Whether it's a question no call waits on ([`PermissionRequest::is_posted`]), unanswered.
+    fn is_posted(&self) -> bool {
+        matches!(self.status, ToolStatus::Held(_)) && self.waiting().is_some()
+    }
+
+    /// Gives up on what it asks or does: its questions stay on record, unanswered.
+    fn cut_short(&mut self) {
+        if let ToolStatus::Asking(request) | ToolStatus::Held(request) = &self.status {
+            self.asked = Asked::unanswered(request);
+        }
+        if matches!(self.status, ToolStatus::Running | ToolStatus::Asking(_) | ToolStatus::Held(_)) {
+            self.status = ToolStatus::Interrupted;
+        }
+    }
+
+    /// Takes the decision made on its questions, which no call waited on: answered it's done, skipped denied.
+    fn take_decision(&mut self) -> Option<Asked> {
+        let (ToolStatus::Held(_), Some(asked)) = (&self.status, &self.asked) else { return None };
+        self.status = if asked.answers.is_some() { ToolStatus::Done } else { ToolStatus::Denied };
+        Some(asked.clone())
+    }
+
     /// The tool's name to show.
     pub fn label(&self) -> &str {
         if self.label.is_empty() { &self.name } else { &self.label }
@@ -276,9 +308,11 @@ pub enum ToolStatus {
     Denied,
     /// The agent stopped, or the app quit, before it finished.
     Interrupted,
-    /// Questions asked before the app quit, which the user still answers (or
-    /// skips): `asked` is `None` while they wait, and holds the decision once
-    /// made. The agent gets it with its resume message, not as a live request.
+    /// Questions no call waits on, which the user still answers (or skips):
+    /// `asked` is `None` while they wait, and holds the decision once made.
+    /// Asked with the app's own tool ([`PermissionRequest::is_posted`]), the
+    /// agent gets it as a message; asked before the app quit, with its resume
+    /// message. Never as a live request.
     Held(PermissionRequest),
 }
 
@@ -489,16 +523,10 @@ impl Transcript {
     }
 
     /// Marks the tool calls still running or waiting as interrupted, a
-    /// subagent's too.
+    /// subagent's too. Questions no call waits on go on waiting.
     fn interrupt(&mut self, hold_questions: bool) {
         fn stop(tool: &mut Tool) {
-            if let ToolStatus::Asking(request) | ToolStatus::Held(request) = &tool.status {
-                // Its questions stay on record, unanswered.
-                tool.asked = Asked::unanswered(request);
-            }
-            if matches!(tool.status, ToolStatus::Running | ToolStatus::Asking(_) | ToolStatus::Held(_)) {
-                tool.status = ToolStatus::Interrupted;
-            }
+            tool.cut_short();
             if let Some(run) = &mut tool.subagent {
                 run.calls.iter_mut().for_each(stop);
             }
@@ -506,6 +534,7 @@ impl Transcript {
         for item in &mut self.items {
             if let Item::Tool(tool) = item {
                 match &tool.status {
+                    _ if tool.is_posted() => {}
                     ToolStatus::Held(_) if hold_questions => {}
                     ToolStatus::Asking(request) if hold_questions && Asked::unanswered(request).is_some() => {
                         tool.status = ToolStatus::Held(request.clone());
@@ -922,25 +951,70 @@ impl Transcript {
 
     /// Ends a stopped turn as [`Self::stopped`] does, with `notice` saying
     /// who stopped it, such as "Stopped by Hubie: pausing all work".
+    /// The first item it changed: a question it closed ([`Self::close_posted`]), or the notice.
     pub fn stopped_with(&mut self, notice: String) -> usize {
         self.busy = false;
         self.interrupt(false);
-        self.push(Item::Notice { text: notice })
+        let closed = self.close_posted();
+        let notice = self.push(Item::Notice { text: notice });
+        closed.unwrap_or(notice)
+    }
+
+    /// Asks `request`, questions no call waits on ([`PermissionRequest::is_posted`]); where they are.
+    pub fn post(&mut self, request: PermissionRequest) -> usize {
+        self.push(Item::Tool(Box::new(Tool {
+            id: request.id.clone(),
+            name: request.tool.clone(),
+            kind: request.kind,
+            summary: request.summary.clone(),
+            output: None,
+            label: "ask_user".to_owned(),
+            server: None,
+            input: request.input.clone(),
+            subagent: None,
+            asked: None,
+            status: ToolStatus::Held(request),
+        })))
+    }
+
+    /// The open questions no call waits on, and where they are.
+    pub fn posted(&self) -> impl Iterator<Item = (usize, &PermissionRequest)> {
+        self.items.iter().enumerate().filter_map(|(index, item)| match item {
+            Item::Tool(tool) if tool.is_posted() => Some((index, tool.waiting()?)),
+            _ => None,
+        })
+    }
+
+    /// Whether the turn that ran last asked such a question, which is still open.
+    pub fn ended_asking(&self) -> bool {
+        let message = self.items.iter().rposition(|item| matches!(item, Item::User { .. }));
+        self.posted().last().is_some_and(|(index, _)| Some(index) > message)
+    }
+
+    /// Closes the open questions no call waits on, unanswered; the first there was.
+    pub fn close_posted(&mut self) -> Option<usize> {
+        let mut first = None;
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if let Item::Tool(tool) = item
+                && tool.is_posted()
+            {
+                tool.cut_short();
+                first = first.or(Some(index));
+            }
+        }
+        first
     }
 
     /// Where the tool call waiting on request `id` is, and the request, if one still waits on it.
     pub fn asking(&self, id: &str) -> Option<(usize, &PermissionRequest)> {
         self.items.iter().enumerate().rev().find_map(|(index, item)| match item {
-            Item::Tool(tool) => match &tool.status {
-                ToolStatus::Asking(request) if request.id == id => Some((index, request)),
-                _ => None,
-            },
+            Item::Tool(tool) => Some((index, tool.waiting().filter(|request| request.id == id)?)),
             _ => None,
         })
     }
 
-    /// Where the questions that wait for the user's answer, from before the
-    /// app restarted, are; and their requests.
+    /// Where the questions no call waits on that wait for an answer are, asked
+    /// with the app's own tool or before the app restarted; and their requests.
     pub fn held_questions(&self) -> impl Iterator<Item = (usize, &PermissionRequest)> {
         self.items.iter().enumerate().filter_map(|(index, item)| match item {
             Item::Tool(tool) => match (&tool.status, &tool.asked) {
@@ -951,9 +1025,15 @@ impl Transcript {
         })
     }
 
+    /// The first questions from before the restart that still wait for the user,
+    /// whose answers the thread resumes with.
+    pub fn first_held(&self) -> Option<usize> {
+        self.held_questions().find(|(_, request)| !request.is_posted()).map(|(index, _)| index)
+    }
+
     /// Whether questions from before the restart still wait for the user.
     pub fn holds_questions(&self) -> bool {
-        self.held_questions().next().is_some()
+        self.first_held().is_some()
     }
 
     /// Where held request `id` is, while it waits.
@@ -981,23 +1061,27 @@ impl Transcript {
     /// Takes the decisions made on held questions, to send them to the
     /// agent: those answered are done, those skipped denied.
     pub fn take_held_decisions(&mut self) -> Vec<Asked> {
-        let mut taken = Vec::new();
-        for item in &mut self.items {
-            let Item::Tool(tool) = item else { continue };
-            let (ToolStatus::Held(_), Some(asked)) = (&tool.status, &tool.asked) else { continue };
-            tool.status = if asked.answers.is_some() { ToolStatus::Done } else { ToolStatus::Denied };
-            taken.push(asked.clone());
-        }
-        taken
+        let taken = self.items.iter_mut().filter_map(|item| match item {
+            Item::Tool(tool) => tool.take_decision(),
+            _ => None,
+        });
+        taken.collect()
     }
 
-    /// Gives up on the held questions, answered or not: they're cut short.
+    /// Takes the decision made on the questions at `index`, as [`Self::take_held_decisions`] does.
+    pub fn take_decision(&mut self, index: usize) -> Option<Asked> {
+        let Some(Item::Tool(tool)) = self.items.get_mut(index) else { return None };
+        tool.take_decision()
+    }
+
+    /// Gives up on the questions held since a restart, answered or not: they're cut short.
     pub fn drop_held(&mut self) {
         for item in &mut self.items {
-            let Item::Tool(tool) = item else { continue };
-            if let ToolStatus::Held(request) = &tool.status {
-                tool.asked = Asked::unanswered(request);
-                tool.status = ToolStatus::Interrupted;
+            if let Item::Tool(tool) = item
+                && matches!(tool.status, ToolStatus::Held(_))
+                && !tool.is_posted()
+            {
+                tool.cut_short();
             }
         }
     }
@@ -1005,10 +1089,7 @@ impl Transcript {
     /// The requests the agent waits on, oldest first.
     pub fn requests(&self) -> impl Iterator<Item = &PermissionRequest> {
         self.items.iter().filter_map(|item| match item {
-            Item::Tool(tool) => match &tool.status {
-                ToolStatus::Asking(request) => Some(request),
-                _ => None,
-            },
+            Item::Tool(tool) => tool.waiting(),
             _ => None,
         })
     }

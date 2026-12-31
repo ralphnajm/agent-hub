@@ -90,7 +90,7 @@ fn step(items: &[Item], index: usize, ended: Option<usize>) -> Option<Step> {
         Item::Agent { text, .. } if ended.is_some() && is_no_reply(text) => Some(Step::Hidden),
         Item::Agent { .. } => ended.filter(|&ended| is_note(items, index, ended)).map(|_| Step::Note),
         Item::Compacted { .. } if folded => Some(Step::Compaction),
-        // Questions held from before a restart wait for an answer.
+        // Questions no call waits on wait for an answer.
         Item::Tool(tool) if ended.is_some() && matches!(tool.status, ToolStatus::Held(_)) => None,
         Item::Thinking { .. } => Some(Step::Thought),
         Item::Tool(tool) => match place(tool) {

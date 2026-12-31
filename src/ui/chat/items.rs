@@ -33,6 +33,7 @@ use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, space};
 use crate::ui::subscriptions::{self, Provider, Spot};
 use crate::ui::syntax;
 use ar_agents::ToolKind;
+use ar_agents::delivery::Origin;
 use ar_agents::transcript::{Activity, Item, NO_REPLY, ToolStatus, is_no_reply};
 use ar_repo::hash;
 
@@ -210,6 +211,8 @@ pub(super) fn hidden(item: &Item) -> bool {
         Item::Notice { text } => text == "New session, from memory",
         // A bot's turn that ends without a reply says so to the app alone.
         Item::Agent { text, .. } => is_no_reply(text),
+        // The answer to its questions, which their own record shows.
+        Item::User { text, origin: Origin::App, .. } => ar_tools::ask_user::is_answer(text),
         _ => false,
     }
 }

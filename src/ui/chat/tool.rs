@@ -257,7 +257,7 @@ fn render_asked(
 ) -> AnyElement {
     let theme = cx.theme();
     let chat = view.read(cx);
-    // Held questions, from before a restart, wait on the user until decided.
+    // Held questions, which no call waits on, wait until decided.
     let held = matches!(tool.status, ToolStatus::Held(_)) && tool.asked.is_none();
     let waiting = match &tool.status {
         ToolStatus::Asking(request) => Some(request.id.clone()),
@@ -266,10 +266,9 @@ fn render_asked(
     };
     let bot = chat.asks_whom(cx);
     let (status, color): (SharedString, _) = match (&tool.status, answers) {
-        (ToolStatus::Asking(_), _) => {
+        _ if waiting.is_some() => {
             (bot.as_ref().map_or_else(|| "Asks you".into(), |bot| format!("Waiting on {bot}").into()), theme.warning)
         }
-        _ if held && bot.is_none() => ("Asks you".into(), theme.warning),
         (_, Some(_)) => ("Answered".into(), theme.muted_foreground),
         (ToolStatus::Denied | ToolStatus::Held(_), None) => ("Skipped".into(), theme.muted_foreground),
         (_, None) => ("Not answered".into(), theme.muted_foreground),

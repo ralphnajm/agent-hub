@@ -23,7 +23,7 @@ use crate::names;
 use crate::projects;
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
-use crate::{bot_create, bot_delete, integrations, repo_checks, settings};
+use crate::{ask_user, bot_create, bot_delete, integrations, repo_checks, settings};
 use ar_agents::mcp::{Server as SessionServer, Transport};
 use ar_agents::{AppTool, PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
@@ -67,7 +67,8 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
     let shown = |title, file| Some(Described::Shown { title, file });
     match names::tool(tool) {
         // `set_plan` is what it was called, in the history of earlier threads.
-        "set_steps" | "set_plan" => Some(Described::Hidden),
+        // The questions of `ask_user` have a card of their own.
+        "set_steps" | "set_plan" | ask_user::TOOL => Some(Described::Hidden),
         "repo_checks_get" => shown("Read the repo's checks", None),
         "repo_checks_set" => shown("Changed the repo's checks", Some(ar_repo::checks::FILE.to_owned())),
         "settings_get" => shown("Read the settings", None),
@@ -358,8 +359,9 @@ impl AppHost {
 }
 
 /// Serves requests from stdin until it closes, as version `version` of the app.
-pub fn serve(workspace: PathBuf, role: ToolRole, host: impl Host, version: &str) -> Result<()> {
-    let server = Server { workspace, role, host, version: version.to_owned() };
+pub fn serve(args: ServerArgs, version: &str) -> Result<()> {
+    let ServerArgs { workspace, role, asks, host } = args;
+    let server = Server { workspace, role, asks, host, version: version.to_owned() };
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         if let Some(response) = server.handle(&line?) {
@@ -370,10 +372,20 @@ pub fn serve(workspace: PathBuf, role: ToolRole, host: impl Host, version: &str)
     Ok(())
 }
 
+/// What the tool server is started with ([`parse_args`]).
+pub struct ServerArgs {
+    pub workspace: PathBuf,
+    pub role: ToolRole,
+    /// Whether the agent is given [`ask_user`], as it has no question tool of its own.
+    pub asks: bool,
+    pub host: AppHost,
+}
+
 /// The arguments `agent-hub --mcp-tools` takes: `--workspace <folder>
-/// --thread <id> [--role agent|bot] [--app <socket>]`.
-pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(PathBuf, ToolRole, AppHost)> {
+/// --thread <id> [--role agent|bot] [--ask-user] [--app <socket>]`.
+pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<ServerArgs> {
     let (mut workspace, mut thread, mut socket, mut role) = (None, None, None, ToolRole::Agent);
+    let mut asks = false;
     let mut args = args;
     while let Some(arg) = args.next() {
         let value = || anyhow!("{} needs a value", arg.to_string_lossy());
@@ -385,21 +397,25 @@ pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(Pat
                 let name = args.next().ok_or_else(value)?;
                 role = ToolRole::parse(&name.to_string_lossy()).context("--role is agent or bot")?;
             }
+            Some("--ask-user") => asks = true,
             _ => bail!("Unknown argument {}", arg.to_string_lossy()),
         }
     }
     let workspace = workspace.context("--workspace is missing")?;
     let app = socket.map(ipc::App::Socket);
-    Ok((workspace, role, AppHost { app, thread: thread.unwrap_or_default(), key: None }))
+    let host = AppHost { app, thread: thread.unwrap_or_default(), key: None };
+    Ok(ServerArgs { workspace, role, asks, host })
 }
 
 /// The server as a session is started with it: this app run again as the
-/// tool server, with the tools of `role`, which run without asking.
+/// tool server, with the tools of `role`, which run without asking, and with
+/// [`ask_user`] when it `asks` with that.
 pub fn server_command(
     program: &Path,
     workspace: &Path,
     thread: &str,
     role: ToolRole,
+    asks: bool,
     socket: Option<&Path>,
 ) -> SessionServer {
     let mut args = vec![
@@ -411,6 +427,9 @@ pub fn server_command(
         "--role".to_owned(),
         role.name().to_owned(),
     ];
+    if asks {
+        args.push("--ask-user".to_owned());
+    }
     if let Some(socket) = socket {
         args.extend(["--app".to_owned(), socket.display().to_string()]);
     }
@@ -516,7 +535,7 @@ pub struct Outcome {
 /// Calls `tool` with `arguments` as a session of `role` would, working in `workspace`
 /// (`agent-hub call` runs this with the bot's key on `host`).
 pub fn call(host: impl Host, workspace: PathBuf, role: ToolRole, tool: &str, arguments: &Value) -> Outcome {
-    let server = Server { workspace, role, host, version: String::new() };
+    let server = Server { workspace, role, asks: false, host, version: String::new() };
     let (raw, refused) = server.run_tool(&json!({ "name": tool, "arguments": arguments }));
     let text = raw["content"]
         .as_array()
@@ -529,6 +548,8 @@ struct Server<H> {
     workspace: PathBuf,
     /// Which task tools it lists.
     role: ToolRole,
+    /// Whether it lists [`ask_user`] too.
+    asks: bool,
     host: H,
     /// The app's version, for the agent.
     version: String,
@@ -548,12 +569,22 @@ impl<H: Host> Server<H> {
         let result = match message.get("method").and_then(Value::as_str) {
             Some("initialize") => initialize(&params, &self.version),
             Some("ping") => json!({}),
-            Some("tools/list") => json!({ "tools": definitions(self.role) }),
+            Some("tools/list") => json!({ "tools": self.tools() }),
             Some("tools/call") => self.call_tool(&params),
             Some(method) => return Some(error(&id, -32601, &format!("Unknown method {method}")).to_string()),
             None => return Some(error(&id, -32600, "Invalid request").to_string()),
         };
         Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string())
+    }
+
+    fn tools(&self) -> Value {
+        let mut tools = definitions(self.role);
+        if let Value::Array(list) = &mut tools
+            && self.asks
+        {
+            list.push(ask_user::definition());
+        }
+        tools
     }
 
     fn call_tool(&self, params: &Value) -> Value {
@@ -593,7 +624,8 @@ impl<H: Host> Server<H> {
                 Ok(usage::report(&self.host.usage(), now))
             }
             Some(tool)
-                if self.role.tools().contains(&tool)
+                if (self.asks && tool == ask_user::TOOL)
+                    || self.role.tools().contains(&tool)
                     || documents::NAMES.contains(&tool)
                     || projects::NAMES.contains(&tool)
                     || [bot_create::TOOL, bot_delete::TOOL].contains(&tool)
@@ -948,6 +980,7 @@ mod tests {
         let server = Server {
             workspace: repo.clone(),
             role: ToolRole::Agent,
+            asks: false,
             host: AppHost { app: Some(ipc::App::Socket(socket)), thread: session.id.clone(), key: None },
             version: "1.0".into(),
         };
@@ -1026,6 +1059,7 @@ mod tests {
             let server = Server {
                 workspace: dir.path().into(),
                 role,
+                asks: false,
                 host: host(ipc::App::Socket(socket.clone())),
                 version: String::new(),
             };
@@ -1061,6 +1095,7 @@ mod tests {
         let server = Server {
             workspace: PathBuf::from("/"),
             role: ToolRole::Agent,
+            asks: false,
             host: FakeHost::default(),
             version: "1.0".into(),
         };
@@ -1080,6 +1115,14 @@ mod tests {
             (r#"bot_create {"name":"Scout"}"#.to_owned(), false)
         );
         assert!(call(&server, "task_start", &json!({"id": "t1"})).1);
+        // Only an agent with no question tool of its own has this one.
+        assert!(call(&server, ask_user::TOOL, &json!({})).1);
+        let asks = Server { asks: true, ..server };
+        assert_eq!(call(&asks, ask_user::TOOL, &json!({})), ("ask_user {}".to_owned(), false));
+        let tools = asks.tools();
+        let tools = tools.as_array().unwrap();
+        assert_eq!((tools.len(), &tools[names.len()]["name"]), (names.len() + 1, &json!(ask_user::TOOL)));
+        assert_eq!(ar_agents::ASK_USER, format!("mcp__{SERVER_NAME}__{}", ask_user::TOOL));
     }
 
     #[test]
@@ -1095,6 +1138,7 @@ mod tests {
         let server = Server {
             version: "1.0".into(),
             role: ToolRole::Agent,
+            asks: false,
             workspace: PathBuf::from("/nowhere"),
             host: FakeHost { folder: Some(root.clone()), ..FakeHost::default() },
         };
@@ -1191,16 +1235,17 @@ mod tests {
     fn reads_its_arguments_and_makes_its_command() {
         let args = ["--workspace", "/w", "--thread", "t1", "--role", "bot", "--app", "/run/a.sock"]
             .map(std::ffi::OsString::from);
-        let (workspace, role, host) = parse_args(args.into_iter()).unwrap();
+        let ServerArgs { workspace, role, asks, host } = parse_args(args.into_iter()).unwrap();
+        assert!(!asks);
         let Some(ipc::App::Socket(socket)) = host.app else { panic!("no socket") };
         assert_eq!(
             (workspace, role, host.thread, socket),
             (PathBuf::from("/w"), ToolRole::Bot, "t1".into(), PathBuf::from("/run/a.sock"))
         );
         assert!(parse_args(["--thread", "t"].map(std::ffi::OsString::from).into_iter()).is_err());
-        let command = server_command(Path::new("/bin/ar"), Path::new("/w"), "t1", ToolRole::Agent, None);
+        let command = server_command(Path::new("/bin/ar"), Path::new("/w"), "t1", ToolRole::Agent, true, None);
         let Transport::Stdio { command, args, .. } = command.transport else { panic!("not a program") };
         assert_eq!(command, "/bin/ar");
-        assert_eq!(args, ["--mcp-tools", "--workspace", "/w", "--thread", "t1", "--role", "agent"]);
+        assert_eq!(args, ["--mcp-tools", "--workspace", "/w", "--thread", "t1", "--role", "agent", "--ask-user"]);
     }
 }

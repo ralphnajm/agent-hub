@@ -111,6 +111,8 @@ impl ChatView {
         }
         let found = self.find_item() == Some(index);
         let block = match item {
+            // An answer to the agent's questions, which their record shows.
+            Item::User { .. } if hidden(item) => return None,
             // What the user wrote elsewhere, such as a comment on a review: the agent has it, the chat doesn't show it.
             Item::User { origin: Origin::Quiet | Origin::ReviewComment { .. }, .. } => return None,
             Item::User { text, origin, .. } if AppPrompt::of(text, *origin).is_some() => Block::Mark,

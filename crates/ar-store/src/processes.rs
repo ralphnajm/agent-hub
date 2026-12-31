@@ -448,8 +448,16 @@ pub struct Held {
 /// The changes to processes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessAction {
-    /// Starts `command` in `folder` for thread `thread`: a new process, `p<n>`.
-    Start { thread: String, command: String, folder: PathBuf, name: Option<String>, env: Vec<(String, String)> },
+    /// Starts `command` in `folder` for thread `thread`: a new process, `p<n>`. With `wake`, the
+    /// thread's agent is told when it ends.
+    Start {
+        thread: String,
+        command: String,
+        folder: PathBuf,
+        name: Option<String>,
+        env: Vec<(String, String)>,
+        wake: bool,
+    },
     /// Starts `command` as [`Self::Start`] does, to tell the thread's agent when it ends.
     Background { thread: String, command: String, folder: PathBuf, shell: Vec<String> },
     /// The command `id` ([`reserve`]) runs on as process `pid`, while the turn that called it waits.
@@ -520,7 +528,7 @@ impl Action for ProcessAction {
         let by_connector = matches!(&actor, Actor::Connector { name } if name == CONNECTOR);
         let by_app = matches!(actor, Actor::Operator | Actor::App);
         match self {
-            Self::Start { thread, command, folder, name, env } => {
+            Self::Start { thread, command, folder, name, env, wake } => {
                 may_start(&actor, thread)?;
                 let spec = StartSpec {
                     thread: thread.clone(),
@@ -530,7 +538,7 @@ impl Action for ProcessAction {
                     env: env.clone(),
                     by: who(&actor),
                     script: None,
-                    wake: None,
+                    wake: wake.then(Wake::default),
                     app: None,
                 };
                 start_in(tx, spec)?;
@@ -1069,6 +1077,7 @@ mod tests {
             folder: PathBuf::from("/work/app"),
             name: None,
             env: vec![("PORT".into(), "3000".into())],
+            wake: false,
         };
         let applied = hub.apply(actor, &action)?;
         let id = applied.changes.changes.iter().find(|change| change.kind == Process::KIND).unwrap().id.clone();
@@ -1316,10 +1325,29 @@ mod tests {
             assert_eq!(pending(&hub).contains(&id), told);
         }
 
+        // One started as any process is, whose agent asked to be told.
+        let wakes = |name: &str, wake| ProcessAction::Start {
+            thread: "t".into(),
+            command: "make".into(),
+            folder: PathBuf::from("/work/app"),
+            name: Some(name.into()),
+            env: Vec::new(),
+            wake,
+        };
+        for wake in [false, true] {
+            hub.apply(&agent, &wakes("build", wake)).unwrap();
+            let id = hub.read(all).unwrap().last().unwrap().id.clone();
+            assert_eq!(hub.read(|read| awaited(read, "t")).unwrap(), wake || pending(&hub) == ["p3"]);
+            ended(&hub, &id);
+            assert_eq!(pending(&hub).contains(&id), wake);
+            hub.apply(&Actor::App, &ProcessAction::Told { id: id.clone(), run: 1 }).unwrap();
+            assert!(!pending(&hub).contains(&id));
+        }
+
         // Quitting leaves it to be told of at the next start; a thread done has nobody to tell.
         hub.apply(&agent, &background).unwrap();
         hub.apply(&Actor::App, &ProcessAction::AppQuit).unwrap();
-        assert_eq!(pending(&hub), ["p3", "p4"]);
+        assert_eq!(pending(&hub), ["p3", "p6"]);
         hub.apply(&Actor::App, &ProcessAction::StopThread { thread: "t".into(), why: Stopped::ThreadDone }).unwrap();
         assert_eq!(pending(&hub), Vec::<String>::new());
 

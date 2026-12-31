@@ -206,9 +206,7 @@ impl WorkspaceView {
         let Some(runner) = self.runners.get(&thread.id).map(|runner| runner.read(cx)) else {
             return state_word(self.thread_state(meta, cx));
         };
-        if runner.transcript.items.iter().rev().take(5).any(|item| {
-            matches!(item, Item::Tool(tool) if matches!(tool.status, ar_agents::transcript::ToolStatus::Asking(_)))
-        }) {
+        if runner.transcript.requests().next().is_some() {
             return "asking";
         }
         if runner.in_background() {
@@ -447,6 +445,12 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Vec<String> {
         let (event, said, pause) = match event {
+            // It ended to wait for an answer: they were told of the question, and hear of the turn that has it.
+            ThreadEvent::TurnEnded { .. }
+                if self.runners.get(&thread.id).is_some_and(|runner| runner.read(cx).transcript.ended_asking()) =>
+            {
+                return Vec::new();
+            }
             ThreadEvent::TurnEnded { more_waiting: false, last_reply, .. } => {
                 (WatchEvent::TurnEnd, last_reply.clone(), None)
             }

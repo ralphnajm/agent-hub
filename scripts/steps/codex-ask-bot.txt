@@ -1,0 +1,42 @@
+# What Codex asks in the thread of a bot's worker, with Agent Hub's question tool, goes to the bot and never to the user.
+# The worker's turn ends meanwhile, which isn't told as having stopped. After a restart the bot isn't asked again, and
+# answers with thread_answer, once.
+# setup: "$ROOT/scripts/ui-agents.py" hub claude codex --stand-in
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click Conversations
+text Start a chat
+click Watcher
+text Message Watcher
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Pick a colour\", \"purpose\": \"hubtool ask_user {\\\"questions\\\":[{\\\"question\\\":\\\"Which colour?\\\",\\\"options\\\":[{\\\"label\\\":\\\"Red\\\"},{\\\"label\\\":\\\"Blue\\\"}]}]}\", \"repo\": \"$REPO\", \"assignee\": \"bot:watcher\", \"agent\": \"codex\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+within 15 log Asked the bot what its thread asks
+within 28 item A thread working for you waits on you.
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'codex' AND json_extract(body, '$.state') = 'idle' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND json_extract(body, '$.what.type') = 'asks' => 0
+nolog Desktop notification
+click Tickets
+text Display options
+click All tickets
+click AH-1 Pick a colour
+click Ticket options
+click View worker chat
+text Works for Watcher
+notext Your own answer
+settled
+shot waiting
+restart
+# Nothing to wait for: this checks that the bot isn't asked again as the thread is loaded.
+wait 3000
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND body LIKE '%A thread working for you waits on you.%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices') IS NOT NULL => 0
+sh python3 scripts/mcp-call.py "hello watcher" thread_answer "{\"thread\": \"@Task AH-1: Pick a colour\", \"request\": \"$(python3 -c "import os, sqlite3; print(sqlite3.connect('file:' + os.environ['HUB'] + '?mode=ro', uri=True).execute(\"SELECT json_extract(body, '$.status.held.id') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.held') IS NOT NULL\").fetchone()[0])")\", \"answers\": [[\"Blue\"]]}" 'Answered: request ask-'
+item OK: Your questions were answered: - Which colour? Picked: Blue Carry on with that.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.held') IS NOT NULL => 0
+nolog Desktop notification
+# Only now has the worker stopped without completing its ticket.
+within 28 item The agent on AH-1 (Pick a colour) stopped without completing it
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND body LIKE '%stopped without completing it%' => 1

@@ -89,6 +89,14 @@ impl WorkspaceView {
         };
         let (request, live) = match &tool.status {
             ToolStatus::Asking(request) => (request, true),
+            // No call waits on them: told of once, also over a restart.
+            ToolStatus::Held(request) if tool.waiting().is_some() => {
+                if runner.is_routed(&request.id) {
+                    requests.insert(at, request.id.clone());
+                    return;
+                }
+                (request, true)
+            }
             // Questions from before a restart, which the operator still answers.
             ToolStatus::Held(request) if tool.asked.is_none() && runner.works_for().is_none() => (request, false),
             _ => {
@@ -136,6 +144,9 @@ impl WorkspaceView {
             }
             Routed::Operator => {
                 self.tell_asked(thread, request, cx);
+                if request.is_posted() {
+                    runner.update(cx, |runner, cx| runner.route(request.id.clone(), cx));
+                }
                 None
             }
         };

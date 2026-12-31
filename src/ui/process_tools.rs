@@ -94,9 +94,9 @@ impl WorkspaceView {
         let hub = data::hub(cx);
         let refused = |err: ar_data::Error| err.to_string();
         match call {
-            Call::Start { command, folder: asked, name, env } => {
+            Call::Start { command, folder: asked, name, env, wake } => {
                 let folder = tools::folder_of(asked.as_deref(), folder).map_err(|err| format!("{err:#}"))?;
-                let action = ProcessAction::Start { thread: thread.to_owned(), command, folder, name, env };
+                let action = ProcessAction::Start { thread: thread.to_owned(), command, folder, name, env, wake };
                 let applied = hub.apply(&actor, &action).map_err(refused)?;
                 let id = applied
                     .changes

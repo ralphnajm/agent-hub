@@ -102,6 +102,9 @@ impl Entry<'_> {
                 let asked = asked(tool);
                 let Some((line, result)) = tier.tool else { return asked };
                 let outcome = match tool.status {
+                    _ if matches!(tool.status, ToolStatus::Held(_)) && tool.waiting().is_some() => {
+                        " (still open: the answer comes as a message)"
+                    }
                     ToolStatus::Failed => " (failed)",
                     ToolStatus::Denied => " (denied)",
                     ToolStatus::Interrupted | ToolStatus::Running | ToolStatus::Asking(_) | ToolStatus::Held(_) => {

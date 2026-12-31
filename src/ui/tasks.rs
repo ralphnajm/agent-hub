@@ -24,6 +24,7 @@ use ar_tasks::{
     Actor, AgentChange, Applied, FileStore, Op, PullRequestId, Role, Status, TaskId, ThreadRef,
     participants::task_party,
 };
+use ar_tools::ask_user;
 use ar_tools::tasks::{self as task_tools, Call};
 
 /// A usage limit pausing a thread ([`WorkspaceView::limit_pause`]).
@@ -746,6 +747,11 @@ impl WorkspaceView {
         // Settings and integrations are the app's own, open to every agent.
         if ar_tools::settings::NAMES.contains(&tool) || ar_tools::integrations::NAMES.contains(&tool) {
             return self.app_tool(&caller, tool, arguments, cx);
+        }
+        if tool == ask_user::TOOL {
+            let questions = ask_user::parse(arguments).map_err(|err| format!("{err:#}"))?;
+            runner.clone().update(cx, |runner, cx| runner.ask_user(questions, cx))?;
+            return Ok(ask_user::ASKED.to_owned());
         }
         if tool == ar_tools::app_usage::TOOL {
             self.bot_of_thread(thread).ok_or("Only bots see how the app is used")?;

@@ -125,6 +125,7 @@ mod tests {
             retry: None,
             participants: ar_store::threads::Participants::default(),
             first_start: None,
+            open_questions: None,
         }
     }
 

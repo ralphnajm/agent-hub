@@ -41,7 +41,8 @@ pub enum ThreadEvent {
     Corresponding,
     /// The agent finished its turn; `more_waiting` when another message
     /// for it goes next, and `background` when work it started still runs
-    /// (it goes on by itself when that ends): either way its work goes on.
+    /// (it goes on by itself when that ends) or a question it asked waits for
+    /// an answer (which it goes on with): in each case its work goes on.
     TurnEnded { last_reply: Option<String>, more_waiting: bool, background: bool },
     /// The turn ended with an error, or the session couldn't start.
     Failed { error: String },

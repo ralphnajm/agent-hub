@@ -182,7 +182,8 @@ pub fn facts(
         || meta.resume_on_start
         || meta.background
         || meta.paused.is_some()
-        || meta.retry.is_some();
+        || meta.retry.is_some()
+        || meta.open_questions.is_some();
     let busy = working
         || !queue.items.is_empty()
         || queue.notices.is_some()

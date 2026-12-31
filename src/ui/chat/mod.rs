@@ -600,14 +600,14 @@ impl ChatView {
     }
 
     /// Shows what its agent waits on the operator for, as [`Self::show_operator_request`] does, but
-    /// leaves the keys where they are. Questions from before a restart that were put away come back.
+    /// leaves the keys where they are. Questions no call waits on that were put away come back.
     pub fn show_asked(&mut self, cx: &mut Context<Self>) {
         let had = self.refocus_input;
         self.show_operator_request(cx);
         self.refocus_input = had;
         let transcript = &self.runner.read(cx).transcript;
         let held = transcript.held_questions().next().map(|(_, request)| request.id.clone());
-        if let Some(held) = held.filter(|_| transcript.requests().next().is_none()) {
+        if let Some(held) = held.filter(|held| transcript.requests().all(|request| request.id == *held)) {
             self.put_away.remove(&held);
             self.scroller.update(cx, MessageScrollerState::scroll_to_end);
             cx.notify();

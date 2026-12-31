@@ -95,6 +95,8 @@ pub enum Call {
         folder: Option<String>,
         name: Option<String>,
         env: Vec<(String, String)>,
+        /// Whether the caller is told when it ends.
+        wake: bool,
     },
     List {
         all: bool,
@@ -137,6 +139,10 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 folder: text("folder").map(str::to_owned),
                 name: text("name").map(str::to_owned),
                 env,
+                wake: match arguments.get("wake") {
+                    None | Some(Value::Null) => false,
+                    Some(wake) => wake.as_bool().context("wake is true or false")?,
+                },
             })
         }
         "process_list" => Ok(Call::List { all: arguments.get("all").and_then(Value::as_bool).unwrap_or(false) }),
@@ -164,6 +170,9 @@ pub fn folder_of(asked: Option<&str>, caller: &Path) -> Result<std::path::PathBu
 
 /// What `process_start` answers once process `process` is asked for.
 pub fn started(process: &Process) -> String {
+    if process.wake.is_some() {
+        return in_background(process);
+    }
     format!(
         "Started {id} ({command}) in {folder}. Agent Hub runs it in a terminal of its own and shows it to the user \
          beside this conversation; it runs until it's stopped (process_stop), this thread is done, or Agent Hub \
@@ -230,7 +239,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "process_start",
-            "description": "Starts a command that keeps running after your turn, such as a dev server, a file watcher or a local stack (docker compose up), as a process Agent Hub owns: it runs in a terminal of its own, the user sees it beside this conversation with its output and the local address it shows, and can open, stop or restart it. Use it, not a background shell job (&, nohup, a background Bash), for anything that should outlive your turn; run commands that finish on their own as usual. It's stopped when this thread is done or deleted, and when Agent Hub quits. Answers with its id (such as p3); read its output, and whether it started, with process_logs.",
+            "description": "Starts a command that keeps running after your turn, such as a dev server, a file watcher or a local stack (docker compose up), as a process Agent Hub owns: it runs in a terminal of its own, the user sees it beside this conversation with its output and the local address it shows, and can open, stop or restart it. Use it, not a background shell job (&, nohup, a background Bash), for anything that should outlive your turn; run commands that finish soon as usual. It's stopped when this thread is done or deleted, and when Agent Hub quits. For a command that ends by itself but takes too long to wait for (a build, a full test run, a deploy), set wake: you get a message when it ends, with its last lines, so end your turn instead of waiting or checking on it. Answers with its id (such as p3); read its output, and whether it started, with process_logs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -238,6 +247,7 @@ pub fn definitions() -> Vec<Value> {
                     "folder": { "type": "string", "description": "Where to run it: absolute, or relative to the folder you work in. The folder you work in when left out." },
                     "name": { "type": "string", "description": "A short name for it the user sees, such as web or api. Its command when left out." },
                     "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Environment variables to set for it, such as {\"PORT\": \"3001\"}, over Agent Hub's own environment. Not for secrets: they're kept with the process." },
+                    "wake": { "type": "boolean", "description": "Whether you get a message when it ends, once, with how it ended and its last lines, also if someone stops it or Agent Hub quits. For a command that ends by itself; leave it out for a server or watcher. Leave it out too if your own shell tool can run a command in the background and tell you when it ends." },
                 },
                 "required": ["command"],
             },
@@ -317,8 +327,12 @@ mod tests {
         )
         .unwrap();
         let env = vec![("DEBUG".to_owned(), "true".to_owned()), ("PORT".to_owned(), "3001".to_owned())];
-        let expected = Call::Start { command: "npm run dev".into(), folder: None, name: Some("web".into()), env };
+        let expected =
+            Call::Start { command: "npm run dev".into(), folder: None, name: Some("web".into()), env, wake: false };
         assert_eq!(start, expected);
+        let wakes = parse("process_start", &json!({ "command": "make", "wake": true })).unwrap();
+        assert!(matches!(wakes, Call::Start { wake: true, .. }));
+        assert!(parse("process_start", &json!({ "command": "make", "wake": "yes" })).is_err());
         assert!(parse("process_start", &json!({})).is_err());
         assert!(parse("process_start", &json!({ "command": "x", "env": ["PORT=1"] })).is_err());
         assert_eq!(

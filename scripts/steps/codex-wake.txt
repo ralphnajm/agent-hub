@@ -1,0 +1,49 @@
+# A command Codex starts with process_start and `wake` tells it when it ends, once, with its last lines: while it's idle,
+# while it's in a turn, and when Agent Hub quit meanwhile. One started without `wake` doesn't.
+# setup: "$ROOT/scripts/ui-agents.py" codex claude
+text Message Codex
+click 835 444
+type hubtool process_start {"command":"until test -e $HOME/go; do sleep 0.1; done; echo build done","name":"build","wake":true}
+key Return
+item Hub: Running in the background as p1.
+within 15 entity process id=p1 name=build status=running
+entity thread agent=codex state=idle
+shot running
+sh touch "$HOME/go"
+within 15 item OK: Your background command p1 ended: Exited (0)
+item build done
+entity thread agent=codex state=idle
+sql SELECT count(*) FROM entities WHERE kind = 'process' AND json_extract(body, '$.notice') => 0
+settled
+shot told
+# In a turn as it ends: it's told, and once.
+click Message Codex
+type slowly hubtool process_start {"command":"sleep 1; echo second done; exit 3","wake":true}
+key Return
+item Hub: Running step 1.
+within 15 entity process id=p2 status=exited exit_code=3
+within 40 item OK: Your background command p2 ended: Exited (3)
+within 40 entity thread agent=codex state=idle
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'user' AND body LIKE '%command p2 ended%' => 1
+# A server isn't news as it ends.
+click Message Codex
+type hubtool process_start {"command":"echo served"}
+key Return
+item Hub: Started p3
+within 15 entity process id=p3 status=exited
+# The app quits while one runs: it stops, and Codex hears of it at the next start.
+click Message Codex
+type hubtool process_start {"command":"echo half; sleep 612","wake":true}
+key Return
+within 15 file data/agent-hub/processes/p4.log half
+item Hub: Running in the background as p4.
+entity thread agent=codex state=idle
+restart
+within 30 item OK: Your background command p4 ended: Stopped when Agent Hub quit
+within 15 entity thread agent=codex state=idle
+sh ! pgrep -f "^sleep 612"
+restart
+# Nothing to wait for: this checks that nothing is told again.
+wait 3000
+sql SELECT group_concat(n) FROM (SELECT count(*) AS n FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'user' AND body LIKE '%Your background command p%' GROUP BY substr(json_extract(body, '$.text'), 1, 27)) => 1,1,1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%p3 ended%' => 0

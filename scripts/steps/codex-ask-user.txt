@@ -1,0 +1,120 @@
+# Codex has no question tool of its own, so it asks with Agent Hub's: the card takes the message box's place, the turn
+# ends, and the answer goes to it as a message once it comes, which the chat shows in the question's record alone. The
+# question waits through a restart, is one entry of the inbox and is told once. Skipped, Codex hears that too; a message
+# in its place, Stop and Done close it, and with a deleted chat it's gone.
+# setup: "$ROOT/scripts/ui-agents.py" codex claude
+text Message Codex
+click 835 444
+type hubtool ask_user {"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red"},{"label":"Blue","description":"As now"}]},{"question":"Which platforms?","options":[{"label":"Linux"},{"label":"macOS"}],"multiple":true}]}
+key Return
+item Hub: Asked. Nothing waits for the answer here: end your turn now.
+text Your own answer
+entity thread agent=codex state=idle
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.held.tool') = 'mcp__agent-hub__ask_user' => 1
+settled
+shot asked
+# Looking at it, there's nothing to tell; the entry is there, read, and the turn's end doesn't take it over.
+sql SELECT group_concat(json_extract(body, '$.what.type') || json_extract(body, '$.unread')) FROM entities WHERE kind = 'inbox_entry' => asks0
+# Over a restart it waits with what's picked so far, and nobody is told again.
+key 2 Return
+text Send
+key 1
+sql SELECT json_extract(body, '$.draft.answering.answers[1].picked[0]') FROM entities WHERE kind = 'thread_draft' => 0
+restart
+text Send
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.held.tool') = 'mcp__agent-hub__ask_user' => 1
+sql SELECT group_concat(json_extract(body, '$.what.type') || json_extract(body, '$.unread')) FROM entities WHERE kind = 'inbox_entry' => asks0
+nolog Desktop notification
+settled
+shot restarted
+# Put away to write something, and back.
+key Escape
+text Message Codex
+click Answer
+text Send
+click Send
+item OK: Your questions were answered: - Which colour? Picked: Blue - Which platforms? Picked: Linux Carry on with that.
+text Message Codex
+sql SELECT json_extract(body, '$.status') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.asked') IS NOT NULL ORDER BY idx DESC LIMIT 1 => done
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'user' AND body LIKE '%Your questions were answered%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND (json_extract(body, '$.unread') OR json_array_length(body, '$.waits') > 0) => 0
+entity thread agent=codex state=idle
+settled
+shot answered
+# Skipped: it hears so.
+click Message Codex
+type hubtool ask_user {"questions":[{"question":"Which door?","options":[{"label":"Front"},{"label":"Back"}]}]}
+key Return
+text Your own answer
+entity thread agent=codex state=idle
+click Skip
+item OK: Your questions were skipped, without an answer: - Which door?
+sql SELECT json_extract(body, '$.status') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.asked') IS NOT NULL ORDER BY idx DESC LIMIT 1 => denied
+# A message of the user's takes the answer's place.
+click Message Codex
+type hubtool ask_user {"questions":[{"question":"Which window?","options":[{"label":"Left"},{"label":"Right"}]}]}
+key Return
+text Your own answer
+entity thread agent=codex state=idle
+key Escape
+click Message Codex
+type neither of them
+key Return
+item OK: neither of them
+notext Your own answer
+sql SELECT json_extract(body, '$.status') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.asked') IS NOT NULL ORDER BY idx DESC LIMIT 1 => interrupted
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.held') IS NOT NULL => 0
+entity thread agent=codex state=idle
+settled
+shot in-its-place
+# Asked in a chat that isn't on screen: one entry and one notification, also once its turn ended.
+click Start a chat
+text Message Codex
+click 835 444
+type second chat
+key Return
+item OK: second chat
+click Start a chat
+text Message Codex
+click 835 444
+type third chat
+key Return
+item OK: third chat
+sh python3 scripts/mcp-call.py "third chat" thread_send '{"thread": "@second chat", "message": "hubtool ask_user {\"questions\":[{\"question\":\"Which roof?\",\"options\":[{\"label\":\"Flat\"},{\"label\":\"Steep\"}]}]}", "reply": false}' 'Sent to thread'
+within 10 log Desktop notification: second chat: Asks you: Which roof?
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'second chat' AND json_extract(body, '$.state') = 'idle' => 1
+text Inbox, 1 unread
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND json_extract(body, '$.what.type') = 'asks' AND json_extract(body, '$.unread') => 1
+sh test "$(cat "$XDG"/state/agent-hub/logs/* | grep -c "Desktop notification: second chat")" = 1
+click Inbox, 1 unread
+click second chat, unread
+text Your own answer
+settled
+shot inbox
+# Stop, while its turn still runs, closes the question.
+click Conversations
+click third chat
+text Message Codex
+click Message Codex
+type slowly hubtool ask_user {"questions":[{"question":"Which gate?","options":[{"label":"Iron"},{"label":"Wood"}]}]}
+key Return
+text Your own answer
+item Hub: Asked. step 1.
+sh python3 scripts/mcp-call.py "second chat" thread_stop '{"thread": "@third chat"}'
+notext Your own answer
+sql SELECT json_extract(body, '$.status') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.asked') IS NOT NULL ORDER BY idx DESC LIMIT 1 => interrupted
+entity thread "title=third chat" state=idle
+settled
+shot stopped
+# Deleted with its question open: the chat, its question and its entry are gone.
+rclick second chat
+text Delete
+key Up Return
+text Delete this chat?
+key Tab Return
+notext Delete this chat?
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.held') IS NOT NULL => 0
+notext Inbox, 1 unread
+restart
+text Conversations
+nolog panicked

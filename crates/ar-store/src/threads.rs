@@ -83,6 +83,20 @@ pub struct ThreadMeta {
     /// goes on as decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_start: Option<FirstStart>,
+    /// The questions its agent asked and left, ending its turn: loaded at each
+    /// start, as they still wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_questions: Option<OpenQuestions>,
+}
+
+/// Questions of a thread that no call of its agent waits on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenQuestions {
+    /// The place in the conversation of the first.
+    pub at: usize,
+    /// The requests, by id, that whom they ask was told of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<String>,
 }
 
 /// Where a thread's title came from, which decides what may replace it.
@@ -804,6 +818,7 @@ mod tests {
             retry: None,
             participants: Participants::default(),
             first_start: None,
+            open_questions: None,
         }
     }
 

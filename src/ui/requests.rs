@@ -16,7 +16,7 @@ use super::workspace::WorkspaceView;
 use crate::runner::ThreadRunner;
 use ar_agents::decision::Decision;
 use ar_agents::delivery::{BotNotice, NoticeKind, Origin, WorkerRequest};
-use ar_agents::transcript::{Item, ToolStatus};
+use ar_agents::transcript::Item;
 use ar_agents::{PermissionMode, PermissionRequest};
 use ar_store::bots::Bot;
 use ar_tasks::inbox::What;
@@ -85,7 +85,7 @@ impl WorkspaceView {
             .rposition(|item| {
                 matches!(
                     item,
-                    Item::Tool(tool) if matches!(&tool.status, ToolStatus::Asking(ask) if ask.id == request.id)
+                    Item::Tool(tool) if tool.waiting().is_some_and(|ask| ask.id == request.id)
                 )
             })
             .map(|index| WorkerRequest {

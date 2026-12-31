@@ -52,13 +52,10 @@ impl ChatView {
             return None;
         }
         let runner = self.runner.read(cx);
-        // Questions held from before a restart come after any live ones; Escape puts them away.
-        let held = runner
-            .transcript
-            .held_questions()
-            .map(|(_, request)| request)
-            .filter(|request| !self.put_away.contains(&request.id));
-        runner.transcript.requests().chain(held).find_map(|request| {
+        // Questions held from before a restart come after any others. Escape puts away those no call waits on.
+        let held = runner.transcript.held_questions().map(|(_, request)| request);
+        let waiting = runner.transcript.requests().chain(held).filter(|request| !self.put_away.contains(&request.id));
+        waiting.into_iter().find_map(|request| {
             let Some(Prompt::Questions { questions }) = &request.prompt else { return None };
             if questions.is_empty() {
                 return None;
@@ -289,7 +286,7 @@ impl ChatView {
         self.runner.update(cx, |runner, cx| runner.answer(index, false, cx));
     }
 
-    /// Escape: puts held questions (from before a restart) away to write a
+    /// Escape: puts held questions (which no call waits on) away to write a
     /// message first, their card offering to answer them; any other it skips.
     /// Open from the inbox, they stay as they are, and Escape goes back to its list.
     fn escape_questions(&mut self, cx: &mut Context<Self>) {

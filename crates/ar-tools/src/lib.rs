@@ -3,6 +3,7 @@
 //! gateway to the user's own MCP servers (`agent-hub --mcp-gateway`).
 
 pub mod app_usage;
+pub mod ask_user;
 pub mod bot_create;
 pub mod bot_delete;
 pub mod bot_settings;

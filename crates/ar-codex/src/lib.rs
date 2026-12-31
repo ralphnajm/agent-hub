@@ -66,6 +66,11 @@ impl Adapter for CodexAdapter {
         true
     }
 
+    /// Its own is for its plan mode, which the app doesn't use.
+    fn asks_questions(&self) -> bool {
+        false
+    }
+
     /// Astra when asked for the strongest; else none, so Codex runs its own
     /// recommended model at its default effort.
     fn ticket_model(&self, strongest: bool) -> Option<String> {

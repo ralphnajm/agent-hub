@@ -1303,8 +1303,16 @@ impl WorkspaceView {
         let meta = self.workspace.thread(repo, id).cloned()?;
         // Its newest items; earlier ones come as the chat scrolls up to them.
         let started = std::time::Instant::now();
+        // As far back as its first open question.
+        let open = meta.open_questions.as_ref().map(|open| open.at);
         let (offset, items) = data::database()
-            .read(|read| thread_data::transcript_tail(read, id, TRANSCRIPT_PAGE))
+            .read(|read| {
+                let asked = match open {
+                    Some(at) => thread_data::transcript_len(read, id)?.saturating_sub(at),
+                    None => 0,
+                };
+                thread_data::transcript_tail(read, id, TRANSCRIPT_PAGE.max(asked))
+            })
             .unwrap_or_else(|err| {
                 tracing::error!("Could not read the thread {id}: {err}");
                 (0, Vec::new())
@@ -1379,6 +1387,8 @@ impl WorkspaceView {
         self.subscriptions.insert(id.clone(), subscriptions);
         self.runners.insert(id, runner.clone());
         self.follow_task_party(&runner, cx);
+        // Followed again from here: what its agent asked before the app started may still wait.
+        runner.update(cx, |runner, cx| runner.follow_open_questions(cx));
         runner
     }
 
@@ -2354,6 +2364,10 @@ impl Render for WorkspaceView {
 /// that wait to try again. Its agent
 /// must be on, or Agent Hub's own to take over.
 fn waits_at_start(thread: &ThreadMeta, enabled: &[AgentKind], queued: impl FnOnce() -> bool) -> bool {
+    // What its agent asked waits for an answer, whichever agent that was.
+    if thread.open_questions.is_some() && !thread.resume_on_start && thread.state != ThreadState::Done {
+        return true;
+    }
     !thread.resume_on_start
         && !matches!(thread.state, ThreadState::Failed | ThreadState::Done)
         && (enabled.contains(&thread.agent) || enabled.contains(&AgentKind::Hub))
@@ -2496,6 +2510,7 @@ mod tests {
             retry: None,
             participants: Participants::default(),
             first_start: None,
+            open_questions: None,
         }
     }
 

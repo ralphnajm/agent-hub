@@ -34,6 +34,9 @@ time, as with Codex: another that resumes it is refused. Each `turn/start` plays
     calltool <server> <tool> <text>   calls that tool with `{"text": <text>}` through
                     the gateway (`tool_call`), asking first as Codex does, with an
                     elicitation about the gateway's own tool: the reply "Called: <answer>"
+    hubtool <tool> <arguments>   calls that tool of Agent Hub's own server, started as the
+                    thread's settings say, with the arguments (JSON, whatever follows it): the reply "Hub: <answer>"; with
+                    "slowly" before it, it goes on for some 8 s after the call
     limit          the turn fails at the plan's usage limit (`usageLimitExceeded`),
                     after an `account/rateLimits/updated` saying the 5-hour window
                     is used up for an hour; `account/rateLimits/read` says the same
@@ -438,12 +441,12 @@ class Server:
         self.emit({"id": request["id"], "result": result})
         return method == "turn/interrupt"
 
-    def through_gateway(self, tool, arguments):
-        """Calls `tool` of Agent Hub's gateway (the user's MCP servers are behind it), started as
-        the thread's settings say; its answer's text."""
-        server = self.servers.get("gateway")
+    def through_gateway(self, tool, arguments, name="gateway"):
+        """Calls `tool` of Agent Hub's gateway (the user's MCP servers are behind it), or of its
+        server `name`, started as the thread's settings say; its answer's text."""
+        server = self.servers.get(name)
         if server is None:
-            return "Agent Hub gave no gateway."
+            return f"Agent Hub gave no {name}."
         requests = [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
@@ -456,10 +459,10 @@ class Server:
                 return "".join(part.get("text", "") for part in answer.get("result", {}).get("content", []))
         return done.stderr.strip() or "No answer."
 
-    def tool_item(self, item, tool, arguments, answer=None):
-        """An MCP tool call of the gateway's, started or (with its `answer`) completed."""
+    def tool_item(self, item, tool, arguments, answer=None, server="gateway"):
+        """An MCP tool call of the gateway's (or of `server`), started or (with its `answer`) completed."""
         return {"threadId": self.thread, "turnId": self.running,
-                "item": {"type": "mcpToolCall", "id": item, "server": "gateway", "tool": tool, "arguments": arguments,
+                "item": {"type": "mcpToolCall", "id": item, "server": server, "tool": tool, "arguments": arguments,
                          "status": "inProgress" if answer is None else "completed", "error": None,
                          "result": answer and {"content": [{"type": "text", "text": answer}]}}}
 
@@ -504,6 +507,14 @@ class Server:
         answer = self.through_gateway("tool_call", given)
         self.notify("item/completed", self.tool_item(item, "tool_call", given, answer))
         return "Called: " + answer
+
+    def hub_tool(self, tool, arguments):
+        """Calls `tool` of Agent Hub's own server; its answer."""
+        item = "call_" + uuid.uuid4().hex
+        self.notify("item/started", self.tool_item(item, tool, arguments, server="agent-hub"))
+        answer = self.through_gateway(tool, arguments, "agent-hub")
+        self.notify("item/completed", self.tool_item(item, tool, arguments, answer, server="agent-hub"))
+        return answer
 
     def interrupted(self, pause):
         """Waits `pause` seconds, answering what the app sends meanwhile; True if it asked to stop."""
@@ -592,6 +603,14 @@ class Server:
             return completed("failed", {
                 "message": "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
                 "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None})
+        elif text.startswith("Your questions were ") or text.startswith("Your background command "):
+            # What Agent Hub says for the user, whatever words it holds.
+            words, pause = ("OK: " + text).split(), 0.01
+        elif re.search(r"hubtool (\S+) (.+)", text, re.S):
+            tool, given = re.search(r"hubtool (\S+) (.+)", text, re.S).groups()
+            words, pause = ("Hub: " + self.hub_tool(tool, json.JSONDecoder().raw_decode(given)[0])).split(), 0.01
+            if "slowly" in lowered:
+                words, pause = words[:2] + [f"step {n}." for n in range(1, 21)], 0.4
         elif "limit" in lowered:
             if self.limit_file and self.limited_until() is None:
                 self.limit_file.write_text(str(int(time.time()) + 3600))

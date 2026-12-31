@@ -51,15 +51,15 @@ use ar_store::policy::PolicyStore;
 use ar_store::processes::{self, Process, ProcessAction};
 use ar_store::thread_data::{self, StoredEntry, ThreadAction, TranscriptAction};
 use ar_store::threads::{
-    Draft, FirstStart, Participant, Participants, Pause, PausedBy, Retry, ThreadMeta, ThreadState, ThreadStore,
-    TitleSource, title_from, worktree_name,
+    Draft, FirstStart, OpenQuestions, Participant, Participants, Pause, PausedBy, Retry, ThreadMeta, ThreadState,
+    ThreadStore, TitleSource, title_from, worktree_name,
 };
 use ar_tasks::AgentSpec;
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::gateway::{Caller, Follow, Owner};
 use ar_tools::processes as process_tools;
 use ar_tools::tasks::ToolRole;
-use ar_tools::{ipc, mcp};
+use ar_tools::{ask_user, ipc, mcp};
 
 use crate::app_usage::Wait;
 use crate::usage::UsageBook;
@@ -789,12 +789,14 @@ impl ThreadRunner {
             participants: meta.as_ref().map_or_default(|meta| meta.participants.clone()),
             task_party: None,
             ticket: None,
-            routed: HashSet::new(),
+            routed: meta.and_then(|meta| meta.open_questions).map_or_default(|open| open.told.into_iter().collect()),
         };
         if held || this.restart_message.is_some() {
             let _ = this.delivery.stopped();
         }
         if this.is_done() {
+            // Marked done while it wasn't loaded: nothing it asked waits.
+            this.transcript.close_posted();
             this.check_worktree(cx);
         }
         if this.retry.is_some() {
@@ -1087,6 +1089,15 @@ impl ThreadRunner {
             retry: self.retry,
             participants: self.participants.clone(),
             first_start: self.transcript.session_id.is_none().then_some(FirstStart { worktree: self.in_worktree }),
+            open_questions: self.transcript.posted().next().map(|(first, _)| OpenQuestions {
+                at: self.transcript.offset + first,
+                told: self
+                    .transcript
+                    .posted()
+                    .filter(|(_, request)| self.routed.contains(&request.id))
+                    .map(|(_, request)| request.id.clone())
+                    .collect(),
+            }),
         })
     }
 
@@ -1311,6 +1322,7 @@ impl ThreadRunner {
         self.finished_at = Some(now());
         crate::mcp::close_thread(&self.id);
         self.forget_restart();
+        self.close_questions(cx);
         self.end_pause(cx);
         cx.emit(SaveThread);
         cx.emit(ThreadEvent::MarkedDone);
@@ -1834,7 +1846,9 @@ impl ThreadRunner {
         };
         self.wait.ask(Instant::now());
         let started = self.run(steps, cx);
-        if !started {
+        if started {
+            self.close_questions(cx);
+        } else {
             self.wait.forget();
         }
         started
@@ -1861,6 +1875,7 @@ impl ThreadRunner {
         };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
+        self.close_questions(cx);
     }
 
     /// The messages waiting for the agent that can still be taken back, in
@@ -2688,8 +2703,7 @@ impl ThreadRunner {
 
     /// [`Self::resume_after_restart`], `asked` by someone or by the app itself.
     fn resume_cut_off(&mut self, asked: bool, cx: &mut Context<Self>) -> bool {
-        let held = self.transcript.held_questions().next().map(|(first, _)| first);
-        if let Some(first) = held {
+        if let Some(first) = self.transcript.first_held() {
             // Saved as held, for another restart before they're answered.
             self.changed(first, cx);
             cx.emit(SaveThread);
@@ -2703,7 +2717,8 @@ impl ThreadRunner {
         // Save the old calls as interrupted. Only live requests from the
         // resumed CLI should be actionable or kept for another restart.
         let first = self.transcript.items.iter().position(|item| {
-            matches!(item, Item::Tool(tool) if matches!(tool.status, ToolStatus::Interrupted | ToolStatus::Held(_)))
+            matches!(item, Item::Tool(tool) if tool.waiting().is_none()
+                && matches!(tool.status, ToolStatus::Interrupted | ToolStatus::Held(_)))
         });
         text.push_str(&held_note(&self.transcript.take_held_decisions()));
         if let Some(first) = first {
@@ -3531,11 +3546,13 @@ impl ThreadRunner {
             crate::data::apply(ar_data::Actor::App, McpAction::Check, cx);
         }
         self.server_tools = user.routes;
+        // An agent with no way to ask the user is given the app's.
+        let asks = agents::adapter(agent.kind).is_some_and(|adapter| !adapter.asks_questions());
         // The app's tools for the agent: the workspace, its changes, and showing files.
         // The app runs its own agent's itself, without a server.
         let tools = std::env::current_exe().ok().filter(|_| !own).map(|program| {
             let folder = restored.clone().unwrap_or_else(|| self.folder.read(cx).path().to_path_buf());
-            mcp::server_command(&program, &folder, &self.id, role, self.app_socket.as_deref())
+            mcp::server_command(&program, &folder, &self.id, role, asks, self.app_socket.as_deref())
         });
         // The scratch pad is the thread's own, outside the repository.
         let scratch = self.store.scratch_dir(&self.cwd, &self.id);
@@ -3555,6 +3572,7 @@ impl ThreadRunner {
             allowed_tools: mcp::tool_names(role)
                 .iter()
                 .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
+                .chain(asks.then(|| ar_agents::ASK_USER.to_owned()))
                 .collect(),
             system_prompt: (!as_it_is).then(|| {
                 let folder = self.folder.read(cx);
@@ -4100,7 +4118,9 @@ impl ThreadRunner {
             cx.emit(ThreadEvent::TurnEnded {
                 last_reply: self.last_reply(),
                 more_waiting,
-                background: self.background_work > 0 || self.awaits_command,
+                background: self.background_work > 0
+                    || self.awaits_command
+                    || self.transcript.posted().next().is_some(),
             });
             self.name_after_first_turn(cx);
         }
@@ -4638,7 +4658,9 @@ impl ThreadRunner {
         self.handoff = None;
         self.resume_at = None;
         self.session_mode = None;
-        self.routed.clear();
+        // Questions no call waited on stay open, for the next agent to have the answers.
+        let open: Vec<String> = self.transcript.posted().map(|(_, request)| request.id.clone()).collect();
+        self.routed.retain(|id| open.contains(id));
         if !stays {
             self.transcript.forget_session();
         }
@@ -4809,9 +4831,13 @@ impl ThreadRunner {
 
     /// Passes `reply` on to the agent for the request of the tool call at `index`.
     fn reply(&mut self, index: usize, reply: &Reply, cx: &mut Context<Self>) {
-        // Questions from before a restart go to the agent as it resumes, once all are decided.
-        if self.transcript.decide_held(index, reply).is_some() {
+        if let Some(request) = self.transcript.decide_held(index, reply) {
             self.changed(index, cx);
+            if request.is_posted() {
+                self.send_answer(index, &request.id, cx);
+                return;
+            }
+            // Questions from before a restart go to the agent as it resumes, once all are decided.
             cx.emit(SaveThread);
             self.resume_cut_off(true, cx);
             return;
@@ -4830,6 +4856,48 @@ impl ThreadRunner {
         cx.emit(SaveThread);
     }
 
+    /// Asks `questions` for its agent, which hears the answers in a message.
+    pub fn ask_user(&mut self, questions: Vec<ar_agents::Question>, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.transcript.busy || self.stopping {
+            return Err("Your turn was stopped, so nothing was asked".into());
+        }
+        let request = ask_user::request(format!("ask-{}", message_id()), questions);
+        tracing::info!(thread = %self.id, request = %request.id, "The agent asks");
+        let at = self.transcript.post(request);
+        self.changed(at, cx);
+        cx.emit(SaveThread);
+        Ok(())
+    }
+
+    /// Sends the agent what was decided on the questions at `index`, which no call of its waits on.
+    fn send_answer(&mut self, index: usize, id: &str, cx: &mut Context<Self>) {
+        let Some(asked) = self.transcript.take_decision(index) else { return };
+        self.routed.remove(id);
+        let text = ask_user::answer(&asked);
+        self.as_asked(cx, |this, cx| this.deliver(text, Origin::App, cx));
+        cx.emit(SaveThread);
+    }
+
+    /// Closes the open questions no call waits on, unanswered: something else took the answer's place.
+    fn close_questions(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.transcript.close_posted() {
+            self.changed(first, cx);
+            cx.emit(SaveThread);
+        }
+    }
+
+    /// Says again, to whoever follows the thread once it's loaded, that its open questions wait.
+    pub fn follow_open_questions(&self, cx: &mut Context<Self>) {
+        for (index, _) in self.transcript.posted() {
+            cx.emit(ItemsChanged(index));
+        }
+    }
+
+    /// Whether whom request `id` asks was told of it.
+    pub fn is_routed(&self, id: &str) -> bool {
+        self.routed.contains(id)
+    }
+
     /// Decides request `id` its agent waits on, from another thread (its
     /// bot's, or the agent's that started it): the operator stays out of it.
     /// Refused when nothing waits on that request any more, or the decision
@@ -4837,7 +4905,7 @@ impl ThreadRunner {
     pub fn decide(&mut self, id: &str, decision: &Decision, cx: &mut Context<Self>) -> Result<(), String> {
         let gone = || format!("Request {id} doesn't wait any more: it was answered, or its turn ended");
         let (index, request) = self.transcript.asking(id).ok_or_else(gone)?;
-        if self.session.is_none() {
+        if self.session.is_none() && !request.is_posted() {
             return Err(gone());
         }
         let reply = decision.reply_to(request).map_err(|why| {
@@ -4848,9 +4916,13 @@ impl ThreadRunner {
         Ok(())
     }
 
-    /// Notes that request `id` went to its bot.
+    /// Notes that request `id` went to its bot, or that the operator was told of one no call waits on.
     pub fn route(&mut self, id: String, cx: &mut Context<Self>) {
         self.routed.insert(id);
+        if self.transcript.posted().next().is_some() {
+            // Not told again after a restart.
+            cx.emit(SaveThread);
+        }
         cx.notify();
     }
 
@@ -4878,10 +4950,7 @@ impl ThreadRunner {
             return None;
         }
         self.transcript.items.iter().enumerate().find_map(|(index, item)| match item {
-            Item::Tool(tool) => match &tool.status {
-                ToolStatus::Asking(request) => Some((index, request)),
-                _ => None,
-            },
+            Item::Tool(tool) => Some((index, tool.waiting()?)),
             _ => None,
         })
     }
@@ -5269,12 +5338,11 @@ fn worker_request_waits(request: &WorkerRequest) -> bool {
     crate::data::database()
         .read(|read| {
             let Some(thread) = read.get::<thread_data::StoredThread>(&request.thread)? else { return Ok(false) };
-            if thread.meta.resume_on_start {
-                return Ok(false);
-            }
             let items = thread_data::transcript(read, &request.thread, request.index..request.index + 1)?;
-            Ok(matches!(items.first(), Some(Item::Tool(tool))
-                if matches!(&tool.status, ToolStatus::Asking(ask) if ask.id == request.id)))
+            Ok(matches!(items.first(), Some(Item::Tool(tool)) if tool.waiting().is_some_and(|ask| {
+                // The restarted session asks again what a call waited on.
+                ask.id == request.id && (ask.is_posted() || !thread.meta.resume_on_start)
+            })))
         })
         .unwrap_or_else(|err| {
             tracing::error!("Could not check the worker's waiting request: {err}");
@@ -8671,6 +8739,171 @@ mod continue_tests {
         assert_eq!(prompts.len(), 1, "{prompts:#?}");
         assert_eq!(prompts[0].matches(HELD_NOTE).count(), 1, "{}", prompts[0]);
         assert!(prompts[0].contains("Plum"), "{}", prompts[0]);
+    }
+
+    fn colour() -> Vec<ar_agents::Question> {
+        let option = |label: &str| ar_agents::Choice { label: label.into(), description: String::new() };
+        vec![ar_agents::Question {
+            question: "Which colour?".into(),
+            header: String::new(),
+            options: vec![option("Red"), option("Blue")],
+            multiple: false,
+        }]
+    }
+
+    /// Codex asks in a turn on `text`, as its `ask_user` does; the request's id.
+    fn codex_asks(bench: &mut Bench, text: &str) -> String {
+        bench.runner.update(&mut bench.cx, |runner, cx| {
+            if runner.works_for().is_some() {
+                runner.deliver(text.to_owned(), Origin::Task, cx);
+            } else {
+                assert!(runner.send_user(text.to_owned(), Vec::new(), Vec::new(), cx));
+            }
+            runner.ask_user(colour(), cx).unwrap();
+            runner.transcript.posted().last().unwrap().1.id.clone()
+        })
+    }
+
+    fn pick(bench: &mut Bench, label: &str) {
+        let at = bench.read(|runner| runner.transcript.posted().next().unwrap().0);
+        let answer = PromptAnswer::Answers(vec![ar_agents::Answer::picked([label])]);
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.answer_prompt(at, &answer, cx));
+    }
+
+    fn ended(bench: &mut Bench) {
+        bench.wait("the turn's end", |runner| !runner.transcript.busy);
+    }
+
+    /// How many messages with `text` the agent was sent.
+    fn sent(bench: &Bench, text: &str) -> usize {
+        bench.lines().iter().filter(|line| line.starts_with("App: ") && line.contains(text)).count()
+    }
+
+    #[test]
+    fn a_question_of_codex_outlives_its_turn_and_a_restart_and_the_answer_is_a_message() {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        let ends = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        bench.cx.update(|cx| {
+            let ends = ends.clone();
+            cx.subscribe(&bench.runner, move |_, event: &ThreadEvent, _| {
+                if let ThreadEvent::TurnEnded { background, .. } = event {
+                    ends.borrow_mut().push(*background);
+                }
+            })
+            .detach();
+        });
+        let id = codex_asks(&mut bench, "pick a colour");
+        ended(&mut bench);
+        assert_eq!(*ends.borrow(), [true], "it goes on once it's answered");
+        assert!(bench.read(|runner| runner.asks_operator() && runner.transcript.ended_asking()));
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
+        let open = |bench: &Bench| bench.meta().open_questions;
+        assert_eq!(open(&bench), Some(OpenQuestions { at: 1, told: Vec::new() }));
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.route(id.clone(), cx));
+
+        // It waits through a restart, told already, and its session goes on with the answer.
+        let session = bench.session_id();
+        bench.reload_without(AgentKind::Claude, PermissionMode::Auto, None);
+        assert!(bench.read(|runner| runner.asks_operator() && runner.is_routed(&id) && !runner.is_busy()));
+        assert_eq!(open(&bench), Some(OpenQuestions { at: 1, told: vec![id.clone()] }));
+        pick(&mut bench, "Blue");
+        bench.wait("the reply", |runner| answered(runner, "Picked: Blue"));
+        assert_eq!((sent(&bench, "Which colour?"), open(&bench), bench.session_id()), (1, None, session));
+        assert!(bench.read(|runner| !runner.asks_operator() && !runner.is_routed(&id)));
+
+        // Skipped, it hears that too; a second answer goes nowhere.
+        codex_asks(&mut bench, "pick again");
+        ended(&mut bench);
+        let at = bench.read(|runner| runner.transcript.posted().next().unwrap().0);
+        for _ in 0..2 {
+            bench.runner.update(&mut bench.cx, |runner, cx| runner.answer(at, false, cx));
+        }
+        bench.wait("the reply", |runner| answered(runner, "were skipped, without an answer"));
+        assert_eq!(sent(&bench, "were skipped"), 1);
+    }
+
+    #[test]
+    fn a_question_of_codex_closes_with_a_stop_a_message_in_its_place_and_its_thread() {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        let asked = |runner: &ThreadRunner| {
+            let tools = runner.transcript.items.iter().filter_map(|item| match item {
+                Item::Tool(tool) if tool.asked.is_some() => Some(tool.status.clone()),
+                _ => None,
+            });
+            tools.collect::<Vec<_>>()
+        };
+        let closed = |bench: &Bench, count: usize| {
+            assert_eq!(bench.read(asked), vec![ToolStatus::Interrupted; count]);
+            assert!(!bench.read(ThreadRunner::asks_operator) && bench.meta().open_questions.is_none());
+        };
+        codex_asks(&mut bench, "go slow");
+        bench.wait("its words", working);
+        bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.stop(cx);
+            // What it still asks as it's stopped isn't.
+            assert!(runner.ask_user(colour(), cx).is_err());
+        });
+        ended(&mut bench);
+        closed(&bench, 1);
+        assert_eq!(bench.lines().last().unwrap(), "Other", "stopped, and nothing went on");
+
+        codex_asks(&mut bench, "ask me");
+        ended(&mut bench);
+        // What the app says leaves it open; the user's own words take the answer's place.
+        bench.deliver("news of the ticket");
+        ended(&mut bench);
+        assert!(bench.read(ThreadRunner::asks_operator));
+        bench.send("neither, use green");
+        closed(&bench, 2);
+        bench.wait("the reply", |runner| answered(runner, "OK: neither, use green"));
+
+        codex_asks(&mut bench, "ask me");
+        ended(&mut bench);
+        bench.runner.update(&mut bench.cx, ThreadRunner::mark_done);
+        closed(&bench, 3);
+
+        codex_asks(&mut bench, "go slow");
+        bench.runner.update(&mut bench.cx, ThreadRunner::stop_for_delete);
+        closed(&bench, 4);
+    }
+
+    #[test]
+    fn what_a_bots_codex_asks_is_the_bots_to_answer_also_after_a_restart() {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.set_task_party(Some(Participant::Bot("hubie".into())), cx);
+        });
+        let id = codex_asks(&mut bench, "pick a colour");
+        ended(&mut bench);
+        assert!(bench.read(|runner| runner.asks_bot() && !runner.asks_operator() && runner.unrouted().len() == 1));
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.route(id.clone(), cx));
+        bench.reload_without(AgentKind::Claude, PermissionMode::Auto, None);
+        // The bot was told before: it isn't asked twice.
+        assert!(bench.read(|runner| runner.asks_bot() && !runner.asks_operator() && runner.unrouted().is_empty()));
+        // The operator only reads it.
+        pick(&mut bench, "Red");
+        assert!(bench.read(ThreadRunner::asks_bot));
+        let decide = |bench: &mut Bench| {
+            let blue = Decision::Answers(vec![ar_agents::Answer::picked(["blue"])]);
+            bench.runner.update(&mut bench.cx, |runner, cx| runner.decide(&id, &blue, cx))
+        };
+        decide(&mut bench).unwrap();
+        bench.wait("the reply", |runner| answered(runner, "Picked: Blue"));
+        assert!(decide(&mut bench).unwrap_err().contains("doesn't wait any more"));
+        assert_eq!(sent(&bench, "Which colour?"), 1);
+    }
+
+    #[test]
+    fn an_open_question_goes_on_with_the_agent_that_takes_the_thread() {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        codex_asks(&mut bench, "pick a colour");
+        ended(&mut bench);
+        bench.continue_with(&to(AgentKind::Hub), None).unwrap();
+        ended(&mut bench);
+        assert!(bench.handoff().contains("still open: the answer comes as a message"), "{}", bench.handoff());
+        pick(&mut bench, "Blue");
+        bench.wait("the answer on its way", |runner| runner.transcript.posted().next().is_none());
+        assert_eq!(sent(&bench, "Picked: Blue"), 1);
     }
 
     /// Makes the bench's repo a git one, with a commit, and returns how to run git in it.

@@ -646,9 +646,11 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
   and `Stop` (the operator, the app, any bot, and the agent of the process's thread) are written
   first and queue a `process_start` or `process_stop` effect (`{id, run}`) for the `processes`
   connector; `Started`, `Failed`, `Url` and `Exited` are the connector's alone, and what it says
-  of an earlier run is ignored. `Background` is Hub's `bash` with `background` (see
-  [Agent Hub's own agent](#agent-hubs-own-agent)): a process with `wake`, the shell it runs in,
-  whose end sets `notice` until `Told`. A command of a bot's turn that shows is one too, with `held` while the turn
+  of an earlier run is ignored. A process with `wake` tells its thread's agent when it ends: its end sets
+  `notice`, and `follow_commands` sends the message, with its last lines, and notes it as `Told`, so it's told once,
+  also in the middle of a turn or after a restart. That's `process_start` with `wake`, for any agent, and
+  `Background`, Hub's `bash` with `background` (see [Agent Hub's own agent](#agent-hubs-own-agent)), which keeps the
+  shell it runs in too. A command of a bot's turn that shows is one too, with `held` while the turn
   waits on it and `seen`, how much of its output the bot was given (`Hold`, `HandOver`): it's listed only while it
   runs, under the others, doesn't open a bot's column by itself, and is never started again.
 - **The connector** ([`src/processes.rs`](../src/processes.rs)) carries a start out only while
@@ -1877,6 +1879,7 @@ other mode it waits until someone writes, presses Resume or starts the ticket.
 | Paused at the old agent's usage limit | Waits for the reset, as Hub runs on the same plan, then cut-off or waiting work goes on |
 | Paused by someone | Stays paused until resumed |
 | A question held over a restart | Stays answerable; the answers go with the handoff |
+| A question asked with `ask_user`, still open | Stays answerable; the new agent gets the answer as a message |
 | A ticket comment, review round or thread's message | Carried on (a done thread reopened), then given the message |
 
 A ticket whose agent isn't offered starts on Hub the same way (on the provider's strongest when it
@@ -2173,6 +2176,20 @@ tool and its input, and the request id) and notes it on the worker's runner
 toward the bot's "Needs you" (`ThreadRunner::asks_operator`) and sends no desktop notification;
 threads watching the worker hear of it as usual, but for the bot.
 
+**Questions no call waits on.** An agent without a question tool of its own (`Adapter::asks_questions`: Codex) is
+given the app's, `ask_user` ([`ar_tools::ask_user`](../crates/ar-tools/src/ask_user.rs), listed by a tool server
+started with `--ask-user`). It can't wait for the answer: Codex 0.180.0 hands a call that's still open back to its
+model after 30 seconds and fails it after 300. So it answers at once that the agent is to end its turn, and
+`ThreadRunner::ask_user` adds the questions to the conversation as a call of their own whose status is `Held`, with the
+tool `ar_agents::ASK_USER` telling them from those held over a restart (`PermissionRequest::is_posted`). The card, the
+inbox entry, the notification and the bot are the same as for any question. The answer, or that they were skipped, goes
+to the agent as a message from the app, which the chat doesn't show: the questions' record does.
+
+They stay open when the turn ends (`TurnEnded` counts it as work that goes on, so nobody hears that the agent stopped),
+when its process exits, over a restart and with another agent. `ThreadMeta::open_questions` has the place of the first,
+which loads the thread at start as far back as that, and the requests somebody was told of, who isn't told again. Stop,
+Done and a message of the user's in the answer's place close them, unanswered.
+
 When the bot's agent is disabled or not installed, the request waits on the worker, still the
 bot's. The bot is what needs the operator then: its row, which otherwise shows only what its own
 chat is at, shows "Needs you", one notification
@@ -2239,7 +2256,8 @@ reads and writes one JSON-RPC message per line over stdio.
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
 | `thread_answer`, `thread_permit` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each, or an answer in its own words), or allow or deny a tool (with a reason it gets as a message). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
 | `thread_continue_with` | Carries another thread on with another model, in place: same thread and folder, a new session started with the app's handoff (on Hub already, the conversation as it is), and the thread's ticket gets that model (see [Continuing a thread with another agent](#continuing-a-thread-with-another-agent)). Only for a thread that works for the caller: its participant bot, or whoever started its ticket. |
-| `process_start` | Starts a command that keeps running after the turn (a dev server, a watcher, a stack) as a process the app owns, in the caller's folder or one it names, with an optional name and environment; answers with its id. See [Processes](#processes). |
+| `process_start` | Starts a command that keeps running after the turn (a dev server, a watcher, a stack) as a process the app owns, in the caller's folder or one it names, with an optional name and environment; answers with its id. With `wake`, for a command that ends by itself, the agent gets a message when it does. See [Processes](#processes). |
+| `ask_user` | Asks the user up to 4 questions with options, for an agent with no question tool of its own (Codex). It answers at once, and the user's answer comes as a message (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
 | `process_list`, `process_logs` | List the caller's thread's processes (or everyone's, `all`) with where each stands and its address, and read a process's output as plain text: its last lines, or what came since a cursor an earlier call gave. |
 | `process_stop` | Stops a process and what it started (SIGTERM, SIGKILL after 5 seconds): an agent its own thread's, a bot any. |
 | `bot_create` | Makes a new bot with its home and thread. Takes `name`, optional `instructions` (saved and sent as a first message from the caller), an optional enabled `agent` (`claude`, `codex` or `hub`; defaults as in New bot) and an optional `model` that agent offers. Answers with JSON fields `id`, `name`, `agent`, `home` and `thread` (for `thread_send`). The bot appears in the sidebar without opening it; an outcome in the status bar names its creator and offers to open it. Every role, including bot scripts through `agent-hub call`. |

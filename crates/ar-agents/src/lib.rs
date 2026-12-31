@@ -188,6 +188,12 @@ pub trait Adapter: Send + Sync {
         false
     }
 
+    /// Whether the agent has a tool of its own to ask the user questions with. One
+    /// without is given the app's ([`ASK_USER`]).
+    fn asks_questions(&self) -> bool {
+        true
+    }
+
     /// For an agent whose own conversation the app stores: the version of the
     /// format its entries are in ([`ContextEntry::format`]), the only one it
     /// takes back. None for an agent that keeps its sessions itself.
@@ -862,6 +868,18 @@ pub struct PermissionRequest {
     /// rather than doing something: questions, or a plan to approve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
+}
+
+/// The app's own tool that asks the user questions, for the agents without one ([`Adapter::asks_questions`]), as
+/// an agent calls it.
+pub const ASK_USER: &str = "mcp__agent-hub__ask_user";
+
+impl PermissionRequest {
+    /// Whether no call waits for the answer: asked with [`ASK_USER`], which returns at once, so the answer goes to
+    /// the agent as a message. It outlives the turn it was asked in, and the app's run.
+    pub fn is_posted(&self) -> bool {
+        self.tool == ASK_USER && self.prompt.is_some()
+    }
 }
 
 /// What the agent asks the user through a tool call.

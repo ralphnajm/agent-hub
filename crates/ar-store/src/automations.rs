@@ -1960,6 +1960,7 @@ mod tests {
             folder: PathBuf::from("/home/bob"),
             name: None,
             env: Vec::new(),
+            wake: false,
         };
         hub.apply(&ActorKind::App, &plain).unwrap();
         let other = AutomationAction::RunScript {

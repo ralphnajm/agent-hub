@@ -1,0 +1,82 @@
+# An app that fails to start: what it wrote stays, with a danger mark on its dot and tab; one that couldn't be started
+# at all says why in the status bar until a start works. The repo's settings have the user's own commands, with a folder
+# each, and one to run first in a new folder, which stops the start when it fails.
+# setup: cp "$ROOT/scripts/fake-app.py" "$REPO/serve.py" && mkdir -p "$REPO/web" && printf 'dev:\n\t@echo "config.toml: no database"; exit 3\n' > "$REPO/Makefile" && cp "$REPO/serve.py" "$REPO/web/" && printf 'worker.pid\ninstalled\n' > "$REPO/.gitignore" && git -C "$REPO" add -A && git -C "$REPO" commit -qm "Add the server"
+click Show files and changes
+click App
+click Start the app
+within 15 entity process id=p1 status=exited exit_code=2
+within 10 text config.toml: no database
+text App, failed
+text Exited (2)
+text Start the app
+notext Stop the app
+settled
+shot failed
+# Commands of one's own, in the repo's settings.
+click Repos
+textmatch demo · main.*
+rclick 124 96
+click Settings
+text Run first in a new folder
+click Add command
+disabled Add
+type Shop
+click Command
+type python3 serve.py
+click Folder (optional)
+type ../web
+click Add
+text ../web isn't a folder within the repo
+key ctrl+a
+type missing
+settled
+shot form
+click Add
+within 10 entity repo_app commands.0.name=Shop commands.0.folder=missing
+text Remove Shop
+click Run first in a new folder
+type echo installing; exit 4
+key Return
+within 10 entity repo_app first="echo installing; exit 4"
+settled
+shot settings
+click Conversations
+click Command: make dev
+text Shop
+settled
+shot menu
+key Up Return
+# The one to run first fails: the app doesn't start.
+within 15 entity process id=p2 status=exited exit_code=4 run=1
+within 10 text installing
+text $ echo installing; exit 4
+sh ! grep -q '\$ python3 serve.py' "$XDG/data/agent-hub/processes/p2.log"
+shot first-fails
+# It works, once; then its folder isn't there.
+click Repos
+click Run first in a new folder
+key ctrl+a
+type echo once >> installed
+key Return
+within 10 entity repo_app first="echo once >> installed"
+click Conversations
+click Start the app
+within 15 entity process id=p3 status=failed run=2
+within 10 textmatch Couldn't start Shop\. There's no folder .*/missing
+text Dismiss
+entity app_folder ready="echo once >> installed"
+settled
+shot no-folder
+# With its folder there it starts, without the first command, and what failed is no longer said.
+sh mkdir "$REPO/missing" && cp "$REPO/serve.py" "$REPO/missing/"
+click Start the app
+within 15 entity process id=p4 status=running run=1
+notext Dismiss
+within 10 textmatch localhost:\d+
+sh [ "$(wc -l < "$REPO/installed")" = 1 ]
+settled
+shot named
+click Repos
+click Remove Shop
+within 10 sql SELECT json_extract(body, '$.commands') IS NULL FROM entities WHERE kind = 'repo_app' => 1

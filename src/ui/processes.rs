@@ -12,10 +12,12 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    rgb,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use ar_agents::transcript::RunningCommand;
@@ -29,7 +31,9 @@ use crate::processes::opened;
 use crate::runner::ThreadRunner;
 use crate::ui::find_bar::{FindBar, FindEvent};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::parts::{Selectable as _, text_width};
+use crate::ui::resize_handle::Split;
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
 use crate::ui::terminal::{TerminalEvent, TerminalView};
 
 /// How long a turn's command runs, in seconds, before it's listed: most take a moment, and would only flash by.
@@ -45,6 +49,8 @@ pub struct ProcessesSection {
     /// It stands in a bot's column, under its Upcoming, rather than under a
     /// thread's files.
     in_column: bool,
+    /// Under the app's output, whose tab says what runs: rows of a line each, with no heading.
+    pub under_app: bool,
     _subscriptions: [Subscription; 2],
     _tick: Task<()>,
 }
@@ -73,14 +79,14 @@ impl ProcessesSection {
                 }
             }),
         ];
-        let running = |this: &Self, cx: &App| {
-            !this.commands.is_empty() || this.live.read(cx).get().iter().any(|p| p.status == Status::Running)
-        };
+        let running =
+            |this: &Self, cx: &App| !this.commands.is_empty() || this.rows(cx).any(|p| p.status == Status::Running);
         let mut this = Self {
             live,
             runner: runner.clone(),
             commands: Vec::new(),
             in_column,
+            under_app: false,
             _subscriptions: subscriptions,
             _tick: tick(running, cx),
         };
@@ -97,15 +103,22 @@ impl ProcessesSection {
         &self.live
     }
 
+    /// The processes to list: not the app of the thread's folder, which has a tab of its own.
+    fn rows<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Process> + use<'a> {
+        let folder = self.runner.read(cx).folder().read(cx).path();
+        let its_app = move |process: &&Process| process.app.as_ref().is_some_and(|app| app.folder == folder);
+        self.live.read(cx).get().iter().filter(move |process| !its_app(process))
+    }
+
     /// Whether the thread has no processes to list.
     pub fn is_empty(&self, cx: &App) -> bool {
-        self.live.read(cx).get().is_empty()
+        self.rows(cx).next().is_none()
     }
 
     /// Whether a bot's column opens for what it lists: not for a command of a
     /// turn alone, which comes and goes as the bot works.
     pub fn opens_column(&self, cx: &App) -> bool {
-        self.live.read(cx).get().iter().any(|process| !process.is_call())
+        self.rows(cx).any(|process| !process.is_call())
     }
 
     /// A command of the agent's turn: its output is in the conversation, and it ends only with the turn,
@@ -158,7 +171,7 @@ impl ProcessesSection {
                 let id = id.clone();
                 cx.listener(move |_, _, _, cx| cx.emit(SectionEvent::Open(id.clone())))
             })
-            .child(dot(process, cx))
+            .child(dot(format!("process-dot-{id}"), process, cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -179,16 +192,111 @@ impl ProcessesSection {
     }
 }
 
-impl Render for ProcessesSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl ProcessesSection {
+    /// What the agent runs, under the app's output: a line each, with the robot, and the address or
+    /// how long it has run at its end.
+    fn render_under_app(
+        commands: &[RunningCommand],
+        listed: &[Process],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
-        let listed = self.live.read(cx).get().clone();
+        let now = now();
+        let row = |id: String, name: SharedString, cx: &App| {
+            h_flex()
+                .id(SharedString::from(format!("{id}-row")))
+                .flex_none()
+                .h(RowHeight::List.px(cx))
+                .pl(space::L)
+                .pr(space::M)
+                .gap(space::S)
+                .typeset(Type::Body, cx)
+                .map(|row| (row, label(format!("{id}-name"), name).min_w_0().truncate()))
+        };
+        let robot = |id: String| {
+            div()
+                .id(SharedString::from(format!("{id}-by")))
+                .flex_none()
+                .role(gpui::Role::Label)
+                .aria_value("Started by an agent")
+                .tooltip(|window, cx| Tooltip::new("Started by an agent").build(window, cx))
+                .child(icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground))
+        };
+        let quiet = |id: String, text: String| {
+            label(format!("{id}-state"), text).flex_none().text_color(theme.muted_foreground)
+        };
+        let commands = commands.iter().map(|running| {
+            let id = format!("command-{}", running.id);
+            let (row, name) = row(id.clone(), running.command.clone().into(), cx);
+            row.child(status_dot(theme.success))
+                .child(name)
+                .child(robot(id.clone()))
+                .child(div().flex_1())
+                .child(quiet(id, processes::short_duration(now - running.since)))
+                .into_any_element()
+        });
+        // Those that run, the newest first, then those that failed, as in the list.
+        let (live, failed): (Vec<&Process>, Vec<&Process>) =
+            listed.iter().rev().partition(|process| process.status.is_live());
+        let rows = live.into_iter().chain(failed).map(|process| {
+            let (id, open) = (format!("process-{}", process.id), process.id.clone());
+            let name = SharedString::from(process.label());
+            let url = process.url.clone().filter(|_| process.status == Status::Running);
+            let state = match process.status {
+                Status::Running => processes::short_duration(process.uptime(now)),
+                _ => process.state(now),
+            };
+            let by_agent = process.by.starts_with("agent:") || process.by.starts_with("bot:");
+            let (row, shown) = row(id.clone(), name.clone(), cx);
+            row.role(gpui::Role::Button)
+                .aria_label(SharedString::from(format!("Show the output of {name}")))
+                .cursor_pointer()
+                .selectable(false, cx)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SectionEvent::Open(open.clone()))))
+                .child(dot(format!("{id}-dot"), process, cx))
+                .child(shown)
+                .children(by_agent.then(|| robot(id.clone())))
+                .child(div().flex_1())
+                .child(match url {
+                    Some(url) => {
+                        let name = text_width(&name, Type::Body, window, cx);
+                        // The dot, the robot and the arrow, with the room around them.
+                        let written = Written::beside(&url, name, px(110.), window, cx);
+                        address(url, false, &written, cx).into_any_element()
+                    }
+                    None => quiet(id, state).into_any_element(),
+                })
+                .into_any_element()
+        });
+        let rows: Vec<_> = commands.chain(rows).collect();
+        v_flex()
+            .id("processes")
+            .flex_none()
+            .max_h(px(200.))
+            .overflow_y_scroll()
+            .bg(theme.background)
+            .border_l_1()
+            .border_t_1()
+            .border_color(theme.border)
+            .children(rows)
+            .into_any_element()
+    }
+}
+
+impl Render for ProcessesSection {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let listed: Vec<Process> = self.rows(cx).cloned().collect();
         let now = now();
         let commands: Vec<_> = shown(&self.commands, now).cloned().collect();
         if listed.is_empty() && commands.is_empty() {
             return div().into_any_element();
         }
         // Over the processes: the panel's list grows upwards, so one that comes or goes moves no process's row.
+        if self.under_app {
+            return Self::render_under_app(&commands, &listed, window, cx);
+        }
         let commands: Vec<_> =
             commands.iter().map(|running| Self::render_command(running, now, cx).into_any_element()).collect();
         // The newest first, and the turns' commands under them as they came: one that starts moves no other.
@@ -252,7 +360,7 @@ fn label(id: impl Into<SharedString>, text: impl Into<SharedString>) -> gpui::St
 
 /// Redraws a view each second while `running` says one of its processes
 /// runs, for how long it has.
-fn tick<V: 'static>(running: fn(&V, &App) -> bool, cx: &mut Context<V>) -> Task<()> {
+pub(super) fn tick<V: 'static>(running: fn(&V, &App) -> bool, cx: &mut Context<V>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -268,8 +376,8 @@ fn tick<V: 'static>(running: fn(&V, &App) -> bool, cx: &mut Context<V>) -> Task<
     })
 }
 
-/// The dot that says where `process` stands: running, ended, or failed.
-fn dot(process: &Process, cx: &App) -> impl IntoElement + use<> {
+/// The dot that says where `process` stands: running, ended, or failed; its tooltip has the words.
+pub(super) fn dot(id: impl Into<SharedString>, process: &Process, cx: &App) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
     let color = match process.status {
         Status::Running => theme.success,
@@ -277,14 +385,86 @@ fn dot(process: &Process, cx: &App) -> impl IntoElement + use<> {
         Status::Exited | Status::Failed if process.failed() => theme.danger,
         Status::Exited | Status::Failed => theme.muted_foreground,
     };
-    status_dot(color)
+    let state = process.outcome().unwrap_or_else(|| {
+        let word = match process.status {
+            Status::Starting => "Starting",
+            Status::Stopping => "Stopping",
+            _ => "Running",
+        };
+        word.to_owned()
+    });
+    let state = SharedString::from(state);
+    div()
+        .id(id.into())
+        .role(gpui::Role::Label)
+        .aria_value(state.clone())
+        .flex_none()
+        .size(px(8.))
+        .rounded_full()
+        .bg(color)
+        .tooltip(move |window, cx| Tooltip::new(state.clone()).build(window, cx))
 }
 
 fn status_dot(color: Hsla) -> impl IntoElement + use<> {
     div().flex_none().size(px(8.)).rounded_full().bg(color)
 }
 
-/// `url`, opening in the browser.
+/// How `url` is written at the end of a row: without its scheme, or by its port alone where that leaves `room` for
+/// the name before it.
+pub(super) enum Written {
+    Full,
+    Port,
+}
+
+impl Written {
+    /// In a row of the chat's right panel, whose name is `name` wide and all beside the two `rest`.
+    pub fn beside(url: &str, name: Pixels, rest: Pixels, window: &Window, cx: &App) -> Self {
+        let width = Split::chat_panel(window, cx).width;
+        let address = text_width(&without_scheme(url).to_owned().into(), Type::Body, window, cx);
+        if name + address + rest <= width { Self::Full } else { Self::Port }
+    }
+}
+
+fn without_scheme(url: &str) -> &str {
+    url.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/')
+}
+
+/// The port of a local `url`, as `:3000`, if it names one.
+fn port_of(url: &str) -> Option<&str> {
+    let host = without_scheme(url).split('/').next()?;
+    let port = &host[host.rfind(':')?..];
+    (port.len() > 1 && port[1..].bytes().all(|byte| byte.is_ascii_digit())).then_some(port)
+}
+
+/// `url` at the end of a row, opening in the browser: in the color of links where it's what matters most (`strong`).
+/// Its name and tooltip have all of it, however it's `written`.
+pub(super) fn address(url: String, strong: bool, written: &Written, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let full = SharedString::from(without_scheme(&url).to_owned());
+    let port = port_of(&url).filter(|_| matches!(written, Written::Port));
+    let shown = port.map_or_else(|| full.clone(), |port| port.to_owned().into());
+    let tooltip = SharedString::from(format!("Open {full} in the browser"));
+    let color = if strong { theme.link } else { theme.muted_foreground };
+    h_flex()
+        .id(SharedString::from(format!("url-{url}")))
+        .flex_none()
+        .max_w(px(200.))
+        .gap(space::S)
+        .text_color(color)
+        .cursor_pointer()
+        .hover(|style| style.text_color(theme.foreground))
+        .role(gpui::Role::Link)
+        .aria_label(full)
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .child(div().min_w_0().truncate().child(shown))
+        .child(icon(IconName::ExternalLink, IconSize::Md).flex_none())
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            crate::browser::open_address(&url, cx);
+        })
+}
+
+/// `url` within a line of text, opening in the browser.
 fn link(url: String, cx: &App) -> impl IntoElement + use<> {
     let shown = url.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/').to_owned();
     div()
@@ -299,8 +479,32 @@ fn link(url: String, cx: &App) -> impl IntoElement + use<> {
         .child(SharedString::from(shown))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            cx.open_url(&url);
+            crate::browser::open_address(&url, cx);
         })
+}
+
+/// The way back to the newest output, over its bottom while it's scrolled up, so it moves nothing as it comes and
+/// goes.
+pub(super) fn follow_pill(follow: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    h_flex().absolute().bottom_2().left_0().right_0().justify_center().child(
+        div()
+            .id("process-log-follow-pill")
+            .occlude()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .shadow_md()
+            .child(
+                Button::new("process-log-follow")
+                    .label("Follow output")
+                    .icon(icon(IconName::ChevronDown, IconSize::Sm))
+                    .ghost()
+                    .small()
+                    .on_click(follow),
+            ),
+    )
 }
 
 /// The page of a process's output: a terminal attached to it
@@ -323,7 +527,8 @@ impl ProcessLog {
         let live = Live::new(processes::KINDS, move |read| processes::get(read, &wanted), cx);
         let process = live.read(cx).get().as_ref();
         let folder = process.map_or_else(PathBuf::new, |process| process.folder.clone());
-        let command = process.map_or_default(|process| process.command.clone());
+        // An app's log starts with it.
+        let command = process.filter(|process| process.app.is_none()).map(|process| process.command.clone());
         let plain = process.is_some_and(Process::is_call);
         let terminal = cx.new(|cx| TerminalView::process(id.to_owned(), command, folder, plain, cx));
         let subscriptions = vec![
@@ -483,7 +688,7 @@ impl ProcessLog {
             .gap_2()
             .text(Text::Sm, cx)
             .text_color(theme.muted_foreground)
-            .child(dot(process, cx))
+            .child(dot("process-log-dot", process, cx))
             .child(label("process-log-state", process.state(now())).flex_none())
             .children(url.map(|url| div().flex_none().child(link(url, cx))))
             .child(label("process-log-folder", format!("in {}", process.folder.display())).min_w_0().truncate())
@@ -494,27 +699,11 @@ impl Render for ProcessLog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let state = self.live.read(cx).get().as_ref().map(|process| Self::render_state(process, cx));
-        // Over the output's bottom while it's scrolled up, so it moves nothing as it comes and goes.
-        let follow = self.terminal.read(cx).is_scrolled_up().then(|| {
-            h_flex().absolute().bottom_2().left_0().right_0().justify_center().child(
-                div()
-                    .id("process-log-follow-pill")
-                    .occlude()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .shadow_md()
-                    .child(
-                        Button::new("process-log-follow")
-                            .label("Follow output")
-                            .icon(icon(IconName::ChevronDown, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| this.follow(cx))),
-                    ),
-            )
-        });
+        let follow = self
+            .terminal
+            .read(cx)
+            .is_scrolled_up()
+            .then(|| follow_pill(cx.listener(|this, _, _, cx| this.follow(cx)), cx));
         v_flex()
             .id("process-log")
             .size_full()
@@ -573,7 +762,21 @@ pub(crate) fn color_of(color: Color, cx: &App) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::{RunningCommand, shown};
+    use super::{RunningCommand, port_of, shown};
+
+    #[test]
+    fn a_narrow_row_has_the_port_of_an_address() {
+        let cases = [
+            ("http://localhost:23840/", Some(":23840")),
+            ("https://127.0.0.1:8443/app", Some(":8443")),
+            ("http://[::1]:3000", Some(":3000")),
+            ("http://[::1]/", None),
+            ("http://app.localhost/a:1", None),
+        ];
+        for (url, port) in cases {
+            assert_eq!(port_of(url), port, "{url}");
+        }
+    }
 
     #[test]
     fn a_command_is_listed_once_it_has_run_a_moment() {

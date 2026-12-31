@@ -203,6 +203,34 @@ fn command_groups(file: &Path) -> Vec<(u32, Vec<u32>)> {
     groups
 }
 
+/// Ends the running processes with one of `variables` (`NAME=value`) in their environment, which is
+/// how those a command started are known to be its own, also in a session of their own and with
+/// their parents gone: asked to first, then killed once `grace` is over.
+pub fn end_marked(variables: &[String], grace: Duration) {
+    let left = || -> Vec<u32> {
+        let found = variables.iter().flat_map(|variable| marked(variable)).map(|(pid, _)| pid);
+        found.filter(|pid| *pid > 1 && *pid != std::process::id()).collect()
+    };
+    let signal = |name: &str, pids: &[u32]| {
+        let mut command = Command::new("kill");
+        command.arg(name).args(pids.iter().map(u32::to_string));
+        let _ = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    };
+    let mut pids = left();
+    if pids.is_empty() {
+        return;
+    }
+    signal("-TERM", &pids);
+    let deadline = Instant::now() + grace;
+    while !pids.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        pids = left();
+    }
+    if !pids.is_empty() {
+        signal("-KILL", &pids);
+    }
+}
+
 /// The running processes with `variable` (`NAME=value`) in their environment,
 /// each with its process group.
 #[cfg(target_os = "linux")]
@@ -579,6 +607,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         let left = Command::new("pgrep").args(["-g", &pid.to_string()]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_left_its_group_and_parent_ends_by_its_mark() {
+        use std::os::unix::process::CommandExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        // Two servers in sessions of their own, one of which ignores being asked, and their shells gone.
+        let script = "setsid sh -c 'echo $$ > polite; exec sleep 60' & \
+                      setsid sh -c \"trap '' TERM; echo \\$\\$ > stubborn; while :; do sleep 0.1; done\" & \
+                      while [ ! -s polite ] || [ ! -s stubborn ]; do sleep 0.05; done";
+        let run = |mark: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]).env("AH_TEST_MARK", mark).current_dir(dir.path().join(mark));
+            assert!(command.process_group(0).status().unwrap().success());
+            ["polite", "stubborn"].map(|name| written_pid(&dir.path().join(mark).join(name)))
+        };
+        std::fs::create_dir_all(dir.path().join("ours")).unwrap();
+        std::fs::create_dir_all(dir.path().join("others")).unwrap();
+        let (ours, others) = (run("ours"), run("others"));
+        end_marked(&["AH_TEST_MARK=ours".into()], Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(ours.map(is_alive), [false, false]);
+        assert_eq!(others.map(is_alive), [true, true]);
+        end_marked(&["AH_TEST_MARK=others".into()], Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(others.map(is_alive), [false, false]);
     }
 
     #[cfg(target_os = "linux")]

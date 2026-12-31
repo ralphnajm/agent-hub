@@ -1,0 +1,93 @@
+# The App tab of a chat's right panel runs the repo's app: with no command found in its files, a field for one; then
+# play over the command, its output and address, restart, stop and another command from the menu. Stop ends all it
+# started, also what left its process group, and the ports are the folder's own.
+# setup: printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/../opened.txt"\n' "$REPO" > "$REPO/../bin/xdg-open" && chmod +x "$REPO/../bin/xdg-open"
+# setup: cp "$ROOT/scripts/fake-app.py" "$REPO/serve.py" && printf 'worker.pid\n' > "$REPO/.gitignore" && git -C "$REPO" add -A && git -C "$REPO" commit -qm "Add the server"
+click Show files and changes
+click App
+disabled Start the app
+text Start command
+settled
+shot no-command
+# What the repo's files say is found as they change.
+sh printf 'dev:\n\t@python3 serve.py\nstart:\n\t@echo started; sleep 100\n' > "$REPO/Makefile"
+text Command: make dev
+enabled Start the app
+notext Restart the app
+settled
+mark
+shot first
+# The menu has the others and a field for one's own. Picked before the first start, it only waits for play.
+click Command: make dev
+text make start
+settled
+shot menu
+key Down Return
+text Command: make start
+sql SELECT count(*) FROM entities WHERE kind = 'process' => 0
+click Command: make start
+key Up Return
+text Command: make dev
+# Its first start: its output, its address with its folder's port, and what it runs in.
+click Start the app
+within 15 entity process id=p1 status=running by=operator command="make dev"
+sql SELECT count(*) FROM entities WHERE kind = 'process' AND json_extract(body, '$.app.folder') LIKE '%/demo' => 1
+within 10 textmatch localhost:2\d\d\d0|localhost:30\d\d0
+textmatch .*SHOP v7\.3\.0.*
+text $ make dev
+text App, running
+text Running
+notext Start the app
+sql SELECT json_extract(p.body, '$.url') = 'http://localhost:' || json_extract(f.body, '$.port') || '/' FROM entities p, entities f WHERE p.kind = 'process' AND f.kind = 'app_folder' => 1
+sh curl -sf "$(grep -o 'http://localhost:[0-9]*/' "$XDG/data/agent-hub/processes/p1.log")" > /dev/null
+textmatch .*"GET / HTTP/1\.1" 200.*
+settled
+shot running
+# The other tabs say it runs by the tab's icon alone.
+click Changes
+text App, running
+notext Processes (1)
+click App, running
+textmatch .*SHOP v7\.3\.0.*
+# Restarted: the one before ends first, with what it started, and the port is the same.
+sh cp "$REPO/worker.pid" "$XDG/first-worker"
+click Restart the app
+within 15 entity process id=p2 status=running command="make dev"
+entity process id=p1 status=exited
+sh ! kill -0 "$(cat "$XDG/first-worker")" 2>/dev/null
+within 10 textmatch localhost:\d+
+sql SELECT count(DISTINCT json_extract(body, '$.url')) FROM entities WHERE kind = 'process' => 1
+# The address opens in the browser.
+click 1210 104
+within 10 sh [ "$(cat "$REPO/../opened.txt")" = "$(grep -o 'http://localhost:[0-9]*/' "$XDG/data/agent-hub/processes/p2.log")" ]
+# Stopped: nothing it started is left, its output stays, and play is where Stop was.
+click Stop the app
+within 15 entity process id=p2 status=exited stopped.by=asked
+sh ! kill -0 "$(cat "$REPO/worker.pid")" 2>/dev/null
+sh for p in $(pgrep -f "serve[.]py"); do [ "$(readlink /proc/$p/cwd)" != "$REPO" ] || exit 1; done
+text Start the app
+text Stopped
+notext Restart the app
+notext App, running
+textmatch .*SHOP v7\.3\.0.*
+settled
+shot stopped
+# With output on screen, a command picked runs; so does one typed, which is kept.
+click Command: make dev
+key Down Return
+within 15 entity process id=p3 status=running command="make start"
+within 10 text started
+click Command: make start
+type echo mine; sleep 100
+key Return
+within 15 entity process id=p4 status=running command="echo mine; sleep 100"
+entity process id=p3 status=exited
+within 10 text mine
+entity repo_app commands.0.command="echo mine; sleep 100" picked.command="echo mine; sleep 100"
+# It's kept over a restart of the app, which stops what ran.
+restart
+within 15 text Message Hub
+text Command: echo mine; sleep 100
+text Start the app
+notext Stop the app
+shot restarted

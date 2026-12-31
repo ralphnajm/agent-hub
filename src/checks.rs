@@ -178,6 +178,7 @@ impl ChecksConnector {
             folder,
             env,
             log: log_file,
+            heading: None,
             shell: background::shell(Vec::new()),
         };
         // Recorded as running first: a command that ends at once must not be recorded over.

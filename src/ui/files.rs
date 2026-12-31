@@ -28,6 +28,7 @@ use gpui_component::{
 
 use crate::data::Live;
 
+use crate::ui::app_panel::AppPanel;
 use crate::ui::avatar::Who;
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
@@ -44,6 +45,7 @@ use ar_repo::files::{self, Changes, Contents, Entry, WorkspaceInfo};
 use ar_repo::git::Repo;
 use ar_repo::watcher::{self, WatchHandle};
 use ar_store::git_data::{self, GitAction, GitState};
+use ar_store::processes::Status;
 use ar_store::ui_state::Pane;
 use ar_syntax::Language;
 use ar_syntax::rows::{self as syntax_row, RowHighlights, cached_rows, highlight_rows};
@@ -303,6 +305,7 @@ impl Folder {
 enum Tab {
     Changes,
     Files,
+    App,
 }
 
 /// How an open file shows.
@@ -491,6 +494,8 @@ pub struct FilesPanel {
     highlighting: Option<Task<()>>,
     /// How the file open before a restart showed, and the row at its top, until it opens again.
     left: Option<(String, usize)>,
+    /// The app of the chat's folder, for a chat in a repo.
+    app: Option<(Entity<AppPanel>, Subscription)>,
     /// Whether it leads to files' histories ([`FileEvent::History`]), as a repo's does.
     histories: bool,
 }
@@ -515,6 +520,7 @@ impl FilesPanel {
             subscriptions,
             highlighting: None,
             left: None,
+            app: None,
             histories: false,
         };
         this.look_up_authors(cx);
@@ -539,10 +545,30 @@ impl FilesPanel {
     /// Shows the files of `folder` instead, as when the thread moves to a worktree.
     pub fn set_folder(&mut self, folder: Entity<Folder>, cx: &mut Context<Self>) {
         self.subscriptions = Self::follow(&folder, cx);
+        if let Some((app, _)) = &self.app {
+            app.update(cx, |app, cx| app.set_folder(&folder, cx));
+        }
         self.folder = folder;
         self.expanded.clear();
         self.open = None;
         cx.notify();
+    }
+
+    /// Gives it a tab for the folder's app.
+    pub fn show_app(&mut self, app: Entity<AppPanel>, cx: &mut Context<Self>) {
+        let follow = cx.observe(&app, |_, _, cx| cx.notify());
+        self.app = Some((app, follow));
+    }
+
+    /// The tab shown: the app's only while the chat has one.
+    fn shown(&self, cx: &App) -> Tab {
+        let has_app = self.app.as_ref().is_some_and(|(app, _)| app.read(cx).waits(cx).is_none());
+        if self.tab == Tab::App && !has_app { Tab::Changes } else { self.tab }
+    }
+
+    /// Whether it's on the folder's app.
+    pub fn on_app(&self, cx: &App) -> bool {
+        self.shown(cx) == Tab::App
     }
 
     /// Has it lead to files' histories.
@@ -587,7 +613,12 @@ impl FilesPanel {
     /// Where the viewer is, to open it there again: its tab, and how the open file shows.
     pub fn place(&self, panel_hidden: bool) -> ar_store::ui_state::FileViewer {
         ar_store::ui_state::FileViewer {
-            tab: if self.tab == Tab::Files { "files" } else { "changes" }.to_owned(),
+            tab: match self.tab {
+                Tab::Changes => "changes",
+                Tab::Files => "files",
+                Tab::App => "app",
+            }
+            .to_owned(),
             mode: match (&self.open, &self.left) {
                 (Some(OpenFile { mode: Mode::File, .. }), _) => "file".to_owned(),
                 (None, Some((mode, _))) => mode.clone(),
@@ -610,7 +641,11 @@ impl FilesPanel {
     /// Puts the viewer as `place` says, as [`Self::place`] gave it. The file it had open opens with
     /// [`Self::open_again`], once its page shows.
     pub fn go_to(&mut self, place: &ar_store::ui_state::FileViewer, cx: &mut Context<Self>) {
-        self.tab = if place.tab == "files" { Tab::Files } else { Tab::Changes };
+        self.tab = match place.tab.as_str() {
+            "files" => Tab::Files,
+            "app" => Tab::App,
+            _ => Tab::Changes,
+        };
         self.layout = Layout::named(&place.layout);
         self.left = Some((place.mode.clone(), place.top));
         cx.notify();
@@ -1228,14 +1263,42 @@ impl Render for FilesPanel {
                 .text(Text::Xs, cx)
                 .child(SharedString::from(count.to_string()))
         });
+        let shown = self.shown(cx);
+        let app_tab = self.app.as_ref().map(|(app, _)| {
+            let (waits, process) = (app.read(cx).waits(cx), app.read(cx).process(cx));
+            let (color, name) = match process {
+                Some(process) if process.status == Status::Running => (Some(theme.success), "App, running"),
+                Some(process) if process.failed() => (Some(theme.danger), "App, failed"),
+                _ => (None, "App"),
+            };
+            Button::new("tab-app")
+                .ghost()
+                .small()
+                .selected(shown == Tab::App)
+                .disabled(waits.is_some())
+                .tooltip(waits.unwrap_or("App"))
+                .accessibility_label(name)
+                .child(icon(IconName::AppWindow, IconSize::Md).when_some(color, gpui::Styled::text_color))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tab = Tab::App;
+                    cx.notify();
+                }))
+        });
+        let app_actions =
+            self.app.as_ref().filter(|_| shown == Tab::App).map_or_default(|(app, _)| AppPanel::actions(app, cx));
+        // As tall as the buttons a tab may have at its end, which come and go.
         let tabs = h_flex()
+            .flex_none()
+            .h(px(28.) + space::S * 2.)
+            .px(space::S)
             .gap_1()
             .child(
                 Button::new("tab-changes")
                     .ghost()
                     .small()
-                    .selected(self.tab == Tab::Changes)
+                    .selected(shown == Tab::Changes)
                     .tooltip("Changes")
+                    .accessibility_label("Changes")
                     .child(h_flex().gap_1().child(icon(IconName::GitDiff, IconSize::Md)).children(badge))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tab = Tab::Changes;
@@ -1246,39 +1309,41 @@ impl Render for FilesPanel {
                 Button::new("tab-files")
                     .ghost()
                     .small()
-                    .selected(self.tab == Tab::Files)
+                    .selected(shown == Tab::Files)
                     .tooltip("Files")
+                    .accessibility_label("Files")
                     .child(icon(IconName::FileTree, IconSize::Md))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tab = Tab::Files;
                         cx.notify();
                     })),
             );
-        // A terminal in the folder, as the right panel's way to one.
+        // A terminal in the folder, as the right panel's way to one; the app's tab has its own at their place.
         let folder = self.folder.read(cx).info.folder.clone();
-        let tabs = tabs.child(div().flex_1()).child(
+        let terminal = (shown != Tab::App).then(|| {
             Button::new("open-terminal")
                 .ghost()
                 .small()
                 .tooltip("Open a terminal here")
                 .accessibility_label("Open a terminal here")
                 .child(icon(IconName::Terminal, IconSize::Md))
-                .on_click(move |_, window, cx| crate::ui::terminal::open_shell(&folder, window, cx)),
-        );
-        let content = match self.tab {
-            Tab::Files => self.render_files(cx).into_any_element(),
-            Tab::Changes => self.render_changes(cx).into_any_element(),
+                .on_click(move |_, window, cx| crate::ui::terminal::open_shell(&folder, window, cx))
+        });
+        let tabs = tabs.children(app_tab).child(div().flex_1()).children(app_actions).children(terminal);
+        let app = self.app.as_ref().map(|(app, _)| app.clone());
+        let content = match (shown, app) {
+            (Tab::App, Some(app)) => div().child(app),
+            (Tab::Files, _) => div().px(space::S).pb(space::S).child(self.render_files(cx)),
+            _ => div().px(space::S).pb(space::S).child(self.render_changes(cx)),
         };
         v_flex()
             .size_full()
-            .p_2()
-            .gap_2()
             .text(Text::Sm, cx)
             .bg(theme.background)
             .border_l_1()
             .border_color(theme.border)
             .child(tabs)
-            .child(div().flex_1().min_h_0().child(content))
+            .child(content.flex_1().min_h_0())
     }
 }
 

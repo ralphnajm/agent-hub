@@ -20,6 +20,7 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::data::{self, Live};
+use crate::ui::app_settings::AppSettings;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
 use crate::ui::parts::{SettingRow, heading_button, settings_group, settings_note, settings_page};
@@ -62,6 +63,8 @@ pub struct RepoSettingsView {
     embedded: bool,
     /// The repo's checks file as its main checkout has it: none without one, or what's wrong with it.
     checks: Result<Option<ChecksFile>, Vec<String>>,
+    /// How its app is run.
+    app: Entity<AppSettings>,
     /// The check being added.
     add: Option<AddCheck>,
 }
@@ -118,8 +121,10 @@ impl RepoSettingsView {
         })
         .detach();
         let checks = checks::read(&repo);
+        let app = cx.new(|cx| AppSettings::new(&repo, cx));
         let mut this = Self {
             repo,
+            app,
             agent,
             worktrees,
             config: None,
@@ -538,6 +543,7 @@ impl Render for RepoSettingsView {
             .children(self.fetch_row(cx))
             .children(self.github_row(cx))
             .children(self.worktrees_row(cx))
+            .child(self.app.clone())
             .children(self.checks_section(cx))
             .children(setup.unwrap_or_default());
         if self.embedded {

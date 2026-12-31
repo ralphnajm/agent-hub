@@ -114,6 +114,22 @@ pub struct Wake {
     pub timeout: Option<u64>,
 }
 
+/// What a process that's a repo's app belongs to: the folder it was started for, whichever of the
+/// folder's chats did ([`crate::apps`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppRun {
+    /// The checkout it's the app of: a repo's folder or a worktree.
+    pub folder: PathBuf,
+    /// The repo whose commands it's one of.
+    pub repo: PathBuf,
+    /// The command to run in the folder before its first start there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<String>,
+    /// The processes it takes the place of that still run: it starts once they've ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+}
+
 /// What [`start_in`] starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartSpec {
@@ -125,6 +141,7 @@ pub struct StartSpec {
     pub by: String,
     pub script: Option<ScriptRun>,
     pub wake: Option<Wake>,
+    pub app: Option<AppRun>,
 }
 
 /// A process, as the views and tools see it.
@@ -175,6 +192,9 @@ pub struct Process {
     /// For a command left running in the background ([`Wake`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<Wake>,
+    /// For a repo's app the user runs, what it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppRun>,
     /// It ended and whoever started it hasn't been told: written with its
     /// end, cleared once told ([`ProcessAction::Told`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -335,8 +355,15 @@ pub fn listed(read: &Reader<'_>, thread: &str, since: i64) -> Result<Vec<Process
 /// The processes that run (or are starting, or ending) in `folder` or a
 /// folder within it, which keep it in use.
 pub fn live_in(read: &Reader<'_>, folder: &Path) -> Result<Vec<Process>, Error> {
-    let live = read.filter::<Process>("json_extract(body, '$.status') IN ('starting', 'running', 'stopping')", &[])?;
-    Ok(live.into_iter().filter(|process| process.folder.starts_with(folder)).collect())
+    let of_app = |process: &Process| process.app.as_ref().is_some_and(|app| app.folder.starts_with(folder));
+    let mut live = live(read)?;
+    live.retain(|process| process.folder.starts_with(folder) || of_app(process));
+    Ok(live)
+}
+
+/// The processes that run, or are starting or ending.
+pub(crate) fn live(read: &Reader<'_>) -> Result<Vec<Process>, Error> {
+    read.filter::<Process>("json_extract(body, '$.status') IN ('starting', 'running', 'stopping')", &[])
 }
 
 /// Whether thread `thread` waits on a command it left running in the
@@ -447,6 +474,9 @@ pub enum ProcessAction {
     Url { id: String, run: u32, url: String },
     /// It ended; `tail` is the last lines of its output, kept for a script's run.
     Exited { id: String, run: u32, code: Option<i32>, signal: Option<String>, tail: Vec<String> },
+    /// The command to run first in an app's folder went well (said by the connector): the app itself
+    /// starts, as the next run of the same process.
+    SetUp { id: String, run: u32 },
     /// A script ran past its timeout (said by the connector): it's stopped. A command that ran past
     /// its own was stopped already.
     TimedOut { id: String, run: u32 },
@@ -476,6 +506,7 @@ impl Action for ProcessAction {
             Self::Failed { .. } => "process.failed",
             Self::Url { .. } => "process.url",
             Self::Exited { .. } => "process.exited",
+            Self::SetUp { .. } => "process.set_up",
             Self::TimedOut { .. } => "process.timed_out",
             Self::StopThread { .. } => "process.stop_thread",
             Self::StopScripts { .. } => "process.stop_scripts",
@@ -500,6 +531,7 @@ impl Action for ProcessAction {
                     by: who(&actor),
                     script: None,
                     wake: None,
+                    app: None,
                 };
                 start_in(tx, spec)?;
             }
@@ -514,6 +546,7 @@ impl Action for ProcessAction {
                     by: who(&actor),
                     script: None,
                     wake: Some(Wake { shell: shell.clone(), ..Wake::default() }),
+                    app: None,
                 };
                 start_in(tx, spec)?;
             }
@@ -535,6 +568,7 @@ impl Action for ProcessAction {
                             by: who(&actor),
                             script: None,
                             wake: Some(wake),
+                            app: None,
                         },
                     )
                 });
@@ -595,8 +629,7 @@ impl Action for ProcessAction {
                 (process.pid, process.exit_code, process.signal, process.error) = (None, None, None, None);
                 (process.stopped, process.ended, process.url) = (None, None, None);
                 process.notice = false;
-                queue(tx, START, &process)?;
-                tx.put(&process);
+                begin(tx, &mut process)?;
                 crate::automations::script_restarted(tx, &process)?;
             }
             Self::Stop { id } => {
@@ -628,6 +661,7 @@ impl Action for ProcessAction {
                     note_end(&mut process, was_live);
                     tx.put(&process);
                     crate::automations::script_ended(tx, &process, &[])?;
+                    go_on(tx, id)?;
                 }
             }
             Self::Url { id, run, url } => {
@@ -641,18 +675,24 @@ impl Action for ProcessAction {
             }
             Self::Exited { id, run, code, signal, tail } => {
                 connector_only(by_connector)?;
-                if let Some(mut process) = this_run(tx, id, *run)?
-                    && process.status != Status::Failed
-                {
-                    let was_live = process.status.is_live();
-                    process.status = Status::Exited;
-                    (process.exit_code, process.signal) = (*code, signal.clone());
-                    process.pid = None;
-                    process.ended = process.ended.or(Some(tx.now()));
-                    note_end(&mut process, was_live);
-                    tx.put(&process);
-                    crate::automations::script_ended(tx, &process, tail)?;
+                if let Some(process) = this_run(tx, id, *run)? {
+                    exited(tx, process, *code, signal.clone(), tail)?;
                 }
+            }
+            Self::SetUp { id, run } => {
+                connector_only(by_connector)?;
+                let Some(mut process) = this_run(tx, id, *run)? else { return Ok(()) };
+                if process.status != Status::Running {
+                    // Stopped as it ended: the app doesn't start any more.
+                    return exited(tx, process, Some(0), None, &[]);
+                }
+                if let Some(app) = &process.app {
+                    crate::apps::set_up(tx, app)?;
+                }
+                (process.status, process.pid, process.url) = (Status::Starting, None, None);
+                process.run += 1;
+                queue(tx, START, &process)?;
+                tx.put(&process);
             }
             Self::TimedOut { id, run } => {
                 connector_only(by_connector)?;
@@ -690,10 +730,7 @@ impl Action for ProcessAction {
                 if !by_app {
                     return Err(Refused::NotAllowed("Only the app stops every process".into()));
                 }
-                let live = tx
-                    .read()
-                    .filter::<Process>("json_extract(body, '$.status') IN ('starting', 'running', 'stopping')", &[])
-                    .map_err(invalid)?;
+                let live = live(&tx.read()).map_err(invalid)?;
                 let now = tx.now();
                 for mut process in live {
                     process.status = Status::Exited;
@@ -719,6 +756,78 @@ impl Action for ProcessAction {
         }
         Ok(())
     }
+}
+
+/// Records that `process` ended, with its exit `code` or the `signal` that ended it.
+fn exited(
+    tx: &mut Tx<'_>,
+    mut process: Process,
+    code: Option<i32>,
+    signal: Option<String>,
+    tail: &[String],
+) -> Result<(), Refused> {
+    if process.status == Status::Failed {
+        return Ok(());
+    }
+    let was_live = process.status.is_live();
+    process.status = Status::Exited;
+    (process.exit_code, process.signal) = (code, signal);
+    process.pid = None;
+    process.ended = process.ended.or(Some(tx.now()));
+    note_end(&mut process, was_live);
+    tx.put(&process);
+    crate::automations::script_ended(tx, &process, tail)?;
+    go_on(tx, &process.id)
+}
+
+/// Starts `process`, which is starting: at once, or an app once those it takes the place of have ended.
+fn begin(tx: &mut Tx<'_>, process: &mut Process) -> Result<(), Refused> {
+    let waits = match &mut process.app {
+        Some(app) => {
+            app.after = make_way(tx, &process.id, app)?;
+            !app.after.is_empty()
+        }
+        None => false,
+    };
+    if !waits {
+        queue(tx, START, process)?;
+    }
+    tx.put(process);
+    Ok(())
+}
+
+/// Stops the apps that `app`, process `id`, takes the place of: its folder's own, and with one at a
+/// time those of the repo's other folders. Those that still have to end.
+fn make_way(tx: &mut Tx<'_>, id: &str, app: &AppRun) -> Result<Vec<String>, Refused> {
+    let alone = crate::apps::of_repo(&tx.read(), &app.repo).map_err(invalid)?.one_at_a_time;
+    let why = Stopped::Asked { who: who(tx.actor()) };
+    let mut left = Vec::new();
+    for process in live(&tx.read()).map_err(invalid)? {
+        let in_the_way =
+            process.app.as_ref().is_some_and(|other| other.folder == app.folder || (alone && other.repo == app.repo));
+        if process.id == id || !in_the_way {
+            continue;
+        }
+        let ending = process.status != Status::Starting;
+        if ending {
+            left.push(process.id.clone());
+        }
+        stop(tx, process, why.clone())?;
+    }
+    Ok(left)
+}
+
+/// Starts the apps that waited only for process `ended`.
+fn go_on(tx: &mut Tx<'_>, ended: &str) -> Result<(), Refused> {
+    for mut process in live(&tx.read()).map_err(invalid)? {
+        let Some(app) = process.app.as_mut().filter(|app| app.after.iter().any(|id| id == ended)) else { continue };
+        app.after.retain(|id| id != ended);
+        if app.after.is_empty() && process.status == Status::Starting {
+            queue(tx, START, &process)?;
+        }
+        tx.put(&process);
+    }
+    Ok(())
 }
 
 /// Stops thread `thread`'s live processes for `why`, in the action that
@@ -776,9 +885,8 @@ pub fn start_in(tx: &mut Tx<'_>, spec: StartSpec) -> Result<Process, Refused> {
         check_script_room(tx, script, None)?;
     }
     let id = next_id(tx)?;
-    let process = Process { started: tx.now(), ..new_process(id, StartSpec { command, ..spec }) };
-    queue(tx, START, &process)?;
-    tx.put(&process);
+    let mut process = Process { started: tx.now(), ..new_process(id, StartSpec { command, ..spec }) };
+    begin(tx, &mut process)?;
     Ok(process)
 }
 
@@ -804,6 +912,7 @@ fn new_process(id: String, spec: StartSpec) -> Process {
         by: spec.by,
         script: spec.script,
         wake: spec.wake,
+        app: spec.app,
         notice: false,
     }
 }
@@ -900,7 +1009,7 @@ fn connector_only(by_connector: bool) -> Result<(), Refused> {
 }
 
 /// Who `actor` is, as a process records who started or stopped it.
-fn who(actor: &Actor) -> String {
+pub(crate) fn who(actor: &Actor) -> String {
     match actor {
         Actor::Operator => "operator".into(),
         Actor::Agent { thread } => format!("agent:{thread}"),

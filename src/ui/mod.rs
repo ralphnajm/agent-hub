@@ -1,5 +1,7 @@
 //! The app's window, built with GPUI and gpui-component.
 
+mod app_panel;
+mod app_settings;
 mod assets;
 mod attachments;
 mod automations;

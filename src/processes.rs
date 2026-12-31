@@ -1,11 +1,11 @@
-//! The processes agents and bots start through the app, carried out: the
+//! The processes agents and bots start through the app, and the apps the user runs, carried out: the
 //! `processes` connector on the sync engine starts and stops them
 //! (`ar_pty::run`) as the actions written first ask (`ar_store::processes`),
 //! and records what each did; the app stops them all as it quits, and at its
 //! start marks those a run that ended without quitting left, and forgets
 //! the processes and logs older than a week.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -13,8 +13,9 @@ use ar_agents::{background, supervisor};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError};
 use ar_data::{Action, Actor, Effect, Hub};
 use ar_pty::plain::Ended;
+use ar_store::apps::{self, AppAction, AppFolder};
 use ar_store::automations;
-use ar_store::processes::{self, CONNECTOR, GRACE, Process, ProcessAction, Status};
+use ar_store::processes::{self, AppRun, CONNECTOR, GRACE, Process, ProcessAction, Status};
 
 use crate::clock::now;
 
@@ -26,11 +27,13 @@ const QUIT_GRACE: Duration = Duration::from_secs(3);
 /// happens, from the threads that follow it.
 pub struct ProcessConnector {
     hub: Arc<Hub>,
+    /// The folder of the processes' logs.
+    logs: PathBuf,
 }
 
 impl ProcessConnector {
     pub fn new(hub: Arc<Hub>) -> Self {
-        Self { hub }
+        Self { hub, logs: processes::logs_dir() }
     }
 
     fn start(&self, process: &Process, ctx: &Context<'_>) -> Result<(), SyncError> {
@@ -59,26 +62,56 @@ impl ProcessConnector {
                 env.extend(crate::bot_keys::script_env(bot).unwrap_or_default());
             }
         }
-        let log = processes::log_file(&process.id);
+        let log = self.logs.join(format!("{id}.log"));
+        // An app's own command, or the one to run first in its folder.
+        let mut command = process.command.clone();
+        let mut folder = process.folder.clone();
+        let mut sets_up = false;
+        if let Some(app) = &process.app {
+            match ready_folder(app, &self.logs, ctx)? {
+                Ok(kept) => {
+                    env.push(("PORT".to_owned(), kept.port.to_string()));
+                    env.push(app_mark(&log));
+                    if let Some(first) = app.first.as_ref().filter(|first| kept.ready.as_ref() != Some(first)) {
+                        (command, folder, sets_up) = (first.clone(), app.folder.clone(), true);
+                    }
+                }
+                Err(message) => {
+                    ctx.apply(&ProcessAction::Failed { id, run, message })?;
+                    return Ok(());
+                }
+            }
+        }
         let spec = ar_pty::Spec {
             shell: background::shell(shell),
             id: process.id.clone(),
             run: process.run,
-            command: process.command.clone(),
-            folder: process.folder.clone(),
+            heading: process.app.is_some().then(|| format!("$ {command}")),
+            command,
+            folder,
             env,
             log: log.clone(),
         };
-        let (hub, sink_id) = (self.hub.clone(), id.clone());
+        let (hub, sink_id, is_app) = (self.hub.clone(), id.clone(), process.app.is_some());
         let started = ar_pty::run::start(spec, move |event| {
             let id = sink_id.clone();
             let action = match event {
+                // The first command's isn't the app's.
+                ar_pty::Event::Url(_) if sets_up => return,
                 ar_pty::Event::Url(url) => ProcessAction::Url { id, run, url },
                 ar_pty::Event::Exited { code, signal } => {
+                    if is_app {
+                        // Before its end is recorded: another may wait for its ports.
+                        supervisor::end_marked(&[mark_of(&log)], GRACE);
+                    }
                     tracing::info!(process = id, code, signal, "A process ended");
                     // The last lines it wrote, for a script's run to show.
                     let tail = ar_pty::log::tail(&log, SCRIPT_TAIL).map_or_default(|read| read.lines);
-                    ProcessAction::Exited { id, run, code, signal, tail }
+                    if sets_up && code == Some(0) {
+                        ProcessAction::SetUp { id, run }
+                    } else {
+                        ProcessAction::Exited { id, run, code, signal, tail }
+                    }
                 }
             };
             record(&hub, &action);
@@ -87,6 +120,11 @@ impl ProcessConnector {
             Ok(pid) => {
                 tracing::info!(process = process.id, pid, command = process.command, "Started a process");
                 ctx.apply(&ProcessAction::Started { id: process.id.clone(), run, pid })?;
+                // Stopped while it was being started.
+                let now = ctx.read(|read| processes::get(read, &process.id))?;
+                if now.is_none_or(|now| now.run == run && !now.status.is_live()) {
+                    ar_pty::run::stop(&process.id, GRACE);
+                }
                 if let Some(script) = &process.script {
                     time_out(
                         self.hub.clone(),
@@ -103,6 +141,58 @@ impl ProcessConnector {
         }
         Ok(())
     }
+}
+
+/// The folder of `app`, with its ports: picked at the first start there, and kept from then on.
+/// Or why it has none.
+fn ready_folder(app: &AppRun, logs: &Path, ctx: &Context<'_>) -> Result<Result<AppFolder, String>, SyncError> {
+    let Ok(meta) = std::fs::metadata(&app.folder) else {
+        return Ok(Err(format!("There's no folder {}", app.folder.display())));
+    };
+    let since = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).ok();
+    let made = meta.created().ok().and_then(since).and_then(|since| i64::try_from(since.as_millis()).ok());
+    let kept = ctx.read(apps::folders)?;
+    let folder = match kept.iter().find(|kept| kept.folder == app.folder) {
+        Some(known) if known.made == made => return Ok(Ok(known.clone())),
+        // Another folder at the same path: nothing ran in it yet.
+        Some(known) => AppFolder { made, ready: None, ..known.clone() },
+        None => {
+            let there: Vec<AppFolder> = kept.iter().filter(|kept| kept.folder.exists()).cloned().collect();
+            // Another Agent Hub on this computer, such as one being worked on, starts elsewhere.
+            let mut hasher = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(logs, &mut hasher);
+            let from = (std::hash::Hasher::finish(&hasher) % 1000).try_into().unwrap_or(0);
+            let free = |port| std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok();
+            let Some(port) = apps::pick_ports(&there, from, free) else {
+                return Ok(Err("There are no ports left for it".to_owned()));
+            };
+            AppFolder { folder: app.folder.clone(), made, port, ready: None }
+        }
+    };
+    let gone = kept.into_iter().map(|kept| kept.folder).filter(|folder| !folder.exists()).collect();
+    ctx.apply(&AppAction::Take { folder: folder.clone(), gone })?;
+    Ok(Ok(folder))
+}
+
+/// What everything an app starts has in its environment, to be found by when it stops, wherever it
+/// went: the log of its process, which no other has.
+fn app_mark(log: &Path) -> (String, String) {
+    ("AGENT_HUB_APP".to_owned(), log.display().to_string())
+}
+
+/// [`app_mark`], as the environment has it.
+fn mark_of(log: &Path) -> String {
+    let (name, value) = app_mark(log);
+    format!("{name}={value}")
+}
+
+/// The marks of the apps that run, as the store has it.
+fn live_marks(hub: &Hub) -> Vec<String> {
+    let all = hub.read(processes::all).unwrap_or_default();
+    all.iter()
+        .filter(|one| one.app.is_some() && one.status.is_live())
+        .map(|one| mark_of(&processes::log_file(&one.id)))
+        .collect()
 }
 
 /// How many of its last lines a script's run keeps (it shows the last few).
@@ -257,6 +347,11 @@ pub fn opened() -> i64 {
 /// logs not written to for a week.
 pub fn recover(hub: &Hub) {
     opened();
+    let left = live_marks(hub);
+    if !left.is_empty() {
+        // After a crash. Its terminal closed with the app, which what left it didn't notice.
+        std::thread::spawn(move || supervisor::end_marked(&left, GRACE));
+    }
     if let Err(err) = hub.apply(&Actor::App, &ProcessAction::AppQuit) {
         tracing::error!("Could not mark the processes an earlier run left: {err}");
     }
@@ -276,6 +371,7 @@ pub fn recover(hub: &Hub) {
 /// quit first, and the user is told how many.
 pub fn quit(hub: &Hub) {
     let running = ar_pty::run::count();
+    let apps = live_marks(hub);
     if let Err(err) = hub.apply(&Actor::App, &ProcessAction::AppQuit) {
         tracing::error!("Could not record the processes stopped as the app quits: {err}");
     }
@@ -286,6 +382,7 @@ pub fn quit(hub: &Hub) {
         tell(format!("Stopped {running} {processes}"));
     }
     ar_pty::run::stop_all(QUIT_GRACE);
+    supervisor::end_marked(&apps, Duration::from_secs(1));
 }
 
 /// Says `title` in a desktop notification, without holding up the quit
@@ -301,5 +398,85 @@ fn tell(title: String) {
     });
     if telling.is_ok() {
         let _ = shown.recv_timeout(Duration::from_secs(1));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::time::Instant;
+
+    use ar_data::sync::Engine;
+    use ar_store::apps::AppCommand;
+
+    use super::*;
+
+    fn wait<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(found) = found() {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn runs(pid: &str) -> bool {
+        Path::new("/proc").join(pid).join("cmdline").exists()
+    }
+
+    #[test]
+    fn an_app_starts_after_its_first_command_and_stopping_it_ends_all_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("shop");
+        std::fs::create_dir(&folder).unwrap();
+        let hub = Arc::new(Hub::in_memory().unwrap());
+        let connector = ProcessConnector { hub: hub.clone(), logs: dir.path().join("logs") };
+        let engine = Engine::start(&hub, vec![Box::new(connector)]).unwrap();
+        let apply = |action: &dyn Action| hub.apply(&Actor::Operator, action).unwrap();
+        let first = AppAction::SetFirst { repo: folder.clone(), first: "echo first >> order".into() };
+        apply(&first);
+        // A child in its group, and a daemon in a session of its own whose parent is gone.
+        let line = "echo app $PORT >> order; cut -d: -f3 /proc/self/cgroup > group; \
+                    sleep 60 & echo $! > child; (setsid sh -c 'echo $$ > daemon; exec sleep 60' &); wait";
+        let command = AppCommand::new("Shop", line, "").unwrap();
+        let run = AppAction::Run { thread: "t".into(), repo: folder.clone(), folder: folder.clone(), command };
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default().trim().to_owned();
+        let app = || hub.read(|read| apps::in_folder(read, &folder)).unwrap().unwrap();
+        let started = |id: &str| {
+            wait("it runs", || (app().id == id && app().status == Status::Running && app().run > 0).then_some(()));
+            wait("its children do", || {
+                let pids = [read("child"), read("daemon")];
+                pids.iter().all(|pid| !pid.is_empty() && runs(pid)).then_some(pids)
+            })
+        };
+        apply(&run);
+        let before = started("p1");
+        let port = hub.read(apps::folders).unwrap()[0].port;
+        assert_eq!(read("order"), format!("first\napp {port}"));
+        if !background::prefix().is_empty() {
+            assert!(read("group").contains("/background.slice/"), "{}", read("group"));
+        }
+
+        // Started again, the one before has ended whole, and the first command doesn't run again.
+        std::fs::remove_file(folder.join("child")).unwrap();
+        std::fs::remove_file(folder.join("daemon")).unwrap();
+        apply(&run);
+        let after = started("p2");
+        assert_eq!(before.map(|pid| runs(&pid)), [false, false]);
+        assert_eq!(read("order"), format!("first\napp {port}\napp {port}"));
+
+        apply(&ProcessAction::Stop { id: "p2".into() });
+        wait("it's stopped", || (app().status == Status::Exited).then_some(()));
+        assert_eq!(after.map(|pid| runs(&pid)), [false, false]);
+        let log = ar_pty::log::tail(&dir.path().join("logs/p1.log"), 50).unwrap().lines;
+        assert_eq!(log[0], "$ echo first >> order");
+
+        // Its folder gone, it says so.
+        std::fs::remove_dir_all(&folder).unwrap();
+        apply(&run);
+        wait("it fails", || (app().status == Status::Failed).then_some(()));
+        assert!(app().error.unwrap().starts_with("There's no folder"));
+        engine.shutdown();
     }
 }

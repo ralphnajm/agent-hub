@@ -137,6 +137,11 @@ impl Split {
         )
     }
 
+    /// The column of files, and the app, beside a chat.
+    pub fn chat_panel(window: &Window, cx: &App) -> Self {
+        Self::panel(Pane::ChatPanel, px(420.), workspace_width(window, cx), window, cx)
+    }
+
     pub fn diff(available: Pixels, window: &Window, cx: &App) -> Self {
         let half = available / 2.;
         let min = SIDEBAR_MIN.min(half);

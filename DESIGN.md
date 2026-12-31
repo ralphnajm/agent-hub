@@ -134,7 +134,7 @@ icon stands only where no particular bot is meant.
 ## Icons
 
 - **One set: [Phosphor](https://phosphoricons.com)** 2.1.1, in its regular weight; the filled weight
-  only for the rail's open section. Name icons with `ui::icons::IconName` and draw them with
+  only for the rail's open section and the App tab's large play. Name icons with `ui::icons::IconName` and draw them with
   `icon(name, IconSize::…)`. To add one, copy its SVG, unchanged, to `assets/icons/phosphor/` and
   name it in `ui/icons.rs`. gpui-component's own widgets get theirs from the same set, by the table
   there. No hand-drawn SVGs, emoji or text glyphs as icons. Tests fail on an icon outside the set,
@@ -334,6 +334,13 @@ icon stands only where no particular bot is meant.
   in place of its details. In a pull request's Files, the files it changes come first, under its key.
 - **Process page**: the state, address and folder over a terminal whose first line is the command. **Follow output** floats over
   its end while it's scrolled up. Stop and Restart are here, in the title bar, not on the rows of the Processes list.
+- **App tab** (a chat's right panel): before the first start, a round play button of 64px over the command it runs, a menu
+  with the others and a field for one's own; with none found, the field stands there and play is off. From then on, a row
+  of 40px with a dot, its name over the same menu, and its address at the end, over the output. Restart and Stop are at
+  the end of the tabs' row, and play takes Stop's place once it ended; the output stays. The tab's icon is in the success
+  color while it runs and in danger's once it failed, so the other tabs say so without a word. What the agent runs is
+  under the output, a row of 40px each with the robot. Where a name and its
+  address don't both fit, the address is its port alone (`:3000`), with all of it in its tooltip.
 - **Processes list**: what runs, then what failed since the app started, with a danger dot. A row is
   its name, then its address, or how long it has run if it has none. The heading counts those that run.
 - **Upcoming**: a row is the automation's name and when it runs next ("Tomorrow 09:00 · repeats"), or what it waits for.

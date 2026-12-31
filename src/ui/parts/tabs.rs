@@ -98,10 +98,15 @@ impl Tab {
 
 /// How wide `text` is on one line, as what it is.
 pub fn text_width(text: &SharedString, what: Type, window: &Window, cx: &App) -> Pixels {
+    text_width_in(text, cx.theme().font_family.clone(), what, window, cx)
+}
+
+/// [`text_width`], in the font `family`.
+pub fn text_width_in(text: &SharedString, family: SharedString, what: Type, window: &Window, cx: &App) -> Pixels {
     let theme = cx.theme();
     let run = TextRun {
         len: text.len(),
-        font: gpui::Font { weight: what.weight(), ..gpui::font(theme.font_family.clone()) },
+        font: gpui::Font { weight: what.weight(), ..gpui::font(family) },
         color: theme.foreground,
         background_color: None,
         underline: None,

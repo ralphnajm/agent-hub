@@ -47,6 +47,7 @@ use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::runner::{ContinueWith, ItemsChanged, ItemsPrepended, TRANSCRIPT_PAGE, ThreadRunner};
+use crate::ui::app_panel::AppPanel;
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::{FilesPanel, Folder};
 use crate::ui::outcomes::{Outcome, say};
@@ -272,7 +273,12 @@ impl ChatView {
             runner.update(cx, ThreadRunner::test_prompts);
         }
         let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cwd.clone(), cx));
-        subscriptions.push(cx.observe(&panel, |_, _, cx| cx.notify()));
+        // The user's own repo folder or worktree has an app to run; a bot's thread and a chat with no repo don't.
+        if runner.read(cx).bot.is_none() && !ar_store::settings::is_no_repo(&cwd) {
+            let app = cx.new(|cx| AppPanel::new(&runner, &folder, window, cx));
+            panel.update(cx, |panel, cx| panel.show_app(app, cx));
+        }
+        subscriptions.push(cx.observe(&panel, |this: &mut Self, _, cx| this.panel_changed(cx)));
         let processes = cx.new(|cx| ProcessesSection::new(&runner, cx));
         // The workspace's files, for links to them and the `@` picker.
         folder.update(cx, Folder::index);
@@ -465,6 +471,18 @@ impl ChatView {
         }
     }
 
+    /// What the agent runs stands under the app's output differently than under the files.
+    fn panel_changed(&mut self, cx: &mut Context<Self>) {
+        let on_app = self.panel.read(cx).on_app(cx);
+        self.processes.update(cx, |processes, cx| {
+            if processes.under_app != on_app {
+                processes.under_app = on_app;
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
     /// Dragging the files narrower than they go closes them.
     fn hide_panel(&mut self, cx: &mut Context<Self>) {
         self.set_panel_open(false, cx);
@@ -521,11 +539,9 @@ impl ChatView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        use crate::ui::resize_handle::{Split, workspace_width};
+        use crate::ui::resize_handle::Split;
         let shown = self.show_panel && self.runner.read(cx).bot.is_none();
-        let split = shown.then(|| {
-            Split::panel(ar_store::ui_state::Pane::ChatPanel, px(420.), workspace_width(window, cx), window, cx)
-        });
+        let split = shown.then(|| Split::chat_panel(window, cx));
         h_flex()
             .relative()
             .size_full()

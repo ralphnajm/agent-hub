@@ -42,6 +42,9 @@ pub struct Spec {
     pub shell: Vec<String>,
     /// Where its output goes, appended.
     pub log: PathBuf,
+    /// Starts its output, on a line of its own, such as the command it runs; without one, only a
+    /// start after the first says so.
+    pub heading: Option<String>,
 }
 
 /// What happened to a process.
@@ -80,7 +83,14 @@ pub(crate) fn live() -> std::sync::MutexGuard<'static, BTreeMap<String, Live>> {
     LIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// How wide and tall the terminal a process writes to is.
+/// The sizes views gave the terminals of processes that weren't running: theirs once they start.
+static WANTED: Mutex<BTreeMap<String, PtySize>> = Mutex::new(BTreeMap::new());
+
+fn wanted() -> std::sync::MutexGuard<'static, BTreeMap<String, PtySize>> {
+    WANTED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How wide and tall the terminal a process writes to is, until a view has it.
 const SIZE: PtySize = PtySize { rows: 50, cols: 200, pixel_width: 0, pixel_height: 0 };
 /// How long, once a process ended, its last output has to be read.
 const DRAIN: Duration = Duration::from_secs(1);
@@ -103,10 +113,14 @@ pub fn start(spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Result
         .append(true)
         .open(&spec.log)
         .with_context(|| format!("Couldn't open {}", spec.log.display()))?;
-    if spec.run > 1 && log.metadata().is_ok_and(|meta| meta.len() > 0) {
-        let _ = log.write_all(b"\r\n\x1b[2m--- Restarted ---\x1b[0m\r\n");
+    let has_output = log.metadata().is_ok_and(|meta| meta.len() > 0);
+    let restarted = || (spec.run > 1 && has_output).then_some("--- Restarted ---");
+    if let Some(heading) = spec.heading.as_deref().or_else(restarted) {
+        let before = if has_output { "\r\n" } else { "" };
+        let _ = write!(log, "{before}\x1b[2m{}\x1b[0m\r\n", heading.replace('\n', "\r\n"));
     }
-    let pty = native_pty_system().openpty(SIZE).context("Couldn't open a terminal for it")?;
+    let size = wanted().remove(&spec.id).unwrap_or(SIZE);
+    let pty = native_pty_system().openpty(size).context("Couldn't open a terminal for it")?;
     let mut command = shell(&spec.shell, &spec.command);
     command.cwd(&spec.folder);
     command.env("TERM", "xterm-256color");
@@ -275,13 +289,17 @@ pub fn write(id: &str, bytes: Vec<u8>) -> bool {
 
 /// Makes process `id`'s terminal `columns` by `rows`, as the view attached
 /// to it is; what it writes from then on fits that.
+/// One that isn't running has it from its next start.
 pub fn resize(id: &str, columns: u16, rows: u16) {
-    let master = live().get(id).and_then(|live| match &live.io {
-        Io::Terminal { master, .. } => Some(master.clone()),
-        Io::Plain { .. } => None,
-    });
-    let Some(master) = master else { return };
     let size = PtySize { rows: rows.max(1), cols: columns.max(2), pixel_width: 0, pixel_height: 0 };
+    let master = match live().get(id).map(|live| &live.io) {
+        Some(Io::Terminal { master, .. }) => master.clone(),
+        Some(Io::Plain { .. }) => return,
+        None => {
+            wanted().insert(id.to_owned(), size);
+            return;
+        }
+    };
     if let Err(err) = master.lock().unwrap_or_else(PoisonError::into_inner).resize(size) {
         tracing::debug!("Couldn't resize {id}'s terminal: {err}");
     }
@@ -356,6 +374,7 @@ mod tests {
             env: vec![("GREETING".into(), "hello from the env".into())],
             shell: Vec::new(),
             log: log.clone(),
+            heading: None,
         };
         let (sender, events) = mpsc::channel();
         let sender = Mutex::new(sender);
@@ -449,6 +468,33 @@ mod tests {
     }
 
     #[test]
+    fn a_view_there_before_it_starts_gives_it_its_size_and_its_heading_comes_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("t-size.log");
+        resize("t-size", 47, 12);
+        let (sender, events) = mpsc::channel();
+        let sender = Mutex::new(sender);
+        let spec = |run| Spec {
+            id: "t-size".into(),
+            run,
+            command: "stty size".into(),
+            folder: dir.path().to_path_buf(),
+            env: Vec::new(),
+            shell: Vec::new(),
+            log: log.clone(),
+            heading: Some("$ stty size".into()),
+        };
+        start(spec(1), move |event| {
+            let _ = sender.lock().unwrap().send(event);
+        })
+        .unwrap();
+        events.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(crate::log::tail(&log, 5).unwrap().lines, ["$ stty size", "12 47"]);
+        // Only for that start: a view that shows it now would say so again.
+        assert!(wanted().get("t-size").is_none());
+    }
+
+    #[test]
     fn a_missing_folder_is_refused() {
         let spec = Spec {
             id: "t-missing".into(),
@@ -458,6 +504,7 @@ mod tests {
             env: Vec::new(),
             shell: Vec::new(),
             log: std::env::temp_dir().join("ar-pty-missing.log"),
+            heading: None,
         };
         assert!(start(spec, |_| {}).is_err());
     }

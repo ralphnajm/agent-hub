@@ -36,6 +36,11 @@ pub fn init(cx: &App) {
     .detach();
 }
 
+/// Opens the address of what runs on this computer, an app's or a process's: the one place that says where.
+pub fn open_address(url: &str, cx: &App) {
+    cx.open_url(url);
+}
+
 /// Opens `url` in the user's browser and brings it to the front.
 pub fn open(url: &str) -> Result<(), ar_oauth::Error> {
     if ar_oauth::test_browser().is_none()

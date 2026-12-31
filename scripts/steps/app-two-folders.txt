@@ -1,0 +1,92 @@
+# Each folder runs its own app on ports of its own, side by side: one in the repo's checkout, one in a chat's worktree.
+# With "Run one app at a time" on, starting it in one folder stops it in the other. A chat with no repo has no app, and
+# one that gets a worktree with its first message has it from then on.
+# setup: cp "$ROOT/scripts/fake-app.py" "$REPO/serve.py" && printf 'dev:\n\t@python3 serve.py\n' > "$REPO/Makefile" && printf 'worker.pid\n' > "$REPO/.gitignore" && git -C "$REPO" add -A && git -C "$REPO" commit -qm "Add the server" && git -C "$REPO" worktree add -q "$(dirname "$REPO")/wt" -b wt-branch && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Work in a worktree" "$(dirname "$REPO")/wt" idle
+# env: AR_TEST_THREAD=19e0000000a-1-0
+click Show files and changes
+click App
+click Start the app
+within 15 entity process id=p1 status=running
+within 10 textmatch localhost:\d+
+sql SELECT json_extract(body, '$.app.folder') LIKE '%/wt' FROM entities WHERE kind = 'process' AND id = 'p1' => 1
+settled
+shot worktree
+# A new chat in the repo's own folder has not started its app.
+key ctrl+n
+click Choose workspace: Choose repo
+type demo
+key Down Return
+click demo · main
+text Choose workspace: demo · main
+click Message Hub
+type hello there
+key Return
+item OK: hello there
+click Show files and changes
+click App
+text Command: make dev
+notext Stop the app
+click Start the app
+within 15 entity process id=p2 status=running
+within 10 textmatch localhost:\d+
+entity process id=p1 status=running
+sql SELECT count(DISTINCT json_extract(body, '$.port')) FROM entities WHERE kind = 'app_folder' => 2
+sql SELECT count(DISTINCT json_extract(body, '$.url')) FROM entities WHERE kind = 'process' => 2
+sh for url in $(grep -ho 'http://localhost:[0-9]*/' "$XDG"/data/agent-hub/processes/*.log); do curl -sf "$url" > /dev/null || exit 1; done
+shot both
+# What the agent runs is under the app, with the robot; its app is in no list.
+sh python3 scripts/mcp-call.py "hello there" process_start '{"command":"python3 -u -m http.server 0 --bind 127.0.0.1","name":"storybook"}'
+within 15 entity process id=p3 name=storybook status=running
+within 10 text storybook
+text Started by an agent
+notext Show the output of make dev
+within 10 textmatch 127\.0\.0\.1:\d+
+settled
+shot agent
+click Changes
+text Processes (1)
+click App, running
+click Show the output of storybook
+text $ python3 -u -m http.server 0 --bind 127.0.0.1
+click last hello there
+text Stop the app
+# One app at a time: starting it here again stops the worktree's.
+click Repos
+textmatch demo · main.*
+rclick 124 96
+click Settings
+click Run one app at a time
+within 10 entity repo_app one_at_a_time=true
+click Conversations
+click Restart the app
+within 15 entity process id=p4 status=running
+entity process id=p1 status=exited
+entity process id=p2 status=exited
+entity process id=p3 status=running
+click Work in a worktree
+text Start the app
+text Stopped
+# A chat that waits for its worktree has nothing to run yet, and one with no repo has no app.
+key ctrl+n
+click Choose workspace: demo · main
+key Return
+click demo · New worktree
+click Show files and changes
+disabled App
+settled
+shot no-worktree-yet
+click Message Hub
+type its own
+key Return
+within 15 item OK: its own
+click App
+click Start the app
+within 15 entity process id=p5 status=running
+sql SELECT json_extract(body, '$.app.folder') LIKE '%/demo' OR json_extract(body, '$.app.folder') LIKE '%/wt' FROM entities WHERE kind = 'process' AND id = 'p5' => 0
+key ctrl+n
+click Choose workspace: demo · New worktree
+key Up Return
+text Choose workspace: No repo
+click Show files and changes
+text Changes
+notext App

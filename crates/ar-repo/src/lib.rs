@@ -20,6 +20,7 @@ pub mod refs;
 pub mod review;
 pub mod search;
 pub mod split;
+pub mod start;
 pub mod watcher;
 pub mod working;
 pub mod worktree;

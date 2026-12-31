@@ -139,10 +139,10 @@ impl TerminalView {
         Self::with(terminal, Source::Shell(session), folder, io, async_channel::bounded(1).0, cx)
     }
 
-    /// Process `id`, attached: the `command` it runs, its log so far, then what it writes as it
+    /// Process `id`, attached: the `command` it runs, unless its log says so, its log so far, then what it writes as it
     /// writes it; what's typed goes to it while it runs. A `plain` one writes to
     /// no terminal, whose lines are given the ends one has.
-    pub fn process(id: String, command: String, folder: PathBuf, plain: bool, cx: &mut Context<Self>) -> Self {
+    pub fn process(id: String, command: Option<String>, folder: PathBuf, plain: bool, cx: &mut Context<Self>) -> Self {
         let path = processes::log_file(&id);
         let (wake, woken) = async_channel::bounded(1);
         let log_id = id.clone();
@@ -154,7 +154,9 @@ impl TerminalView {
                 }
             }
             let started = this.update(cx, |this, cx| {
-                this.terminal.start_with(&command);
+                if let Some(command) = &command {
+                    this.terminal.start_with(command);
+                }
                 cx.emit(TerminalEvent::Changed);
                 cx.notify();
             });

@@ -327,7 +327,7 @@ The dependencies column lists direct dependencies within this workspace.
 
 | Crate | Owns | Depends on |
 | --- | --- | --- |
-| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, branches and other refs (`refs`), the commit graph (`graph`) and the search of its commits (`search`), one commit in full (`commit`), what isn't committed (`working`), changes and diffs, file indexing and path matching, finding text in files for the global search (`grep`, a `git grep` run on demand, with no index), filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
+| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, branches and other refs (`refs`), the commit graph (`graph`) and the search of its commits (`search`), one commit in full (`commit`), what isn't committed (`working`), changes and diffs, file indexing and path matching, finding text in files for the global search (`grep`, a `git grep` run on demand, with no index), the commands that start a repo's app as its files say (`start`), filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-claude-sdk`](../crates/ar-claude-sdk) | The Claude Agent SDK, downloaded from npm by its pin, checked, unpacked and kept by version. See [The Claude Agent SDK](#the-claude-agent-sdk). | `ar-http` |
@@ -336,7 +336,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-store`, `ar-tasks` |
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
-| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), repos' refs, commit graphs, uncommitted changes and fetches (`git_refs`, `git_graph`, `git_search`, `git_working`, `git_fetch`), the sweep of the agents' worktrees (`worktree_sweep`), the clean-up of old scratch pads (`storage_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
+| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), repos' refs, commit graphs, uncommitted changes and fetches (`git_refs`, `git_graph`, `git_search`, `git_working`, `git_fetch`), the sweep of the agents' worktrees (`worktree_sweep`), the clean-up of old scratch pads (`storage_sweep`), the processes agents and bots start (`processes`), how repos' apps are run (`apps`), and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model and the pull requests on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-doc`, `ar-repo`, `ar-store`, `ar-video` |
 | [`ar-video`](../crates/ar-video) | What kind of video a file's bytes are, and, through the machine's `ffmpeg`, its length and a still of it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
@@ -677,6 +677,38 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
   command. A bot's own commands are processes
   already (`Process::is_call`), so its column lists only those. What Claude Code leaves running after a turn
   isn't listed.
+
+### Running a repo's app
+
+The user runs the repo's app from the App tab of a chat's right panel ([`ui::app_panel`](../src/ui/app_panel.rs)).
+It's offered in a chat of a repo: not with no repo, not in a bot's own thread, and not in a chat that has yet to get
+its worktree.
+
+- **What it is.** A process (above) with `app` set (`processes::AppRun`): the folder it belongs to (a checkout or a
+  worktree), its repo, the command to run first there and the processes it waits for. It's the folder's rather than the
+  chat's, so every chat there shows the same one (`apps::in_folder`), and the lists of processes leave out that of
+  their own folder. It still stops with the chat that started it.
+- **Commands** are in the database, in a `repo_app` a repo ([`ar_store::apps`](../crates/ar-store/src/apps.rs)): the
+  user's own, the one last picked, what runs first in a new folder, and whether one runs at a time. Those found in the
+  repo's files ([`ar_repo::start`](../crates/ar-repo/src/start.rs)) are read off the UI thread while the tab is on
+  screen, and only offered. Only the operator may apply these actions: no agent or bot says what runs.
+- **One after the other.** `AppAction::Run` makes a new process and stops the folder's one that runs, and with one at a
+  time those of the repo's other folders. The new one's `after` names those still ending, and its start is queued with the
+  end of the last, so its ports are free. A restart is the same with the same command.
+- **Ports.** An `app_folder` a folder has the first of its ten ports, picked by the connector at the first start
+  there: ten that no other folder has and nothing listens on, between 21000 and 30999 (under those the systems give out
+  themselves), from a place that differs between data folders. `PORT` is the first. They're free again once the folder
+  is gone.
+- **First in a new folder.** With `first` set and not yet done in the folder (`AppFolder::ready`), the connector runs that
+  instead; when it goes well, `SetUp` queues the app as the next run of the same process, else the process has ended.
+  A folder made again at the same path (its creation time differs) is new.
+- **Stopping all of it.** Everything an app starts has `AGENT_HUB_APP` in its environment, the path of its log. When it
+  ends, before that's recorded, what still has it is ended (`supervisor::end_marked`), also in a session of its own;
+  so it is as the app quits, and at the next start after a crash. What clears its environment, or isn't its child, such as
+  a container left by `docker compose up -d`, isn't reached. Windows ends the process tree.
+- **Its log** starts with each command it ran (`Spec::heading`). A view there before the process starts gives its
+  terminal its size (`ar_pty::run::resize`).
+- **Its address** opens through `browser::open_address`, as every process's does.
 
 ## Terminals
 

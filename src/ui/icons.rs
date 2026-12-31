@@ -48,6 +48,8 @@ macro_rules! widget_icons {
 }
 
 icon_names! {
+    /// The repo's app, as it runs.
+    AppWindow => "app-window",
     Archive => "archive",
     ArchiveRestore => "box-arrow-up",
     ArrowDown => "arrow-down",
@@ -148,6 +150,7 @@ icon_names! {
     PenNib => "pen-nib",
     Pencil => "pencil-simple",
     Play => "play",
+    PlayFill => "play-fill",
     Plug => "plug",
     Plus => "plus",
     PlusMinus => "plus-minus",
@@ -331,7 +334,7 @@ mod tests {
     }
 
     /// Every icon is Phosphor's, drawn like the rest, and the folder has no
-    /// other: only the rail has filled ones.
+    /// other: only the rail and the App tab's play have filled ones.
     #[test]
     fn every_icon_is_drawn_like_the_set() {
         let mut problems = Vec::new();
@@ -355,7 +358,7 @@ mod tests {
     }
 
     /// Nothing in the UI draws an image outside the set but the app's mark and
-    /// the logos, and filled icons are the rail's.
+    /// the logos, and filled icons are the rail's and the App tab's play.
     #[test]
     fn the_ui_uses_one_icon_set() {
         let mut problems = Vec::new();
@@ -375,8 +378,11 @@ mod tests {
                 {
                     problems.push(format!("{}: use crate::ui::icons::IconName", at()));
                 }
-                if !path.ends_with("ui/sidebar.rs") && names(line).iter().any(|name| name.ends_with("Fill")) {
-                    problems.push(format!("{}: only the rail's open section is filled", at()));
+                let may_fill = |name: &str| {
+                    path.ends_with("ui/sidebar.rs") || (path.ends_with("ui/app_panel.rs") && name == "PlayFill")
+                };
+                if names(line).iter().any(|name| name.ends_with("Fill") && !may_fill(name)) {
+                    problems.push(format!("{}: only the rail's open section and the App tab's play are filled", at()));
                 }
             }
         }

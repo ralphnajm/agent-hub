@@ -24,7 +24,7 @@ pub use settings::{
 };
 pub use sidebar::{SidebarRow, heading_button, sidebar_heading, sidebar_note};
 pub use state::{Selectable, drop_ring, muted_ink};
-pub use tabs::{Segments, Tab, Tabs, tabs_that_fit, text_width};
+pub use tabs::{Segments, Tab, Tabs, tabs_that_fit, text_width, text_width_in};
 
 #[cfg(test)]
 mod tests {

@@ -388,6 +388,74 @@ pub fn create(repo: &Path, name: &str) -> Result<PathBuf> {
     Ok(folder)
 }
 
+/// Has `folder` be a checkout of `commit` in the repository of `repo`, to run it in: a worktree on no branch, away from
+/// the user's own, made now or moved there. What was changed in it stays, and stops a move that would lose it. Whether
+/// anything was checked out.
+///
+/// The code may be someone else's, so nothing of it runs here: a repository's hooks may be files of the checkout
+/// (`core.hooksPath`), so they're off.
+pub fn check_out(repo: &Path, folder: &Path, commit: &str) -> Result<bool> {
+    let main = main_checkout(repo).context("It isn't in a git repository")?;
+    let head = |folder: &Path| git_out(folder, &["rev-parse", "HEAD"]).map(|head| head.trim().to_owned());
+    if folder.exists() {
+        // Only one of this repository: another's folder there isn't ours to change.
+        if main_checkout(folder).is_none_or(|of| of.canonicalize().ok() != main.canonicalize().ok()) {
+            bail!("{} is something else's", folder.display());
+        }
+        if head(folder).as_deref() == Some(commit) {
+            return Ok(false);
+        }
+        let output = without_hooks(folder).args(["checkout", "--quiet", "--detach", commit, "--"]).output()?;
+        if !output.status.success() {
+            tracing::warn!("Couldn't check out {commit}: {}", String::from_utf8_lossy(&output.stderr).trim());
+            bail!("Files changed in {} are in the way of the new commits", folder.display());
+        }
+    } else {
+        // One removed by hand leaves its record behind until pruned.
+        let _ = git(&main, &["worktree", "prune"], None);
+        if let Some(parent) = folder.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("Could not make {}", parent.display()))?;
+        }
+        let mut add = without_hooks(&main);
+        let output = add.args(["worktree", "add", "--quiet", "--detach"]).arg(folder).arg(commit).output()?;
+        if !output.status.success() {
+            bail!("git worktree add failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+    }
+    if head(folder).as_deref() != Some(commit) {
+        bail!("{} isn't at {commit}", folder.display());
+    }
+    Ok(true)
+}
+
+/// Removes what [`check_out`] made at `folder` for `commit`, or finds it gone; not with anything uncommitted in it, or
+/// commits made there.
+pub fn remove_checkout_of(folder: &Path, commit: &str) -> Result<(), NotRemoved> {
+    if !folder.exists() {
+        return Ok(());
+    }
+    if matches!(removal(folder), Removal::NotWorktree) {
+        return Err(NotRemoved::Failed(format!("{} isn't a git worktree", folder.display())));
+    }
+    match uncommitted(folder) {
+        0 => {}
+        count => return Err(NotRemoved::Kept(Kept::Uncommitted(count))),
+    }
+    let head = git_out(folder, &["rev-parse", "HEAD"]);
+    if head.is_none_or(|head| head.trim() != commit) && !on_a_branch(folder) {
+        return Err(NotRemoved::Kept(Kept::Detached));
+    }
+    // Git looks for changes again itself.
+    remove_checkout(folder, false).map(|_| ()).map_err(|err| NotRemoved::Failed(format!("{err:#}")))
+}
+
+/// Git in `dir` with no hooks, nor a file system monitor, which is a command too.
+fn without_hooks(dir: &Path) -> Command {
+    let mut command = command(dir, &["-c", "core.hooksPath=/dev/null/none", "-c", "core.fsmonitor=false"]);
+    command.args(["-c", "submodule.recurse=false"]);
+    command
+}
+
 /// Adds `pattern` to the local excludes of the repository at `main`, unless it's there.
 fn exclude(main: &Path, pattern: &str) -> Result<()> {
     let path = git_out(main, &["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"])

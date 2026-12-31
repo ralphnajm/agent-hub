@@ -537,6 +537,17 @@ impl Repo {
         Ok(dirs)
     }
 
+    /// Every file commit `id` has.
+    pub fn paths_at(&self, id: &str) -> Result<BTreeSet<String>> {
+        check_id(id)?;
+        let output = self.command().args(["ls-tree", "-r", "-z", "--full-tree", "--name-only", id]).output()?;
+        if !output.status.success() {
+            bail!("Commit {id} no longer exists");
+        }
+        let paths = output.stdout.split(|byte| *byte == 0).filter(|path| !path.is_empty());
+        Ok(paths.map(|path| String::from_utf8_lossy(path).into_owned()).collect())
+    }
+
     /// The repository's main branch: the remote's default branch, or else a
     /// local `main` or `master`.
     pub fn main_branch(&self) -> Option<String> {

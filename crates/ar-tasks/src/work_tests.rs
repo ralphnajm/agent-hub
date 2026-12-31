@@ -393,6 +393,7 @@ fn hosted(author: Actor, reviewers: Vec<Party>) -> PullRequest {
         checks_head: Some("h1".into()),
         checks_unreported: false,
         checks_truncated: false,
+        head_repo: None,
         in_scope: true,
     });
     review

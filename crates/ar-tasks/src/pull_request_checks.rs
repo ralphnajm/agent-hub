@@ -723,6 +723,7 @@ mod tests {
                 checks_head: Some(head.into()),
                 checks_unreported: checks == PullRequestChecks::Running,
                 checks_truncated: truncated,
+                head_repo: None,
                 in_scope: true,
             }),
             ..ReviewRequest::default()

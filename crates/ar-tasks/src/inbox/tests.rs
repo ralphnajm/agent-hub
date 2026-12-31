@@ -265,6 +265,7 @@ impl Bench {
             reviewers: vec!["ada".into()],
             branch: "work19".into(),
             head: "head".into(),
+            head_repo: None,
             base_branch: "main".into(),
             base: "base".into(),
             created: self.now - 600,

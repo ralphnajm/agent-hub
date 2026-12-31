@@ -126,12 +126,23 @@ pub struct AppRun {
     pub folder: PathBuf,
     /// The repo whose commands it's one of.
     pub repo: PathBuf,
+    /// What's to be checked out in the folder first, when it's one made to run a pull request in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<CopyOf>,
     /// The command to run in the folder before its first start there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first: Option<String>,
     /// The processes it takes the place of that still run: it starts once they've ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
+}
+
+/// A pull request run in a folder of its own, as its work is checked out nowhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyOf {
+    /// The pull request, by its id (`r12`).
+    pub review: String,
+    pub commit: String,
 }
 
 /// What [`start_in`] starts.
@@ -363,6 +374,17 @@ pub fn live_in(read: &Reader<'_>, folder: &Path) -> Result<Vec<Process>, Error> 
     let mut live = live(read)?;
     live.retain(|process| process.folder.starts_with(folder) || of_app(process));
     Ok(live)
+}
+
+/// Stops what runs in `folder` or a folder within it: whether anything did.
+pub fn stop_in(tx: &mut Tx<'_>, folder: &Path) -> Result<bool, Refused> {
+    let live = live_in(&tx.read(), folder).map_err(invalid)?;
+    let any = !live.is_empty();
+    for process in live.into_iter().filter(|process| process.status != Status::Stopping) {
+        let who = who(tx.actor());
+        stop(tx, process, Stopped::Asked { who })?;
+    }
+    Ok(any)
 }
 
 /// The processes that run, or are starting or ending.

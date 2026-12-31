@@ -97,6 +97,7 @@ pub struct PullRequest {
     author: Option<Person>,
     head_ref_name: String,
     head_ref_oid: String,
+    head_repository: Option<HeadRepository>,
     base_ref_name: String,
     base_ref_oid: String,
     merge_commit: Option<Commit>,
@@ -110,6 +111,12 @@ pub struct PullRequest {
     reviews: Option<Nodes<Round>>,
     review_threads: Option<Nodes<Thread>>,
     comments: Option<Nodes<Comment>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HeadRepository {
+    name_with_owner: String,
 }
 
 /// A reviewer's latest review that approves or requests changes.
@@ -481,6 +488,7 @@ impl PullRequest {
             reviewers,
             reviewer_answers,
             branch: self.head_ref_name,
+            head_repo: self.head_repository.map(|repo| repo.name_with_owner),
             head: self.head_ref_oid,
             base_branch: self.base_ref_name,
             base: self.base_ref_oid,
@@ -654,6 +662,7 @@ mod tests {
         assert!(review.involves_viewer);
         assert_eq!(review.reviewers, ["583231"]);
         assert_eq!(review.checks, PullRequestChecks::Running);
+        assert_eq!(review.head_repo.as_deref(), Some("grace/demo"));
         assert_eq!(review.rounds[0].verdict, Verdict::Approved);
         assert_eq!(review.threads[0].comments[0].round, review.rounds[0].remote.id);
         assert_eq!(review.threads[0].comments.len(), 2);

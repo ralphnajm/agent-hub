@@ -371,3 +371,48 @@ fn a_worktree_that_cant_be_made_says_why() {
     let error = create(dir.path(), "a").unwrap_err().to_string();
     assert!(error.contains("hub-a"), "{error}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_commit_is_checked_out_to_run_without_its_hooks_and_goes_unless_changed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (dir, main, tree) = setup();
+    let head = |folder: &Path| git_out(folder, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+    // Hooks kept in the repository, as some tools set them up: the commit brings its own.
+    run(&main, &["config", "core.hooksPath", ".hooks"]);
+    std::fs::create_dir(tree.join(".hooks")).unwrap();
+    let (hook, ran) = (tree.join(".hooks/post-checkout"), dir.path().join("ran"));
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    commit(&tree, "b.txt", "b\n", "b");
+    let first = head(&tree);
+    commit(&tree, "b.txt", "bb\n", "bb");
+    let second = head(&tree);
+
+    let copy = dir.path().join("apps/main-r1");
+    assert!(check_out(&main, &copy, &first).unwrap());
+    assert!(!check_out(&main, &copy, &first).unwrap(), "it's there");
+    assert_eq!((head(&copy), Repo::discover(&copy).unwrap().branch()), (first.clone(), None));
+    assert!(check_out(&main, &copy, &second).unwrap());
+    assert!(!ran.exists(), "a hook ran");
+    // Moved back it would lose what was changed.
+    std::fs::write(copy.join("b.txt"), "changed\n").unwrap();
+    assert!(check_out(&main, &copy, &first).unwrap_err().to_string().contains("in the way"));
+    assert_eq!(std::fs::read_to_string(copy.join("b.txt")).unwrap(), "changed\n");
+    // Nor does it go with that, or with a new file, or a commit made there.
+    assert_eq!(remove_checkout_of(&copy, &second), Err(NotRemoved::Kept(Kept::Uncommitted(1))));
+    run(&copy, &["checkout", "-q", "b.txt"]);
+    std::fs::write(copy.join("new.txt"), "new\n").unwrap();
+    assert_eq!(remove_checkout_of(&copy, &second), Err(NotRemoved::Kept(Kept::Uncommitted(1))));
+    std::fs::remove_file(copy.join("new.txt")).unwrap();
+    run(&copy, &["commit", "-q", "--allow-empty", "-m", "Made there"]);
+    assert_eq!(remove_checkout_of(&copy, &second), Err(NotRemoved::Kept(Kept::Detached)));
+    run(&copy, &["reset", "-q", "--hard", &second]);
+    remove_checkout_of(&copy, &second).unwrap();
+    assert!(!copy.exists());
+    remove_checkout_of(&copy, &second).unwrap();
+    // Something else's folder is left alone.
+    std::fs::create_dir(&copy).unwrap();
+    assert!(check_out(&main, &copy, &first).is_err());
+    assert!(remove_checkout_of(&copy, &first).is_err() && copy.exists());
+}

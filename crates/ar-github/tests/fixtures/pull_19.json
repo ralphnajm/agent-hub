@@ -19,6 +19,7 @@
           "avatarUrl": null,
           "email": ""
         },
+        "headRepository": {"nameWithOwner": "fixture/demo"},
         "headRefName": "own-branch",
         "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "baseRefName": "main",

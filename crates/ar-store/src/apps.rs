@@ -6,7 +6,8 @@
 //!
 //! An app that runs is a [`Process`] with [`AppRun`] set: it belongs to its folder (a repo's
 //! checkout or a worktree), whichever chat there started it, and takes the place of the one before
-//! ([`AppAction::Run`]). Each folder has [`PORTS`] ports of its own ([`AppFolder`]), so the apps of
+//! ([`AppAction::Run`]). A pull request whose work is checked out nowhere runs in a folder made for it
+//! ([`copy_folder`]). Each folder has [`PORTS`] ports of its own ([`AppFolder`]), so the apps of
 //! several run side by side; the connector picks them as it first starts one there.
 
 use std::path::{Component, Path, PathBuf};
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
 
-use crate::processes::{self, AppRun, CONNECTOR, Process, StartSpec};
+use crate::processes::{self, AppRun, CONNECTOR, CopyOf, Process, StartSpec};
 
 /// How many ports each folder has.
 pub const PORTS: u16 = 10;
@@ -136,6 +137,13 @@ pub fn of_repo(read: &Reader<'_>, repo: &Path) -> Result<RepoApp, Error> {
     Ok(kept.unwrap_or_else(|| RepoApp { repo: repo.to_path_buf(), ..RepoApp::default() }))
 }
 
+/// The folder that pull request `review` (its id, such as `r12`) of `repo` runs in when its work is
+/// checked out nowhere: among the app's own data, away from the user's folders.
+pub fn copy_folder(repo: &Path, review: &str) -> PathBuf {
+    let name = repo.file_name().map_or_else(|| "repo".into(), |name| name.to_string_lossy());
+    crate::settings::data_dir().join("apps").join(format!("{name}-{review}"))
+}
+
 /// The folders apps were started in.
 pub fn folders(read: &Reader<'_>) -> Result<Vec<AppFolder>, Error> {
     read.all::<AppFolder>()
@@ -177,6 +185,8 @@ pub enum AppAction {
         thread: String,
         repo: PathBuf,
         folder: PathBuf,
+        /// What to check out in `folder`, when it's one made for that.
+        copy: Option<CopyOf>,
         command: AppCommand,
     },
     /// Picks `command` for the next start.
@@ -233,7 +243,7 @@ impl Action for AppAction {
             return Err(Refused::NotAllowed("Only the user runs apps and changes how they run".into()));
         }
         match self {
-            Self::Run { thread, repo, folder, command } => {
+            Self::Run { thread, repo, folder, copy, command } => {
                 command.check().map_err(Refused::Invalid)?;
                 let first = change(tx, repo, |app| app.picked = Some(command.clone()))?.first;
                 let spec = StartSpec {
@@ -245,7 +255,13 @@ impl Action for AppAction {
                     by: processes::who(tx.actor()),
                     script: None,
                     wake: None,
-                    app: Some(AppRun { folder: folder.clone(), repo: repo.clone(), first, after: Vec::new() }),
+                    app: Some(AppRun {
+                        folder: folder.clone(),
+                        repo: repo.clone(),
+                        copy: copy.clone(),
+                        first,
+                        after: Vec::new(),
+                    }),
                 };
                 processes::start_in(tx, spec)?;
             }
@@ -317,7 +333,8 @@ mod tests {
 
     fn run(hub: &Hub, folder: &str, line: &str) -> String {
         let (repo, folder) = ("/work/shop".into(), PathBuf::from(folder));
-        let run = AppAction::Run { thread: "t".into(), repo, folder: folder.clone(), command: command(line) };
+        let run =
+            AppAction::Run { thread: "t".into(), repo, folder: folder.clone(), copy: None, command: command(line) };
         hub.apply(&Actor::Operator, &run).unwrap();
         hub.read(|read| in_folder(read, &folder)).unwrap().unwrap().id
     }
@@ -476,7 +493,8 @@ mod tests {
         let hub = Hub::in_memory().unwrap();
         let command = AppCommand::new("Web", "npm run dev", "apps/web").unwrap();
         let folder = PathBuf::from("/work/shop");
-        let run = AppAction::Run { thread: "t".into(), repo: folder.clone(), folder: folder.clone(), command };
+        let run =
+            AppAction::Run { thread: "t".into(), repo: folder.clone(), folder: folder.clone(), copy: None, command };
         hub.apply(&Actor::Operator, &run).unwrap();
         let process = hub.read(|read| in_folder(read, &folder)).unwrap().unwrap();
         assert_eq!((process.folder.as_path(), process.label().as_str()), (Path::new("/work/shop/apps/web"), "Web"));

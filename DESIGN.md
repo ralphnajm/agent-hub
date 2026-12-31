@@ -337,13 +337,18 @@ icon stands only where no particular bot is meant.
   in place of its details. In a pull request's Files, the files it changes come first, under its key.
 - **Process page**: the state, address and folder over a terminal whose first line is the command. **Follow output** floats over
   its end while it's scrolled up. Stop and Restart are here, in the title bar, not on the rows of the Processes list.
-- **App tab** (a chat's right panel): before the first start, a round play button of 64px over the command it runs, a menu
+- **App tab** (a chat's right panel, and the work panel of a pull request and a ticket): before the first start, a round play button of 64px over the command it runs, a menu
   with the others and a field for one's own; with none found, the field stands there and play is off. From then on, a row
   of 40px with a dot, its name over the same menu, and its address at the end, over the output. Restart and Stop are at
   the end of the tabs' row, and play takes Stop's place once it ended; the output stays. The tab's icon is in the success
   color while it runs and in danger's once it failed, so the other tabs say so without a word. What the agent runs is
   under the output, a row of 40px each with the robot. Where a name and its
-  address don't both fit, the address is its port alone (`:3000`), with all of it in its tooltip.
+  address don't both fit, the address is its port alone (`:3000`), with all of it in its tooltip. With nothing to run,
+  such as once a pull request is merged, the tab is off and says why. Under a page's text it's 360px high.
+- **Someone else's code** asks before it runs, "Run Grace Hopper's code?", with their face in the icon's place, or "Run code
+  that may not be yours?" with the play icon. One line says why it matters: "It can use your files and accounts."
+  Under it is what's agreed to, a row of 36px each: the commit with its short id, then up to five files it changes that
+  decide what runs, with their lines. The keyboard is on Cancel.
 - **Processes list**: what runs, then what failed since the app started, with a danger dot. A row is
   its name, then its address, or how long it has run if it has none. The heading counts those that run.
 - **Upcoming**: a row is the automation's name and when it runs next ("Tomorrow 09:00 · repeats"), or what it waits for.
@@ -363,7 +368,7 @@ icon stands only where no particular bot is meant.
     goes past something, **Merge anyway**, or can't be taken back, **Close** and merging someone else's, asks first
     ("Merge PR-12 into main anyway?") with the keyboard on Cancel.
   - What's off in the menu says why on a second line, muted 12px.
-  - **Tabs** (44px): icons, **Details** and **Checks**, whose icon and color are how the checks went. What's done to the
+  - **Tabs** (44px): icons, **Details**, **Checks**, whose icon and color are how the checks went, and **App**. What's done to the
     tab shown ends their row. A check is a row of 36px: its state, its name, how long it took, and an arrow that opens
     its log under it, or its page on GitHub.
   - Where the page has no room for it, or it's hidden, the bar's state, button and menu are in the title bar, the button
@@ -374,7 +379,7 @@ icon stands only where no particular bot is meant.
     its files. Before the first message, and while nothing changed, there's no bar and the tabs are at the top. Hidden,
     its state, key, button and menu are in the title bar.
   - **On a ticket** it's the properties column: **Details**, which has them, **Changes** with a count, whose totals end the
-    tabs' row, and **Checks**. Its bar is a chat's: the key or the branch, **Create PR**, and **Review** in place of what
+    tabs' row, **Checks** and **App**. Its bar is a chat's: the key or the branch, **Create PR**, and **Review** in place of what
     approves or merges. A file in Changes opens in the pull request, or before there's one as it is in the agent's
     folder. **Run**, in Details, starts the agent. In the title bar the "…" menu is the ticket's too, under a line, and
     says what it closes: **Close PR-12**, then **Delete**.

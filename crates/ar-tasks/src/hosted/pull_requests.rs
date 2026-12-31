@@ -42,6 +42,8 @@ pub struct PulledPullRequest {
     /// Submitted reviews, even after the reviewer leaves the requested list.
     pub reviewer_answers: BTreeMap<String, Verdict>,
     pub branch: String,
+    /// The repository `branch` is in (`owner/name`), if it's still there.
+    pub head_repo: Option<String>,
     pub head: String,
     pub base_branch: String,
     pub base: String,
@@ -534,6 +536,7 @@ fn review_request(
         checks_head: Some(fresh.head.clone()),
         checks_unreported: fresh.checks_unreported,
         checks_truncated: fresh.checks_truncated,
+        head_repo: fresh.head_repo.clone(),
         in_scope: admitted || !fresh.open,
     });
     let at = request
@@ -1114,6 +1117,7 @@ mod tests {
             author: Some(viewer.id.clone()),
             reviewers: Vec::new(),
             branch: "sample".into(),
+            head_repo: None,
             head: "head".into(),
             base_branch: "main".into(),
             base: "base".into(),
@@ -1230,6 +1234,7 @@ mod tests {
             author: Some(viewer.id.clone()),
             reviewers: Vec::new(),
             branch: "sample".into(),
+            head_repo: None,
             head: "head".into(),
             base_branch: "main".into(),
             base: "base".into(),
@@ -1323,6 +1328,7 @@ mod tests {
             author: Some("ada".into()),
             reviewers: Vec::new(),
             branch: branch.into(),
+            head_repo: None,
             head: "head".into(),
             base_branch: "main".into(),
             base: "base".into(),

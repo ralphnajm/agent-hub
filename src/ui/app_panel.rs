@@ -1,11 +1,14 @@
-//! The App tab of a chat's right panel: the repo's app, run in the folder the chat works in. Before
-//! its first start, play over the command it runs; then its name, address and output. The app
-//! belongs to the folder ([`ar_store::apps`]), so every chat there shows the same one.
+//! The App tab of a chat's right panel and of the work panel on a pull request and a ticket: the
+//! repo's app, run in the folder of the work. Before its first start, play over the command it runs;
+//! then its name, address and output. The app belongs to the folder ([`ar_store::apps`]), so
+//! wherever that shows it's the same one. A pull request that's checked out nowhere runs in a folder
+//! made for it ([`ar_tasks::code`]).
 //!
 //! The commands to pick from are the user's own (the repo's settings have them too) and those found
-//! in the folder's files, which are read off this thread while the tab is on screen.
-
-use std::path::PathBuf;
+//! in the folder's files, which are read off this thread while the tab is on screen; those of a
+//! folder that's still to be made, git's connector read from the commit.
+//!
+//! Someone else's code is asked about before anything of it runs, once for each commit.
 
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -15,33 +18,60 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::popover::Popover;
-use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 
-use ar_data::{Actor, Entity as _};
-use ar_store::apps::{self, AppAction, AppCommand, RepoApp};
+use ar_data::Actor;
+use ar_store::apps::{AppAction, AppCommand};
+use ar_store::git_data::GitAction;
 use ar_store::processes::{Process, ProcessAction, Status};
+use ar_tasks::code::{self, Code, Of, Place, RunApp, State, Theirs, Whose};
 
 use crate::data::{self, Live};
 use crate::processes::opened;
 use crate::runner::ThreadRunner;
-use crate::ui::files::Folder;
+use crate::ui::avatar::{self, Who};
+use crate::ui::change_list::change_icon;
+use crate::ui::files::{Folder, line_counts};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, clear, say};
-use crate::ui::parts::{Selectable as _, heading_button, text_width_in};
+use crate::ui::parts::{Selectable as _, Tab, heading_button, text_width_in};
 use crate::ui::processes::{Written, address, dot, follow_pill, tick};
+use crate::ui::question::{About, Question};
 use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Type, space};
 use crate::ui::terminal::{TerminalEvent, TerminalView};
 
 /// What the outcomes of starting an app are about.
 const ABOUT: &str = "app";
 
-/// How the repo's app is run, and the folder's app as last run.
-type State = (RepoApp, Option<Process>);
+/// The most files of someone else's code named as deciding what runs.
+const FILES: usize = 5;
+
+/// What it's about.
+enum On {
+    /// The folder a chat works in.
+    Chat { runner: Entity<ThreadRunner>, folder: Entity<Folder> },
+    /// A pull request, or the folder of a ticket's agent.
+    Work(Of),
+}
+
+impl On {
+    fn of(&self, cx: &App) -> Of {
+        match self {
+            Self::Chat { runner, folder } => {
+                let (runner, folder) = (runner.read(cx), folder.read(cx).path().to_path_buf());
+                Of::Folder { thread: runner.id().to_owned(), repo: runner.cwd().to_path_buf(), folder }
+            }
+            Self::Work(of) => of.clone(),
+        }
+    }
+}
 
 pub struct AppPanel {
-    runner: Entity<ThreadRunner>,
-    folder: Entity<Folder>,
+    on: On,
     live: Entity<Live<State>>,
+    /// Whether a pull request's agent's folder was asked for, and at which of its commits.
+    asked: bool,
+    commit: Option<String>,
     /// The commands the folder's files have, once read, and whether they may have changed since.
     found: Option<Vec<AppCommand>>,
     stale: bool,
@@ -54,31 +84,42 @@ pub struct AppPanel {
     output: Option<(String, Entity<TerminalView>, Subscription)>,
     /// The start last seen to fail, to say each once.
     failed: Option<(String, u32)>,
-    follows: [Subscription; 2],
+    follows: Vec<Subscription>,
     _subscriptions: [Subscription; 1],
     _tick: Task<()>,
 }
 
 impl AppPanel {
+    /// The app of the folder the chat of `runner` works in.
     pub fn new(
         runner: &Entity<ThreadRunner>,
         folder: &Entity<Folder>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::on(On::Chat { runner: runner.clone(), folder: folder.clone() }, window, cx)
+    }
+
+    /// The app of a pull request, or of what a ticket's agent works on.
+    pub fn of_work(of: Of, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::on(On::Work(of), window, cx)
+    }
+
+    fn on(on: On, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let own = cx.new(|cx| InputState::new(window, cx).placeholder("Start command"));
         let typed = cx.subscribe_in(&own, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.enter(window, cx),
             InputEvent::Change => cx.notify(),
             _ => {}
         });
-        let live = Self::live(runner, folder, cx);
-        let failed = failure(live.read(cx).get().1.as_ref());
-        Self {
-            follows: Self::follow(&live, folder, cx),
-            runner: runner.clone(),
-            folder: folder.clone(),
+        let live = Self::live(&on, cx);
+        let failed = failure(live.read(cx).get().process.as_ref());
+        let mut this = Self {
+            follows: Self::follow(&live, &on, cx),
+            on,
             live,
+            asked: false,
+            commit: None,
             found: None,
             stale: true,
             finding: None,
@@ -88,53 +129,117 @@ impl AppPanel {
             failed,
             _subscriptions: [typed],
             _tick: tick(|this: &Self, cx| this.running(cx), cx),
-        }
+        };
+        this.read_agents_folder(cx);
+        this
     }
 
-    fn live(runner: &Entity<ThreadRunner>, folder: &Entity<Folder>, cx: &mut App) -> Entity<Live<State>> {
-        let (repo, folder) = (runner.read(cx).cwd().to_path_buf(), folder.read(cx).path().to_path_buf());
-        Live::new(
-            &[RepoApp::KIND, Process::KIND],
-            move |read| Ok((apps::of_repo(read, &repo)?, apps::in_folder(read, &folder)?)),
-            cx,
-        )
+    fn live(on: &On, cx: &mut App) -> Entity<Live<State>> {
+        let of = on.of(cx);
+        Live::new(code::KINDS, move |read| code::state(read, &of), cx)
     }
 
-    fn follow(live: &Entity<Live<State>>, folder: &Entity<Folder>, cx: &mut Context<Self>) -> [Subscription; 2] {
-        [
-            cx.observe(live, |this, _, cx| {
-                this.say_failure(cx);
-                cx.notify();
-            }),
-            cx.observe(folder, |this, _, cx| {
+    fn follow(live: &Entity<Live<State>>, on: &On, cx: &mut Context<Self>) -> Vec<Subscription> {
+        let mut follows = vec![cx.observe(live, |this, _, cx| {
+            // A chat's folder says itself when its files change.
+            this.stale |= matches!(this.on, On::Work(_));
+            this.read_agents_folder(cx);
+            this.say_failure(cx);
+            cx.notify();
+        })];
+        if let On::Chat { folder, .. } = on {
+            follows.push(cx.observe(folder, |this, _, cx| {
                 this.stale = true;
                 cx.notify();
-            }),
-        ]
+            }));
+        }
+        follows
+    }
+
+    /// Has git say what's checked out where a pull request's agent works, first and as its commits move: it may not be
+    /// followed otherwise.
+    fn read_agents_folder(&mut self, cx: &mut Context<Self>) {
+        let On::Work(Of::PullRequest(id)) = self.on else { return };
+        let commit = self.state(cx).code.as_ref().map(|code| code.commit.clone());
+        if self.asked && self.commit == commit {
+            return;
+        }
+        (self.asked, self.commit) = (true, commit);
+        let hub = data::hub(cx);
+        cx.background_spawn(async move {
+            let asked = hub.read(|read| code::folder_to_read(read, id)).map(|folder| {
+                let folder = folder.filter(|folder| folder.is_dir());
+                folder.map(|folder| hub.apply(&Actor::App, &GitAction::Ask { folder }))
+            });
+            if let Err(err) = asked {
+                tracing::error!("Could not find the folder of pull request {id}: {err}");
+            }
+        })
+        .detach();
+    }
+
+    fn state<'a>(&self, cx: &'a App) -> &'a State {
+        self.live.read(cx).get()
+    }
+
+    fn place(&self, cx: &App) -> Option<Place> {
+        self.state(cx).place.clone()
     }
 
     /// Runs the app of `folder` instead, as when the chat moves to a worktree.
     pub fn set_folder(&mut self, folder: &Entity<Folder>, cx: &mut Context<Self>) {
-        self.live = Self::live(&self.runner, folder, cx);
-        self.follows = Self::follow(&self.live, folder, cx);
-        self.failed = failure(self.live.read(cx).get().1.as_ref());
-        self.folder = folder.clone();
-        (self.found, self.stale, self.finding) = (None, true, None);
+        if let On::Chat { folder: at, .. } = &mut self.on {
+            *at = folder.clone();
+            self.start_over(cx);
+        }
+    }
+
+    /// Is about `of` instead, as when a ticket's branch gets its pull request.
+    pub fn set_work(&mut self, of: Of, cx: &mut Context<Self>) {
+        if matches!(&self.on, On::Work(now) if *now != of) {
+            self.on = On::Work(of);
+            self.start_over(cx);
+        }
+    }
+
+    fn start_over(&mut self, cx: &mut Context<Self>) {
+        self.live = Self::live(&self.on, cx);
+        self.follows = Self::follow(&self.live, &self.on, cx);
+        self.failed = failure(self.state(cx).process.as_ref());
+        (self.found, self.stale, self.finding, self.asked) = (None, true, None, false);
         (self.output, self.menu) = (None, None);
+        self.read_agents_folder(cx);
         cx.notify();
     }
 
-    /// Why the app can't run yet: the chat has no folder of its own before its first message.
-    pub fn waits(&self, cx: &App) -> Option<&'static str> {
-        let runner = self.runner.read(cx);
-        (runner.in_worktree && runner.transcript.session_id.is_none())
-            .then_some("Runs once the chat has its worktree: send a message first")
+    /// Why the app can't run yet: the chat has no folder of its own before its first message, or there's nothing of the
+    /// pull request to run.
+    pub fn waits(&self, cx: &App) -> Option<SharedString> {
+        match &self.on {
+            On::Chat { runner, .. } => {
+                let runner = runner.read(cx);
+                (runner.in_worktree && runner.transcript.session_id.is_none())
+                    .then(|| "Runs once the chat has its worktree: send a message first".into())
+            }
+            On::Work(_) => self.state(cx).off.clone().map(SharedString::from),
+        }
+    }
+
+    /// The tab that shows it, with how the app does.
+    pub fn tab(&self, id: &'static str, cx: &App) -> Tab {
+        let theme = cx.theme();
+        let (color, name) = match self.process(cx) {
+            Some(process) if process.status == Status::Running => (Some(theme.success), "App, running"),
+            Some(process) if process.failed() => (Some(theme.danger), "App, failed"),
+            _ => (None, "App"),
+        };
+        Tab::icon(id, name, IconName::AppWindow).colored(color).off(self.waits(cx))
     }
 
     /// The folder's app, while it runs, or since it ended in this run of Agent Hub.
     pub fn process<'a>(&self, cx: &'a App) -> Option<&'a Process> {
         // Until the chat has its worktree, what runs is of the folder it starts from.
-        let process = self.live.read(cx).get().1.as_ref().filter(|_| self.waits(cx).is_none());
+        let process = self.state(cx).process.as_ref().filter(|_| self.waits(cx).is_none());
         process.filter(|process| process.status.is_live() || process.ended.is_some_and(|ended| ended >= opened()))
     }
 
@@ -142,11 +247,11 @@ impl AppPanel {
         self.process(cx).is_some_and(|process| process.status == Status::Running)
     }
 
-    /// Says why the app couldn't start, in the chat that started it: there's no output that does.
+    /// Says why the app couldn't start, where it was started from: there's no output that does.
     fn say_failure(&mut self, cx: &mut Context<Self>) {
-        let Some(process) = self.live.read(cx).get().1.clone() else { return };
+        let State { process: Some(process), place: Some(place), .. } = self.state(cx).clone() else { return };
         let failed = failure(Some(&process));
-        if process.thread != self.runner.read(cx).id() || failed == self.failed {
+        if process.thread != place.thread || failed == self.failed {
             return;
         }
         self.failed = failed;
@@ -164,7 +269,12 @@ impl AppPanel {
             return;
         }
         self.stale = false;
-        let folder = self.folder.read(cx).path().to_path_buf();
+        let state = self.state(cx);
+        if state.found.is_some() {
+            self.found.clone_from(&state.found);
+            return;
+        }
+        let Some(folder) = state.place.as_ref().map(|place| place.folder.clone()) else { return };
         let work = cx.background_spawn(async move { ar_repo::start::find(&folder) });
         self.finding = Some(cx.spawn(async move |this, cx| {
             let found = work.await;
@@ -182,28 +292,30 @@ impl AppPanel {
     }
 
     fn choices(&self, cx: &App) -> Vec<AppCommand> {
-        self.live.read(cx).get().0.choices(self.found.as_deref().unwrap_or_default())
+        self.state(cx).app.choices(self.found.as_deref().unwrap_or_default())
     }
 
     /// The command that play runs.
     fn choice(&self, cx: &App) -> Option<AppCommand> {
-        self.live.read(cx).get().0.choice(&self.choices(cx))
+        self.state(cx).app.choice(&self.choices(cx))
     }
 
-    fn repo(&self, cx: &App) -> PathBuf {
-        self.runner.read(cx).cwd().to_path_buf()
-    }
-
-    fn run(&mut self, command: AppCommand, cx: &mut Context<Self>) {
-        let (thread, repo) = (self.runner.read(cx).id().to_owned(), self.repo(cx));
-        let folder = self.folder.read(cx).path().to_path_buf();
-        data::apply(Actor::Operator, AppAction::Run { thread, repo, folder, command }, cx);
+    /// Runs `command`: at once, or once the user says someone else's code may.
+    fn run(&mut self, command: AppCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.place(cx) else { return };
+        let Some(code) = self.state(cx).asks().cloned() else {
+            data::apply(Actor::Operator, RunApp { place, command, agreed: None }, cx);
+            return;
+        };
+        // What they see is what they agree to, and what runs in a folder made for it.
+        let run = RunApp { place, command, agreed: Some(code.commit.clone()) };
+        ask(&code, window, cx, move |cx| data::apply(Actor::Operator, run.clone(), cx));
     }
 
     /// Runs what runs, or ran last, again.
-    fn run_again(&mut self, cx: &mut Context<Self>) {
+    fn run_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(command) = self.process(cx).map(command_of) {
-            self.run(command, cx);
+            self.run(command, window, cx);
         }
     }
 
@@ -212,9 +324,8 @@ impl AppPanel {
     fn pick(&mut self, command: AppCommand, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
         if self.process(cx).is_some() {
-            self.run(command, cx);
-        } else {
-            let repo = self.repo(cx);
+            self.run(command, window, cx);
+        } else if let Some(Place { repo, .. }) = self.place(cx) {
             data::apply(Actor::Operator, AppAction::Pick { repo, command }, cx);
         }
     }
@@ -223,7 +334,7 @@ impl AppPanel {
     fn take_own(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AppCommand> {
         let command = AppCommand::new("", &self.own.read(cx).value(), "").ok()?;
         self.own.update(cx, |own, cx| own.set_value("", window, cx));
-        let repo = self.repo(cx);
+        let Place { repo, .. } = self.place(cx)?;
         // One that's there already keeps its name.
         if !self.choices(cx).iter().any(|known| known.runs_as(&command)) {
             data::apply(Actor::Operator, AppAction::Add { repo, command: command.clone() }, cx);
@@ -242,7 +353,7 @@ impl AppPanel {
             }
             None => {
                 if let Some(command) = own {
-                    self.run(command, cx);
+                    self.run(command, window, cx);
                 }
             }
         }
@@ -382,7 +493,7 @@ impl AppPanel {
             .accessibility_label("Start the app")
             .tooltip("Start the app")
             .on_click(cx.listener(|this, _, window, cx| match this.choice(cx) {
-                Some(command) => this.run(command, cx),
+                Some(command) => this.run(command, window, cx),
                 None => this.enter(window, cx),
             }));
         let command = match choice {
@@ -490,15 +601,17 @@ impl AppPanel {
     pub fn actions(panel: &Entity<Self>, cx: &App) -> Vec<AnyElement> {
         let this = panel.read(cx);
         let Some(process) = this.process(cx) else { return Vec::new() };
-        let on = |act: fn(&mut Self, &mut Context<Self>)| {
+        let on = |act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let panel = panel.clone();
-            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| panel.update(cx, act)
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                panel.update(cx, |this, cx| act(this, window, cx));
+            }
         };
         if !process.status.is_live() {
             let play = heading_button("app-start", IconName::Play, "Start the app").on_click(on(Self::run_again));
             return vec![play.into_any_element()];
         }
-        let stop = |this: &mut Self, cx: &mut Context<Self>| {
+        let stop = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             if let Some(id) = this.process(cx).map(|process| process.id.clone()) {
                 data::apply(Actor::Operator, ProcessAction::Stop { id }, cx);
             }
@@ -513,6 +626,77 @@ impl AppPanel {
                 .into_any_element(),
         ]
     }
+}
+
+/// Asks whether someone else's `code` may run, then `run`s it.
+fn ask(code: &Code, window: &mut Window, cx: &mut App, run: impl Fn(&mut App) + 'static) {
+    let name = someone(&code.whose).map(|who| avatar::name(who, cx));
+    // One known as the user, though not by what decides here, isn't named.
+    let name = name.filter(|name| !name.trim().is_empty() && name != avatar::YOU);
+    let title = name
+        .as_ref()
+        .map_or_else(|| "Run code that may not be yours?".to_owned(), |name| format!("Run {name}'s code?"));
+    let question = Question {
+        id: "run",
+        glyph: IconName::Play,
+        title: title.into(),
+        text: "It can use your files and accounts.".into(),
+        yes: "Run",
+    };
+    let code = code.clone();
+    let face = move |cx: &App| {
+        let who = someone(&code.whose).filter(|_| name.is_some());
+        let face = who.map(|who| avatar::face(who, IconSize::Lg, cx));
+        About { face, details: render_code(&code, cx) }
+    };
+    question.ask_about(window, cx, face, run);
+}
+
+fn someone(whose: &Whose) -> Option<Who<'_>> {
+    match whose {
+        Whose::Theirs(Theirs::Party(party)) => Some(party.into()),
+        Whose::Theirs(Theirs::Maker(maker)) => Some(Who::commit(&maker.name, &maker.email)),
+        Whose::Yours | Whose::Unclear => None,
+    }
+}
+
+/// The commit that's asked about, and the files it changes that say what runs.
+fn render_code(code: &Code, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let short: SharedString = code.commit.chars().take(7).collect::<String>().into();
+    // Under the face, their names under the question's.
+    let row = |id: usize, mark: Icon, name: SharedString, what: &str| {
+        h_flex()
+            .id(("asked", id))
+            .role(gpui::Role::ListItem)
+            .aria_label(SharedString::from(format!("{name}, {what}")))
+            .h(RowHeight::Fact.px(cx))
+            .gap(space::S)
+            .child(h_flex().flex_none().w(IconSize::Lg.px()).justify_center().child(mark))
+            .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(name))
+    };
+    let (subject, id) = match &code.subject {
+        Some(subject) => (subject.clone().into(), Some(short)),
+        None => (short, None),
+    };
+    let mark = icon(IconName::GitCommitVertical, IconSize::Md).flex_none().text_color(theme.muted_foreground);
+    let commit = row(0, mark, subject, "commit");
+    let commit = commit.children(id.map(|id| {
+        let mono = theme.mono_font_family.clone();
+        div().flex_none().font_family(mono).typeset(Type::Meta, cx).text_color(theme.muted_foreground).child(id)
+    }));
+    let files = code.files.iter().take(FILES).enumerate().map(|(index, file)| {
+        let counts = line_counts(file.additions, file.deletions, cx);
+        let what = file.kind.label().to_lowercase();
+        row(index + 1, change_icon(file.kind, cx), file.path.clone().into(), &what).child(counts)
+    });
+    let left = code.files.len().saturating_sub(FILES);
+    v_flex()
+        .typeset(Type::Body, cx)
+        .child(commit)
+        .children(files)
+        .children((left > 0).then(|| div().text_color(theme.muted_foreground).child(format!("{left} more"))))
+        .into_any_element()
 }
 
 /// The run of `process` that couldn't start, if it couldn't.

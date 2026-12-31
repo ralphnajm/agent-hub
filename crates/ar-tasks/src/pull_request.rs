@@ -207,6 +207,10 @@ pub struct HostedPullRequest {
     /// Whether the host has more status checks than were read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checks_truncated: bool,
+    /// The repository its commits are pushed to (`owner/name`): another than its own for a fork's. None when the host
+    /// has none for it, such as a fork since deleted, or wasn't asked yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_repo: Option<String>,
     /// Whether this open review belongs to the connection's chosen scope.
     pub in_scope: bool,
 }

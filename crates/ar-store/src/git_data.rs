@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
 use ar_repo::files::{Changes, WorkspaceInfo};
+use ar_repo::makers::Makers;
 use ar_repo::worktree::{Kept, NotRemoved, Removal, Rule};
 
 /// The connector's name.
@@ -29,6 +30,10 @@ pub struct GitState {
     /// merge into.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub branches: Vec<String>,
+    /// Who made the work checked out, for whose code it is; none outside a repository or before its
+    /// first commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub makers: Option<Makers>,
     /// Whether a linked worktree can be removed without losing anything, and
     /// where its work landed; none for a main checkout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -378,10 +383,11 @@ pub fn read_folder(folder: &Path, now: i64) -> GitState {
     let changes = ar_repo::files::changes(&info).unwrap_or_default();
     let repo = info.root.as_deref().and_then(|root| ar_repo::git::Repo::discover(root).ok());
     let branches = repo.as_ref().and_then(|repo| repo.review_targets().ok()).unwrap_or_default();
+    let makers = repo.as_ref().and_then(|repo| Some(repo.makers(&repo.head()?)));
     let git_dir = repo.map(|repo| repo.git_dir);
     // A linked worktree: whether it could go, for a done thread's Remove worktree.
     let removal = info.worktree_of.is_some().then(|| ar_repo::worktree::removal(folder));
-    GitState { folder: folder.to_path_buf(), info, changes, git_dir, branches, removal, at: now }
+    GitState { folder: folder.to_path_buf(), info, changes, git_dir, branches, makers, removal, at: now }
 }
 
 /// What follows a worktree's removal in the data layer: the threads that

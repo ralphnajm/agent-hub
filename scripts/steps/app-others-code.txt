@@ -1,0 +1,95 @@
+# Someone else's pull request from GitHub runs only once the user says so: the question names whose code it is, the
+# commit and the files that say what runs, and nothing of it runs before the answer, neither the checkout's hooks nor the
+# command to run first. A new commit asks again. Closed, what runs stops and its folder goes.
+# setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
+# setup: cd "$XDG/../github-source" && cp "$ROOT/scripts/fake-app.py" serve.py && printf 'dev:\n\t@python3 serve.py\n' > Makefile && printf 'worker.pid\ninstalled\n' > .gitignore && mkdir .hooks && printf '#!/bin/sh\ntouch "%s/hook-ran"\n' "$XDG" > .hooks/post-checkout && chmod +x .hooks/post-checkout && git add -A && git commit -qm "Import the demo patch"
+# setup: git -C "$REPO" config core.hooksPath .hooks
+# setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../github-source.insteadOf" https://github.com/fixture/demo.git
+# setup: mkdir -p "$XDG/state" && printf initial > "$XDG/state/github-stage" && printf passing > "$XDG/state/github-checks" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "look at it" "" idle
+# env: AR_TEST_THREAD=19e0000000a-1-0
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+window
+within 30 entity review remote.key=demo#17
+# What runs first in a new folder, for the check that it waits for the answer too.
+click Repos
+textmatch demo · main.*
+rclick 124 96
+click Settings
+click Run first in a new folder
+type echo once >> installed
+key Return
+within 10 entity repo_app first="echo once >> installed"
+click Pull requests
+click demo#17 Import the demo patch
+within 30 text Ready for you
+within 30 enabled App
+click App
+text Command: make dev
+settled
+shot first
+# Refused: nothing ran, and nothing is there.
+click Start the app
+text Run Grace Hopper's code?
+text Import the demo patch, commit
+text Makefile, added
+settled
+shot ask
+# The keyboard is on Cancel.
+key Return
+notext Run Grace Hopper's code?
+click Start the app
+text Run Grace Hopper's code?
+click Cancel
+notext Run Grace Hopper's code?
+sql SELECT count(*) FROM entities WHERE kind IN ('process', 'agreed_code', 'work_copy') => 0
+sh [ ! -e "$XDG/data/agent-hub/apps" ] && [ ! -e "$XDG/hook-ran" ]
+# Allowed: the first command, then the app.
+click Start the app
+click Run
+within 15 entity process id=p1 status=running run=2
+within 10 textmatch localhost:\d+
+sql SELECT count(*) FROM entities WHERE kind = 'agreed_code' => 1
+sh [ "$(git -C "$XDG"/data/agent-hub/apps/demo-q* rev-parse HEAD)" = "$(cut -d' ' -f1 "$XDG/state/github-commits")" ] && [ "$(wc -l < "$(echo "$XDG"/data/agent-hub/apps/demo-q*/installed)")" = 1 ]
+sh [ ! -e "$XDG/hook-ran" ]
+settled
+shot running
+sh python3 scripts/mcp-call.py "look at it" settings_set '{"id":"appearance.theme","value":"light"}' 'Changed Appearance'
+settled
+shot running-light
+# The same commit isn't asked about again.
+click Restart the app
+notext Run Grace Hopper's code?
+within 15 entity process id=p2 status=running
+# A new commit is.
+sh cd "$XDG/../github-source" && printf 'start:\n\t@echo new; sleep 100\n' >> Makefile && git commit -qam "Start it another way" && git update-ref refs/pull/17/head HEAD && printf '%s %s\n' "$(git rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits" && printf updated > "$XDG/state/github-stage"
+within 60 sql SELECT count(*) FROM entities WHERE kind = 'review_git' AND json_array_length(body, '$.commits') = 2 => 1
+settled
+click Restart the app
+text Run Grace Hopper's code?
+settled
+shot ask-again
+click Cancel
+sql SELECT count(*) FROM entities WHERE kind = 'agreed_code' => 1
+entity process id=p2 status=running
+click Restart the app
+click Run
+within 15 entity process id=p3 status=running
+sql SELECT count(*) FROM entities WHERE kind = 'agreed_code' => 2
+# With other code in the folder what runs first ran again.
+sh [ "$(git -C "$XDG"/data/agent-hub/apps/demo-q* rev-parse HEAD)" = "$(cut -d' ' -f1 "$XDG/state/github-commits")" ] && [ "$(wc -l < "$(echo "$XDG"/data/agent-hub/apps/demo-q*/installed)")" = 2 ]
+sh [ ! -e "$XDG/hook-ran" ]
+# Closed: it stops, and its folder goes.
+click More actions
+click Close
+text Close demo#17?
+click last Close
+within 60 entity review remote.key=demo#17 status=closed
+within 15 entity process id=p3 status=exited
+within 15 sql SELECT count(*) FROM entities WHERE kind = 'work_copy' => 0
+sh [ -z "$(ls "$XDG/data/agent-hub/apps")" ]

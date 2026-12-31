@@ -19,9 +19,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -33,6 +33,7 @@ use super::outcomes::{Outcome, say};
 use super::question::Question;
 use crate::pull_requests::PullRequests;
 use crate::runner::ThreadRunner;
+use crate::ui::app_panel::AppPanel;
 use crate::ui::assets::host_icon;
 use crate::ui::change_list::{ChangeList, no_changes, totals};
 use crate::ui::files::{Folder, line_counts};
@@ -44,6 +45,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Type, space};
 use crate::ui::trail;
 use crate::ui::work_circle::{Look, work_circle};
 use ar_store::ui_state::PageStep;
+use ar_tasks::code::Of;
 use ar_tasks::hosted::github_edits;
 use ar_tasks::model::Verdict;
 use ar_tasks::pull_request_checks::ChecksAction;
@@ -58,6 +60,8 @@ const COMPACT_BUTTON: Pixels = px(108.);
 const REASON_WIDTH: Pixels = px(240.);
 /// The height of a tab with nothing in it.
 const EMPTY: Pixels = px(200.);
+/// The height of the app under a page's text.
+const APP: Pixels = px(360.);
 /// How strongly the state's color covers the bar.
 const TINT: f32 = 0.14;
 
@@ -66,6 +70,7 @@ enum PanelTab {
     Details,
     Changes,
     Checks,
+    App,
 }
 
 /// What the page puts under Details.
@@ -89,6 +94,8 @@ enum On {
 struct Tabbed {
     details: Details,
     tab: PanelTab,
+    /// The work's app, once it's drawn, for work in a repo.
+    app: Option<(Entity<AppPanel>, Subscription)>,
     /// What has the keys on the page, which a tab picked gives them back to.
     page: FocusHandle,
     /// The keyboard on the tabs.
@@ -101,7 +108,7 @@ impl Tabbed {
         details: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
         cx: &mut Context<WorkPanel>,
     ) -> Self {
-        Self { details: Rc::new(details), tab: PanelTab::Details, page, focus: cx.focus_handle() }
+        Self { details: Rc::new(details), tab: PanelTab::Details, app: None, page, focus: cx.focus_handle() }
     }
 }
 
@@ -608,9 +615,34 @@ impl WorkPanel {
             .child(self.render_menu(work, cx))
     }
 
+    /// What the App tab is about: none for work with no repo.
+    fn app_of(&self, cx: &App) -> Option<Of> {
+        if let Some(id) = self.id {
+            return self.review(cx)?.repo.is_some().then_some(Of::PullRequest(id));
+        }
+        let On::Ticket(_, ticket) = &self.on else { return None };
+        let (folder, at) = (ticket.folder.as_ref()?.0.read(cx), ticket.branch.as_ref()?);
+        let (thread, repo) = (at.thread.id.clone(), at.thread.repo.clone());
+        Some(Of::Folder { thread, repo, folder: folder.path().to_path_buf() })
+    }
+
+    /// Has the App tab be about the work as it is now.
+    fn follow_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let of = self.app_of(cx);
+        let (On::Page(tabbed) | On::Ticket(tabbed, _)) = &mut self.on else { return };
+        match (of, &tabbed.app) {
+            (None, _) => tabbed.app = None,
+            (Some(of), Some((app, _))) => app.update(cx, |app, cx| app.set_work(of, cx)),
+            (Some(of), None) => {
+                let app = cx.new(|cx| AppPanel::of_work(of, window, cx));
+                let follow = cx.observe(&app, |_, _, cx| cx.notify());
+                tabbed.app = Some((app, follow));
+            }
+        }
+    }
+
     /// The page's tabs, over what the one shown has.
-    fn render_tabs(&self, tabbed: &Tabbed, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let shown = tabbed.tab;
+    fn render_tabs(&self, tabbed: &Tabbed, shown: PanelTab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let changes = self.changes(cx);
         let mut tabs = vec![(PanelTab::Details, Tab::icon("work-tab-details", "Details", IconName::Info))];
         if matches!(self.on, On::Ticket(..)) {
@@ -619,6 +651,7 @@ impl WorkPanel {
             tabs.push((PanelTab::Changes, tab));
         }
         tabs.push((PanelTab::Checks, self.checks_tab(cx)));
+        tabs.extend(tabbed.app.as_ref().map(|(app, _)| (PanelTab::App, app.read(cx).tab("work-tab-app", cx))));
         let (kinds, tabs): (Vec<PanelTab>, Vec<Tab>) = tabs.into_iter().unzip();
         let view = cx.weak_entity();
         let selected = kinds.iter().position(|tab| *tab == shown).unwrap_or_default();
@@ -634,6 +667,9 @@ impl WorkPanel {
         // What's done to the tab shown, or its sum, ends its row.
         let end = match shown {
             PanelTab::Details => None,
+            PanelTab::App => tabbed.app.as_ref().map(|(app, _)| {
+                h_flex().flex_none().gap(space::XS).children(AppPanel::actions(app, cx)).into_any_element()
+            }),
             PanelTab::Changes => changes.map(|changes| {
                 let (added, removed) = totals(changes.files());
                 line_counts(added, removed, cx).into_any_element()
@@ -831,17 +867,34 @@ impl Render for WorkPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = self.work(cx).filter(|_| !self.stacked).map(|work| self.render_bar(&work, cx));
         let panel = v_flex().id("work-panel").role(gpui::Role::Group).aria_label("Work").w_full();
+        self.follow_app(window, cx);
         let (On::Page(tabbed) | On::Ticket(tabbed, _)) = &self.on else {
             return bar.map_or_else(|| gpui::Empty.into_any_element(), |bar| panel.child(bar).into_any_element());
         };
-        let content = match tabbed.tab {
+        let app = tabbed.app.as_ref().map(|(app, _)| app);
+        // One with nothing to run has nothing to show.
+        let app = app.filter(|app| tabbed.tab == PanelTab::App && app.read(cx).waits(cx).is_none()).cloned();
+        let shown = if tabbed.tab == PanelTab::App && app.is_none() { PanelTab::Details } else { tabbed.tab };
+        let content = match shown {
+            PanelTab::App => gpui::Empty.into_any_element(),
             PanelTab::Details => (tabbed.details)(window, cx),
             PanelTab::Changes => self.render_changes(window, cx),
             PanelTab::Checks => self.render_checks(cx),
         };
-        let tabs = self.render_tabs(tabbed, cx);
+        let tabs = self.render_tabs(tabbed, shown, cx);
         if self.stacked {
-            return panel.child(tabs).child(content).into_any_element();
+            // Its output scrolls in a height of its own.
+            let app = app.map(|app| div().w_full().h(APP).child(app));
+            return panel.child(tabs).child(content).children(app).into_any_element();
+        }
+        if let Some(app) = app {
+            // It scrolls itself.
+            return panel
+                .h_full()
+                .children(bar)
+                .child(tabs)
+                .child(div().flex_1().min_h_0().child(app))
+                .into_any_element();
         }
         panel
             .h_full()

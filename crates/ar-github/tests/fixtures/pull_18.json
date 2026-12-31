@@ -21,6 +21,7 @@
           "__typename": "User",
           "databaseId": 7001
         },
+        "headRepository": {"nameWithOwner": "fixture/demo"},
         "headRefName": "unrelated",
         "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "baseRefName": "main",

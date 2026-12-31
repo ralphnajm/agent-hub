@@ -395,6 +395,7 @@ pub(super) fn become_hosted(tx: &mut Tx<'_>, push: &CreatePush, made: &Made) -> 
         checks_head: None,
         checks_unreported: false,
         checks_truncated: false,
+        head_repo: Some(scope.clone()),
         in_scope: true,
     });
     request.snapshot = Some(PullRequestSnapshot {

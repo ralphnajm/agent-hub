@@ -103,6 +103,7 @@ fn pulled() -> PulledPullRequest {
         author: Some("grace".into()),
         reviewers: vec!["583231".into()],
         branch: "github-feature".into(),
+        head_repo: None,
         head: "a".repeat(40),
         base_branch: "main".into(),
         base: "b".repeat(40),

@@ -14,6 +14,7 @@ pub mod graph;
 pub mod grep;
 pub mod hash;
 pub mod links;
+pub mod makers;
 pub mod pinned;
 pub mod push;
 pub mod refs;

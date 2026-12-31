@@ -15,6 +15,7 @@
 //! - `asked`: whom the operator's reply goes to, as who asked them something.
 //! - [`people`]: the people tasks are for and watched by.
 //! - [`git_authors`]: who makes commits, by the address in them.
+//! - [`code`]: whose code a pull request or folder has, and where it runs as an app.
 //! - [`plan`]: a ticket's Plan, a document kept in versions and approved by its assignee.
 //! - [`events`]: what happens to them, as the events bots' automations wait for.
 //! - [`inbox`]: what's new for the operator, one entry a ticket or pull request.
@@ -38,6 +39,7 @@
 
 mod asked;
 pub mod bot_posts;
+pub mod code;
 pub mod connection;
 pub mod data;
 pub mod documents;

@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{App, InteractiveElement as _, ParentElement as _, SharedString, Window, div};
+use gpui::{AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Window, div};
 use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
@@ -20,10 +20,40 @@ pub(super) struct Question {
     pub yes: &'static str,
 }
 
+/// What a question is about, where that's more than its text.
+pub(super) struct About {
+    /// Whose it is, in the icon's place.
+    pub face: Option<AnyElement>,
+    /// Under its text.
+    pub details: AnyElement,
+}
+
 impl Question {
     pub fn ask(self, window: &mut Window, cx: &mut App, run: impl Fn(&mut App) + 'static) {
+        self.open(window, cx, |_| None, run);
+    }
+
+    /// Asks with what it's `about`.
+    pub fn ask_about(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        about: impl Fn(&App) -> About + 'static,
+        run: impl Fn(&mut App) + 'static,
+    ) {
+        self.open(window, cx, move |cx| Some(about(cx)), run);
+    }
+
+    fn open(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        about: impl Fn(&App) -> Option<About> + 'static,
+        run: impl Fn(&mut App) + 'static,
+    ) {
         let run = Rc::new(run);
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let (face, details) = about(cx).map_or((None, None), |about| (about.face, Some(about.details)));
             let (by_click, by_key) = (run.clone(), run.clone());
             // Enter is the dialog's OK wherever the keyboard is in it. It starts on Cancel, where it
             // has to cancel: a second Enter on Merge would merge otherwise.
@@ -38,8 +68,9 @@ impl Question {
             });
             dialog
                 .title(self.title.clone())
-                .icon(icon(self.glyph, IconSize::Md))
+                .icon(face.unwrap_or_else(|| icon(self.glyph, IconSize::Md).into_any_element()))
                 .description(self.text.clone())
+                .children(details)
                 .footer(DialogFooter::new().child(cancel).child(ok))
                 .on_ok(move |_, _, cx| {
                     by_key(cx);

@@ -6,7 +6,7 @@
 //! (`ar_data::usage`) has a connector of its own, whichever agents run on it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,6 +37,7 @@ use ar_store::thread_data;
 use ar_store::ui_state::HistoryOf;
 use ar_store::worktree_sweep::{self, SweepRequest};
 use ar_tasks::PullRequest;
+use ar_tasks::code::{self, CopyAction};
 use ar_tasks::hosted::publish;
 use ar_tasks::pull_request_git::{self, MergeClaim, PullRequestGitAction, PullRequestGitRequest};
 use ar_tasks::{PullRequestId, TaskId};
@@ -650,7 +651,8 @@ impl GitConnector {
                 return Ok(actions);
             }
             let kept = book.get(review.id);
-            if kept.is_some_and(|kept| pull_request_git::current(kept, pull_request_git::tips(review).as_ref())) {
+            if kept.is_some_and(|kept| pull_request_git::current(review, kept, pull_request_git::tips(review).as_ref()))
+            {
                 continue;
             }
             let git = pull_request_git::read(review, kept, &self.cache, started);
@@ -1223,11 +1225,49 @@ const SWEEP_EVERY: Duration = Duration::from_hours(24);
 /// The agents' worktrees, as the sync engine's connector: it sweeps every
 /// repo's at the start and once a day, and a repo's when the user asks
 /// (`ar_store::worktree_sweep`), removing those no thread needs through the
-/// git connector's outbox and measuring what's left.
+/// git connector's outbox and measuring what's left. And the folders made to
+/// run pull requests in (`ar_tasks::code`), which go as soon as those are over.
 #[derive(Default)]
 pub struct WorktreeConnector {
     /// When it last swept every repo, in this run of the app.
     swept_all: Cell<Option<i64>>,
+    /// The folders of pull requests that are over but hold something, looked at again with the next sweep of all.
+    kept: RefCell<HashSet<PullRequestId>>,
+}
+
+impl WorktreeConnector {
+    /// Removes the folders made for pull requests that are over, once what runs there has ended.
+    fn remove_copies(&self, ctx: &Context<'_>) -> Result<(), SyncError> {
+        let over = ctx.read(code::over)?;
+        self.kept.borrow_mut().retain(|id| over.iter().any(|copy| copy.review == *id));
+        for copy in over {
+            if ctx.is_stopping() {
+                break;
+            }
+            if self.kept.borrow().contains(&copy.review) {
+                continue;
+            }
+            if !ctx.read(|read| processes::live_in(read, &copy.folder))?.is_empty() {
+                ctx.apply(&CopyAction::Stop { copy: copy.clone() })?;
+                // One that hadn't started ended with that. The end of any other brings this back.
+                if !ctx.read(|read| processes::live_in(read, &copy.folder))?.is_empty() {
+                    continue;
+                }
+            }
+            let folder = copy.folder.display().to_string();
+            match ar_repo::worktree::remove_checkout_of(&copy.folder, &copy.commit) {
+                Ok(()) => {
+                    tracing::info!(folder, "Removed the folder pull request {} ran in", copy.review);
+                    ctx.apply(&CopyAction::Removed { copy })?;
+                }
+                Err(why) => {
+                    tracing::info!(folder, "Kept the folder pull request {} ran in: {why}", copy.review);
+                    self.kept.borrow_mut().insert(copy.review);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Connector for WorktreeConnector {
@@ -1238,7 +1278,11 @@ impl Connector for WorktreeConnector {
     fn schedule(&self) -> Schedule {
         Schedule {
             interval: Some(SWEEP_EVERY),
-            triggers: vec![Trigger::Change(SweepRequest::KIND)],
+            triggers: vec![
+                Trigger::Change(SweepRequest::KIND),
+                Trigger::Change(PullRequest::KIND),
+                Trigger::Change(processes::Process::KIND),
+            ],
             ..Schedule::default()
         }
     }
@@ -1253,6 +1297,13 @@ impl Connector for WorktreeConnector {
         let mut repos: Vec<_> = ctx.read(worktree_sweep::requests)?.into_iter().map(|request| request.repo).collect();
         let every = SWEEP_EVERY.as_secs().cast_signed();
         let all = self.swept_all.get().is_none_or(|at| started - at >= every - 60);
+        if all {
+            self.kept.borrow_mut().clear();
+        }
+        self.remove_copies(ctx)?;
+        if repos.is_empty() && !all {
+            return Ok(Vec::new());
+        }
         if all {
             for repo in ctx.read(ar_data::settings::read)?.repos {
                 if !repos.contains(&repo) {

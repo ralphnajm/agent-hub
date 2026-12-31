@@ -10,7 +10,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, h_flex, v_flex};
 
 use crate::ui::avatar::Who;
 use crate::ui::empty::empty_state;
@@ -167,11 +167,6 @@ impl ChangeList {
         let uncommitted = self.uncommitted.contains(&file.path);
         let label = format!("{}, {}", file.path, file.kind.label().to_lowercase());
         let label = if uncommitted { format!("{label}, not committed") } else { label };
-        let glyph = match file.kind {
-            ChangeKind::Added => IconName::FilePlus,
-            ChangeKind::Deleted => IconName::FileMinus,
-            ChangeKind::Modified | ChangeKind::Renamed => IconName::File,
-        };
         let (path, pick) = (file.path.clone(), pick.clone());
         let dot = div().id(("uncommitted", index)).flex_none().size(DOT).when(uncommitted, |dot| {
             dot.rounded_full().bg(theme.warning).tooltip(|window, cx| Tooltip::new("Not committed").build(window, cx))
@@ -187,7 +182,7 @@ impl ChangeList {
             .cursor_pointer()
             .selectable(self.open.as_deref() == Some(file.path.as_str()), cx)
             .on_click(move |_, window, cx| pick(&path, window, cx))
-            .child(icon(glyph, IconSize::Md).flex_none().text_color(kind_color(file.kind, cx)))
+            .child(change_icon(file.kind, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -201,6 +196,16 @@ impl ChangeList {
             .child(dot)
             .child(lines.render(file, cx))
     }
+}
+
+/// What became of a file, as its icon.
+pub fn change_icon(kind: ChangeKind, cx: &App) -> Icon {
+    let glyph = match kind {
+        ChangeKind::Added => IconName::FilePlus,
+        ChangeKind::Deleted => IconName::FileMinus,
+        ChangeKind::Modified | ChangeKind::Renamed => IconName::File,
+    };
+    icon(glyph, IconSize::Md).flex_none().text_color(kind_color(kind, cx))
 }
 
 /// What stands in the list's place, over the `branch` it's of, while nothing changed.

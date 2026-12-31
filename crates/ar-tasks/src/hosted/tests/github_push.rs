@@ -57,6 +57,7 @@ pub(super) fn pulled() -> PulledPullRequest {
         author: Some("grace".into()),
         reviewers: vec!["ada".into()],
         branch: "sample".into(),
+        head_repo: None,
         head: "head".into(),
         base_branch: "main".into(),
         base: "base".into(),

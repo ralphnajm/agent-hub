@@ -202,7 +202,7 @@ pub(super) fn number(account: &PersonAccount) -> Option<u64> {
 
 /// The account GitHub made a noreply address for: its login, and its number in the newer form
 /// (`1234+ada@users.noreply.github.com`).
-pub(super) fn noreply(email: &str) -> Option<(&str, Option<u64>)> {
+pub(crate) fn noreply(email: &str) -> Option<(&str, Option<u64>)> {
     let account = email.strip_suffix("@users.noreply.github.com")?;
     match account.split_once('+') {
         Some((number, login)) => Some((login, Some(number.parse().ok()?))),

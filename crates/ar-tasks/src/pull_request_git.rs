@@ -37,7 +37,9 @@ use serde::{Deserialize, Serialize};
 use ar_data::{Action, Entity, Error, Reader, Refused, Tx};
 use ar_repo::files::{FileChange, WorkspaceInfo};
 use ar_repo::git::{Commit, Repo};
+use ar_repo::makers::Makers;
 use ar_repo::pinned::{self, PinError};
+use ar_repo::start;
 use ar_store::git_content;
 use ar_store::git_data::CONNECTOR;
 
@@ -178,6 +180,12 @@ pub struct PullRequestGit {
     /// The commits of `range`, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<PullRequestCommit>,
+    /// Who made the work at its head, for whose code it is, and the commands its files have that start its app: read
+    /// while it's open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub makers: Option<Makers>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starts: Vec<start::Found>,
     /// Where its threads on lines are in `range`, when that isn't what the
     /// review was last asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -213,6 +221,8 @@ impl PullRequestGit {
             range: None,
             files: Vec::new(),
             commits: Vec::new(),
+            makers: None,
+            starts: Vec::new(),
             threads: Vec::new(),
             landed: None,
             error: None,
@@ -759,9 +769,11 @@ pub fn tips(review: &PullRequest) -> Option<(String, String)> {
 }
 
 /// Whether `kept` was read at `tips`: then reading `review` again would say the same.
-pub fn current(kept: &PullRequestGit, tips: Option<&(String, String)>) -> bool {
+pub fn current(review: &PullRequest, kept: &PullRequestGit, tips: Option<&(String, String)>) -> bool {
     let read = kept.head.as_ref().zip(kept.base.as_ref()).map(|(head, base)| (&head.commit, &base.commit));
-    kept.error.is_none() && tips.is_some_and(|(head, base)| read == Some((head, base)))
+    // One read before its makers were is read again for them, while it may run.
+    let made = kept.makers.is_some() || kept.head.is_none() || !review.is_open();
+    kept.error.is_none() && made && tips.is_some_and(|(head, base)| read == Some((head, base)))
 }
 
 /// Where a review's branch went since it was last pinned.
@@ -862,6 +874,10 @@ fn read_into(
             (None, None) => requested.clone(),
         }
     };
+    if let Some(head) = git.head.as_ref().filter(|_| review.is_open()) {
+        git.makers = Some(repo.makers(&head.commit));
+        git.starts = start::find_at(repo, &head.commit);
+    }
     let diff = git_content::range(cache, &repo.root, &range.base, &range.head)?;
     let blobs: BTreeMap<&str, &str> = diff.blobs.iter().map(|(path, blob)| (path.as_str(), blob.as_str())).collect();
     git.files = diff

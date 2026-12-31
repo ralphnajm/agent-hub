@@ -548,6 +548,7 @@ mod tests {
                 author: Some("ivan".into()),
                 reviewers: vec!["ada".into()],
                 branch: format!("work{number}"),
+                head_repo: None,
                 head: "head".into(),
                 base_branch: "main".into(),
                 base: "base".into(),

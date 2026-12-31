@@ -28,8 +28,8 @@ const FULL_EVERY: Duration = Duration::from_hours(1);
 const PAGE_SIZE: usize = 10;
 /// Raised when a pull request is read differently: the stored ones it changes are read again,
 /// though they didn't change on GitHub. 1: re-requests; 2: approvals; 3: reviewers' answers; 4:
-/// people's pictures; 5: their numbers and which are bots.
-const READING: u32 = 5;
+/// people's pictures; 5: their numbers and which are bots; 6: the repository their commits are in.
+const READING: u32 = 6;
 /// How many pictures may fail in one read before the rest wait for the next, so it's never long
 /// without a network.
 const PICTURE_FAILURES: usize = 3;

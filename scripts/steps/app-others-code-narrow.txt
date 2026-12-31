@@ -1,0 +1,47 @@
+# In a window of 900 px the App tab is under a pull request's text, with its output in a height of its own, and the
+# question about someone else's code fits, in the dark theme and the light one.
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=800); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+# setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
+# setup: cd "$XDG/../github-source" && cp "$ROOT/scripts/fake-app.py" serve.py && printf 'dev:\n\t@python3 serve.py\n' > Makefile && printf 'worker.pid\ninstalled\n' > .gitignore && mkdir .hooks && printf '#!/bin/sh\ntouch "%s/hook-ran"\n' "$XDG" > .hooks/post-checkout && chmod +x .hooks/post-checkout && git add -A && git commit -qm "Import the demo patch"
+# setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../github-source.insteadOf" https://github.com/fixture/demo.git
+# setup: mkdir -p "$XDG/state" && printf initial > "$XDG/state/github-stage" && printf passing > "$XDG/state/github-checks" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "look at it" "" idle
+# env: AR_TEST_THREAD=19e0000000a-1-0
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+window
+within 30 entity review remote.key=demo#17
+click Pull requests
+click demo#17 Import the demo patch
+within 30 text Ready for you
+within 30 enabled App
+click App
+scroll 600 500 30
+text Command: make dev
+settled
+shot first
+click Start the app
+text Run Grace Hopper's code?
+settled
+shot ask
+click Run
+within 15 entity process id=p1 status=running
+within 10 textmatch localhost:\d+
+settled
+shot running
+sh python3 scripts/mcp-call.py "look at it" settings_set '{"id":"appearance.theme","value":"light"}' 'Changed Appearance'
+settled
+shot running-light
+sh cd "$XDG/../github-source" && printf 'start:\n\t@echo new; sleep 100\n' >> Makefile && git commit -qam "Start it another way" && git update-ref refs/pull/17/head HEAD && printf '%s %s\n' "$(git rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits" && printf updated > "$XDG/state/github-stage"
+within 60 sql SELECT count(*) FROM entities WHERE kind = 'review_git' AND json_array_length(body, '$.commits') = 2 => 1
+settled
+scroll 600 300 30
+settled
+click Restart the app
+text Run Grace Hopper's code?
+settled
+shot ask-light

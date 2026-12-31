@@ -1,0 +1,93 @@
+# The App tab on a pull request's page and on its ticket runs the repo's app: in the folder of the agent that did the
+# work while that has its branch, else in one made for it, away from the user's, which moves on with its commits. The
+# user's own work is never asked about. Once it's merged what runs there stops and the folder goes, unless something in
+# it isn't committed.
+# setup: cp "$ROOT/scripts/fake-app.py" "$REPO/serve.py" && printf 'dev:\n\t@python3 serve.py\n' > "$REPO/Makefile" && printf 'worker.pid\n' > "$REPO/.gitignore" && git -C "$REPO" add -A && git -C "$REPO" commit -qm "Add the server"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Say more about the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh printf 'up:\n\t@echo up; sleep 100\n' >> "$REPO/Makefile" && scripts/commit-work.sh "$REPO" "Say more"
+click Tickets
+click AH-1 Say more about the demo
+within 30 text No pull request for work
+# Before there's a pull request it's the folder the ticket's agent works in.
+click App
+text Command: make dev
+click Command: make dev
+text make up
+key Escape
+click Start the app
+within 15 entity process id=p1 status=running
+sql SELECT json_extract(body, '$.app.folder') LIKE '%/demo' FROM entities WHERE kind = 'process' AND id = 'p1' => 1
+text App, running
+within 10 textmatch localhost:\d+
+fits Details | Changes | Checks | App, running | Restart the app | Stop the app
+settled
+shot ticket
+click Stop the app
+within 15 entity process id=p1 status=exited
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Say more about the demo","summary":"The README says what the demo is for."}' "Pull request PR-1 is open for the operator on AH-1"
+within 30 text PR-1
+# The same folder with the pull request, on the ticket and on its page.
+text Stopped
+click Start the app
+within 15 entity process id=p2 status=running
+sql SELECT json_extract(body, '$.app.folder') LIKE '%/demo' FROM entities WHERE kind = 'process' AND id = 'p2' => 1
+click PR-1
+text PR-1, current page
+click App, running
+textmatch .*SHOP v7\.3\.0.*
+settled
+shot page
+click Stop the app
+within 15 entity process id=p2 status=exited
+# Its agent's folder is on another branch: it gets one of its own.
+sh git -C "$REPO" checkout -q main
+click Pull requests
+click PR-1 Say more about the demo
+within 30 text Ready for you
+click App
+within 30 notext Stopped
+text Command: make dev
+enabled Start the app
+settled
+shot first
+click Start the app
+notext Run code that may not be yours?
+within 15 entity process id=p3 status=running
+within 10 textmatch localhost:\d+
+entity work_copy review=r1
+sh [ "$(git -C "$XDG/data/agent-hub/apps/demo-r1" rev-parse HEAD)" = "$(git -C "$REPO" rev-parse work)" ]
+sh [ "$(git -C "$REPO" branch --show-current)" = main ] && [ -z "$(git -C "$REPO" status --porcelain)" ]
+settled
+shot own-folder
+sh python3 scripts/mcp-call.py "review the demo" settings_set '{"id":"appearance.theme","value":"light"}' 'Changed Appearance'
+settled
+shot own-folder-light
+# New commits of the user's go in with a restart, without a question.
+sh git -C "$REPO" checkout -q work && printf 'fn main() {}\n' > "$REPO/src/main.rs" && git -C "$REPO" commit -qam "Less" && git -C "$REPO" checkout -q main
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'review_git' AND json_extract(body, '$.makers.commit') = json_extract(body, '$.head.commit') AND json_array_length(body, '$.commits') = 2 => 1
+settled
+click Restart the app
+within 15 entity process id=p4 status=running
+sh [ "$(git -C "$XDG/data/agent-hub/apps/demo-r1" rev-parse HEAD)" = "$(git -C "$REPO" rev-parse work)" ]
+# Merged with something in it that isn't committed: what runs stops, and it stays.
+sh echo mine > "$XDG/data/agent-hub/apps/demo-r1/notes.txt"
+within 30 text Ready for you
+click Merge
+within 30 entity review id=r1 status=closed request.merged.subject="Merge the work of work"
+within 15 entity process id=p4 status=exited
+within 15 log Kept the folder pull request PR-1 ran in
+sh [ "$(cat "$XDG/data/agent-hub/apps/demo-r1/notes.txt")" = mine ]
+# Without that it's gone at the next look, as at a start.
+sh rm "$XDG/data/agent-hub/apps/demo-r1/notes.txt"
+restart
+within 15 noentity work_copy review=r1
+sh [ ! -e "$XDG/data/agent-hub/apps/demo-r1" ] && ! git -C "$REPO" worktree list | grep -q demo-r1
+text PR-1, current page
+within 10 disabled App
+settled
+shot merged

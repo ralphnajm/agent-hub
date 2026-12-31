@@ -128,7 +128,7 @@ impl Fixture {
     fn connector_reads(&self, id: PullRequestId) {
         let review = self.review(id);
         let kept = self.hub.read(|read| of(read, id)).unwrap();
-        if kept.as_ref().is_some_and(|kept| current(kept, tips(&review).as_ref())) {
+        if kept.as_ref().is_some_and(|kept| current(&review, kept, tips(&review).as_ref())) {
             return;
         }
         let git = read(&review, kept.as_ref(), self.cache.path(), 20);
@@ -989,7 +989,7 @@ fn a_branch_cut_from_the_remote_is_read_against_it_and_its_moving_alone_is_notic
     assert_eq!(read.range.as_ref().unwrap().base, upstream);
     assert_eq!(read.files.iter().map(|file| file.change.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
     assert_eq!(read.behind_target, None);
-    assert!(current(&read, tips(&review).as_ref()));
+    assert!(current(&review, &read, tips(&review).as_ref()));
     assert_ne!(start, upstream);
 
     // A fetch that moves only origin/main makes the read stale, and the branch behind it.
@@ -997,7 +997,7 @@ fn a_branch_cut_from_the_remote_is_read_against_it_and_its_moving_alone_is_notic
     let newer = commit(&fixture.main, "newer.txt", "n\n", "Newer");
     git(&fixture.main, &["checkout", "-q", "main"]);
     git(&fixture.main, &["update-ref", "refs/remotes/origin/main", &newer]);
-    assert!(!current(&read, tips(&review).as_ref()));
+    assert!(!current(&review, &read, tips(&review).as_ref()));
     fixture.connector_reads(id);
     let read = fixture.git_of(id);
     assert_eq!(read.behind_target.unwrap().commits, 1);

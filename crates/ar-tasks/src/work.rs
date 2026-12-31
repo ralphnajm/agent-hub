@@ -652,16 +652,7 @@ pub fn agents(read: &Reader<'_>) -> Result<BTreeMap<PullRequestId, Agent>, Error
     let claims = read.all::<MergeClaim>()?;
     let mut agents = BTreeMap::new();
     for review in read.filter::<PullRequest>("json_extract(body, '$.status') = 'open'", &[])? {
-        let ticket = match review.ticket() {
-            Some(ticket) => read.get::<Task>(&ticket.key())?,
-            None => None,
-        };
-        let executing = ticket.and_then(|ticket| ticket.threads.executing);
-        let asked = match &review.on {
-            PullRequestOn::Thread { thread } => Some(thread.clone()),
-            PullRequestOn::Ticket { .. } | PullRequestOn::Unlinked => review.linked_from.clone(),
-        };
-        let requester = review.requester.clone().or(asked);
+        let (executing, requester) = threads_of(read, &review)?;
         let Some(thread) = executing.clone().or_else(|| requester.clone()) else { continue };
         let Some(meta) = read.get::<StoredThread>(&thread.id)? else { continue };
         let by_bot = |of: &ThreadRef| Some(of) == requester.as_ref() && asked_by_bot(&review);
@@ -674,6 +665,25 @@ pub fn agents(read: &Reader<'_>) -> Result<BTreeMap<PullRequestId, Agent>, Error
         agents.insert(review.id, Agent { thread, working, gave_up });
     }
     Ok(agents)
+}
+
+/// The thread that works on `review`'s ticket, and the one that asked for it.
+fn threads_of(read: &Reader<'_>, review: &PullRequest) -> Result<(Option<ThreadRef>, Option<ThreadRef>), Error> {
+    let ticket = match review.ticket() {
+        Some(ticket) => read.get::<Task>(&ticket.key())?,
+        None => None,
+    };
+    let asked = match &review.on {
+        PullRequestOn::Thread { thread } => Some(thread.clone()),
+        PullRequestOn::Ticket { .. } | PullRequestOn::Unlinked => review.linked_from.clone(),
+    };
+    Ok((ticket.and_then(|ticket| ticket.threads.executing), review.requester.clone().or(asked)))
+}
+
+/// The thread that did the work of `review`.
+pub(crate) fn thread_of(read: &Reader<'_>, review: &PullRequest) -> Result<Option<ThreadRef>, Error> {
+    let (executing, requester) = threads_of(read, review)?;
+    Ok(executing.or(requester))
 }
 
 /// Whether a bot asked for `review` last.

@@ -2,7 +2,7 @@ query PullRequest($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       id number url title body state isDraft createdAt updatedAt author { ...Person }
-      headRefName headRefOid baseRefName baseRefOid
+      headRefName headRefOid headRepository { nameWithOwner } baseRefName baseRefOid
       mergeCommit { oid messageHeadline }
       mergedAt
       reviewDecision

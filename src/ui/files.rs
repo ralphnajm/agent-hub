@@ -46,7 +46,6 @@ use ar_repo::files::{self, Changes, Contents, Entry, FileChange, WorkspaceInfo};
 use ar_repo::git::Repo;
 use ar_repo::watcher::{self, WatchHandle};
 use ar_store::git_data::{self, GitAction, GitState};
-use ar_store::processes::Status;
 use ar_store::ui_state::Pane;
 use ar_syntax::Language;
 use ar_syntax::rows::{self as syntax_row, RowHighlights, cached_rows, highlight_rows};
@@ -1221,16 +1220,7 @@ impl FilesPanel {
         let count = Some(self.files(cx).len()).filter(|count| *count > 0);
         let changes = Choice::icon("tab-changes", "Changes", IconName::PlusMinus).count(count);
         let checks = self.work.as_ref().map(|work| (Tab::Checks, work.panel.read(cx).checks_tab(cx)));
-        let app = self.app.as_ref().map(|(app, _)| {
-            let (waits, process) = (app.read(cx).waits(cx), app.read(cx).process(cx));
-            let theme = cx.theme();
-            let (color, name) = match process {
-                Some(process) if process.status == Status::Running => (Some(theme.success), "App, running"),
-                Some(process) if process.failed() => (Some(theme.danger), "App, failed"),
-                _ => (None, "App"),
-            };
-            (Tab::App, Choice::icon("tab-app", name, IconName::AppWindow).colored(color).off(waits))
-        });
+        let app = self.app.as_ref().map(|(app, _)| (Tab::App, app.read(cx).tab("tab-app", cx)));
         let files = Choice::icon("tab-files", "Files", IconName::FileTree);
         let first = std::iter::once((Tab::Changes, changes));
         first.chain(checks).chain(app).chain([(Tab::Files, files)]).collect()
@@ -1657,6 +1647,7 @@ mod tests {
             changes: Changes::default(),
             git_dir: Some(repo.git_dir.clone()),
             branches: Vec::new(),
+            makers: None,
             removal: None,
             at: 0,
         }

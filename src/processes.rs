@@ -13,9 +13,12 @@ use ar_agents::{background, supervisor};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError};
 use ar_data::{Action, Actor, Effect, Hub};
 use ar_pty::plain::Ended;
+use ar_repo::git::Repo;
+use ar_repo::worktree;
 use ar_store::apps::{self, AppAction, AppFolder};
 use ar_store::automations;
-use ar_store::processes::{self, AppRun, CONNECTOR, GRACE, Process, ProcessAction, Status};
+use ar_store::processes::{self, AppRun, CONNECTOR, CopyOf, GRACE, Process, ProcessAction, Status};
+use ar_tasks::code::{self, CopyAction, WorkCopy};
 
 use crate::clock::now;
 
@@ -68,7 +71,11 @@ impl ProcessConnector {
         let mut folder = process.folder.clone();
         let mut sets_up = false;
         if let Some(app) = &process.app {
-            match ready_folder(app, &self.logs, ctx)? {
+            let ready = match ready_code(app, ctx)? {
+                Ok(()) => ready_folder(app, &self.logs, ctx)?,
+                Err(why) => Err(why),
+            };
+            match ready {
                 Ok(kept) => {
                     env.push(("PORT".to_owned(), kept.port.to_string()));
                     env.push(app_mark(&log));
@@ -140,6 +147,43 @@ impl ProcessConnector {
             }
         }
         Ok(())
+    }
+}
+
+/// Makes sure that what `app` runs is the user's own code or code they agreed to, as git has it now whatever the views
+/// showed, and has it checked out where the folder is made for it. Or why it can't run. Nothing of it ran before this,
+/// its checkout and its command to run first included.
+fn ready_code(app: &AppRun, ctx: &Context<'_>) -> Result<Result<(), String>, SyncError> {
+    let Some(copy) = &app.copy else {
+        // Outside a repository, or before its first commit, there's nobody else's.
+        let Ok(repo) = Repo::discover(&app.folder) else { return Ok(Ok(())) };
+        let Some(head) = repo.head() else { return Ok(Ok(())) };
+        return Ok(ctx.read(|read| code::check(read, &repo.makers(&head), None))?);
+    };
+    let Ok(repo) = Repo::discover(&app.repo) else {
+        return Ok(Err(format!("There's no repository at {}", app.repo.display())));
+    };
+    let makers = repo.makers(&copy.commit);
+    if let Err(why) = ctx.read(|read| code::check(read, &makers, Some(&copy.review)))? {
+        return Ok(Err(why));
+    }
+    check_out(app, copy, ctx)
+}
+
+/// Has the folder of `app` be at the commit of `copy`. It's known from before it's there, to be removed later whatever
+/// happens to the app meanwhile.
+fn check_out(app: &AppRun, copy: &CopyOf, ctx: &Context<'_>) -> Result<Result<(), String>, SyncError> {
+    let Ok(review) = copy.review.parse() else { return Ok(Err(format!("There's no pull request {}", copy.review))) };
+    let at = WorkCopy { review, folder: app.folder.clone(), commit: copy.commit.clone() };
+    if ctx.read(|read| read.get::<WorkCopy>(&copy.review))?.is_none() {
+        ctx.apply(&CopyAction::Made { copy: at.clone(), moved: false })?;
+    }
+    match worktree::check_out(&app.repo, &app.folder, &copy.commit) {
+        Ok(moved) => {
+            ctx.apply(&CopyAction::Made { copy: at, moved })?;
+            Ok(Ok(()))
+        }
+        Err(err) => Ok(Err(format!("{err:#}"))),
     }
 }
 
@@ -440,7 +484,8 @@ mod tests {
         let line = "echo app $PORT >> order; cut -d: -f3 /proc/self/cgroup > group; \
                     sleep 60 & echo $! > child; (setsid sh -c 'echo $$ > daemon; exec sleep 60' &); wait";
         let command = AppCommand::new("Shop", line, "").unwrap();
-        let run = AppAction::Run { thread: "t".into(), repo: folder.clone(), folder: folder.clone(), command };
+        let run =
+            AppAction::Run { thread: "t".into(), repo: folder.clone(), folder: folder.clone(), copy: None, command };
         let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default().trim().to_owned();
         let app = || hub.read(|read| apps::in_folder(read, &folder)).unwrap().unwrap();
         let started = |id: &str| {
@@ -477,6 +522,56 @@ mod tests {
         apply(&run);
         wait("it fails", || (app().status == Status::Failed).then_some(()));
         assert!(app().error.unwrap().starts_with("There's no folder"));
+        engine.shutdown();
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn someone_elses_commits_run_only_once_the_user_agreed_to_them_whatever_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("shop");
+        std::fs::create_dir(&folder).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "me"],
+            &["config", "user.email", "me@example.com"],
+            &["config", "commit.gpgsign", "false"],
+            &["commit", "-q", "--allow-empty", "-m", "Start"],
+            &["checkout", "-qb", "work"],
+        ] {
+            git(&folder, args);
+        }
+        let hub = Arc::new(Hub::in_memory().unwrap());
+        let connector = ProcessConnector { hub: hub.clone(), logs: dir.path().join("logs") };
+        let engine = Engine::start(&hub, vec![Box::new(connector)]).unwrap();
+        let first = AppAction::SetFirst { repo: folder.clone(), first: "echo first >> ../order".into() };
+        hub.apply(&Actor::Operator, &first).unwrap();
+        // How it ends, with `agreed` as the user's word.
+        let run = |agreed: Option<String>| {
+            let command = AppCommand::new("", "echo app >> ../order", "").unwrap();
+            let place = code::Place { thread: "t".into(), repo: folder.clone(), folder: folder.clone(), copy: None };
+            hub.apply(&Actor::Operator, &code::RunApp { place, command, agreed }).unwrap();
+            wait("it ends", || {
+                let app = hub.read(|read| apps::in_folder(read, &folder)).unwrap().unwrap();
+                (!app.status.is_live()).then_some(app.status)
+            })
+        };
+        let order = || std::fs::read_to_string(dir.path().join("order")).unwrap_or_default();
+        let commit = |by: &str| {
+            git(&folder, &["commit", "-q", "--allow-empty", "-m", "More", "--author", by]);
+            Repo::discover(&folder).unwrap().head().unwrap()
+        };
+        let theirs = commit("Eve <eve@example.com>");
+        assert_eq!((run(None), order().as_str()), (Status::Failed, ""), "nor what runs first");
+        assert_eq!((run(Some(theirs)), order().as_str()), (Status::Exited, "first\napp\n"));
+        assert_eq!(run(None), Status::Exited, "it was agreed to");
+        // Any new commit is other code, also with the word on the one before.
+        commit("me <me@example.com>");
+        assert_eq!((run(None), order().as_str()), (Status::Failed, "first\napp\napp\n"));
         engine.shutdown();
     }
 }

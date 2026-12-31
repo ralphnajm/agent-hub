@@ -335,7 +335,7 @@ The dependencies column lists direct dependencies within this workspace.
 
 | Crate | Owns | Depends on |
 | --- | --- | --- |
-| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, branches and other refs (`refs`), the commit graph (`graph`) and the search of its commits (`search`), one commit in full (`commit`), what isn't committed (`working`), changes and diffs, file indexing and path matching, finding text in files for the global search (`grep`, a `git grep` run on demand, with no index), the commands that start a repo's app as its files say (`start`), filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
+| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, branches and other refs (`refs`), the commit graph (`graph`) and the search of its commits (`search`), one commit in full (`commit`), what isn't committed (`working`), changes and diffs, file indexing and path matching, finding text in files for the global search (`grep`, a `git grep` run on demand, with no index), the commands that start a repo's app as the files of a folder or a commit say (`start`), who made the commits the main branch doesn't have (`makers`), filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
 | [`ar-acp`](../crates/ar-acp) | The Agent Client Protocol client, which runs Claude Code's and Codex's sessions. See [Claude Code and Codex over ACP](#claude-code-and-codex-over-acp). | `ar-agents` |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
@@ -699,9 +699,10 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
 
 ### Running a repo's app
 
-The user runs the repo's app from the App tab of a chat's right panel ([`ui::app_panel`](../src/ui/app_panel.rs)).
-It's offered in a chat of a repo: not with no repo, not in a bot's own thread, and not in a chat that has yet to get
-its worktree.
+The user runs the repo's app from the App tab of a chat's right panel, and of the work panel on a pull request's page and
+a ticket's ([`ui::app_panel`](../src/ui/app_panel.rs)). A chat has it when it's of a repo: not with no repo, not in a
+bot's own thread, and not before it has its worktree. What a tab shows, and where its app runs, is one live query
+([`ar_tasks::code::state`](../crates/ar-tasks/src/code.rs)).
 
 - **What it is.** A process (above) with `app` set (`processes::AppRun`): the folder it belongs to (a checkout or a
   worktree), its repo, the command to run first there and the processes it waits for. It's the folder's rather than the
@@ -725,6 +726,29 @@ its worktree.
   ends, before that's recorded, what still has it is ended (`supervisor::end_marked`), also in a session of its own;
   so it is as the app quits, and at the next start after a crash. What clears its environment, or isn't its child, such as
   a container left by `docker compose up -d`, isn't reached. Windows ends the process tree.
+- **Where a pull request runs.** In the folder of the agent that did its work, while git last saw its branch there. Else
+  in a folder made for it, a worktree on no branch among the app's data (`apps::copy_folder`, `apps/shop-r12`), so
+  neither the user's checkout nor a tool that looks in the folders above it is in the way. The run says which commit
+  (`AppRun::copy`), and the processes connector has the folder at that commit first (`worktree::check_out`); with other code
+  there, what runs first runs again. Files changed there that are in the way stop it. Its commands are read from
+  the commit by the git connector (`PullRequestGit::starts`), as the folder may not be there. Its app is no thread's.
+- **Whose code it is** (`code::whose`) comes from its source. A GitHub pull request someone else opened is theirs,
+  whatever its commits say, also where its commit is checked out in a chat's or a ticket's folder. Otherwise it's
+  whoever wrote or committed what the repo's main branch doesn't have yet, whatever branch it merges into
+  (`ar_repo::makers`, which the git connector keeps with a folder's state and a pull request's), by their addresses: the
+  repo's `user.email`, those of the operator, and those of their GitHub account. It's unclear, and asked about, with over
+  1000 commits, or when the user's own pull request has its commits in someone else's repository or one GitHub doesn't name.
+  A commit's author can be made up, so an address alone is trusted only in work that isn't someone else's pull request: a
+  person who may push to the user's branch and signs as them isn't told apart.
+- **Someone else's code asks first.** The user's word is an `agreed_code` row for one commit, written with the run
+  (`RunApp`), by the operator alone. The view asks, and the connector decides: before it checks anything out or runs
+  anything, the first command included, it reads who made the commit that's there now and refuses one that isn't
+  theirs or agreed to (`code::check`). That holds for a chat's folder too, which has the same app. The checkout runs
+  with hooks and the file system monitor off, since `core.hooksPath` may point into the checked out files.
+- **Its folder goes** once the pull request is merged, closed or gone. A `work_copy` row says it's there, written before the
+  folder is made. The `worktrees` connector looks as pull requests and processes change (`code::over`): it stops what
+  runs there, and once that has ended removes the folder. Uncommitted or untracked files, or commits made there, keep it,
+  and it's looked at again once a day and at the next start.
 - **Its log** starts with each command it ran (`Spec::heading`). A view there before the process starts gives its
   terminal its size (`ar_pty::run::resize`).
 - **Its address** opens through `browser::open_address`, as every process's does.

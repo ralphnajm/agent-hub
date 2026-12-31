@@ -2,9 +2,10 @@
 //! start, stop, crash and go on.
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use ar_acp::Acp;
 use ar_agents::delivery::{Delivery, Origin, Queued, Step};
 use ar_agents::mcp::{Secret, Server, Transport};
 use ar_agents::{AgentKind, DetectedAgent, Event, PermissionMode, Protocol as _, Session, StartOptions};
@@ -268,13 +269,32 @@ fn a_session_another_process_has_is_asked_for_again_with_the_next_message() {
     assert_eq!(next(&session), FINISHED);
 }
 
+/// The client by itself, for what depends on which comes first: the message or the agent's answer.
+fn client() -> Acp {
+    let agent = DetectedAgent { kind: AgentKind::Codex, path: "/usr/bin/codex".into(), version: None };
+    let mut acp = Acp::new(&agent, Path::new("/home/user/demo"), &StartOptions::default());
+    assert_eq!(acp.handshake().len(), 1);
+    acp
+}
+
 #[test]
 fn an_agent_with_only_version_1_is_an_error_that_says_so() {
+    let mut acp = client();
+    assert_eq!(acp.user_message("hello", &[]), [] as [String; 0]);
     let answer = json!({"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []});
-    let agent = FakeAgent::new(&[wait(&json!({"id": 1, "method": "initialize"})), result(1, &answer)]);
-    let session = agent.start(&StartOptions::default());
-    let Event::TurnFinished { error: Some(why) } = next(&session) else { panic!("expected an error") };
-    assert_eq!(why, "Codex speaks version 1 of the Agent Client Protocol. Agent Hub needs version 2.");
+    let decoded = acp.decode(&json!({"jsonrpc": "2.0", "id": 1, "result": answer}).to_string());
+    let why = "Codex speaks version 1 of the Agent Client Protocol. Agent Hub needs version 2.";
+    assert_eq!(decoded.events, [Event::TurnFinished { error: Some(why.into()) }]);
+}
+
+#[test]
+fn a_session_that_fails_before_its_first_message_is_said_once_with_the_message() {
+    let failed = |id: u64| json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "No"}}).to_string();
+    let mut acp = client();
+    assert_eq!(acp.decode(&failed(1)).events, []);
+    // The message tries again.
+    assert_eq!(acp.user_message("hello", &[]).len(), 1);
+    assert_eq!(acp.decode(&failed(2)).events, [Event::TurnFinished { error: Some("No".into()) }]);
 }
 
 #[test]
@@ -302,7 +322,7 @@ fn a_message_stopped_before_the_session_is_open_doesnt_go() {
 fn a_message_sent_into_a_turn_whose_session_still_opens_goes_after_the_turns_own() {
     let agent = FakeAgent::new(&[]);
     let claude = DetectedAgent { kind: AgentKind::Claude, path: "/usr/bin/claude".into(), version: None };
-    let mut acp = ar_acp::Acp::new(&claude, agent.0.path(), &StartOptions::default());
+    let mut acp = Acp::new(&claude, agent.0.path(), &StartOptions::default());
     acp.handshake();
     assert_eq!(acp.steer("early", "before any", &[]), None);
     acp.user_message("one", &[]);
@@ -344,7 +364,7 @@ fn a_trace_and_the_arguments_hold_no_secret() {
         ..StartOptions::default()
     };
     let agent = DetectedAgent { kind: AgentKind::Claude, path: "/usr/bin/claude".into(), version: None };
-    let mut acp = ar_acp::Acp::new(&agent, "/work".as_ref(), &options);
+    let mut acp = Acp::new(&agent, "/work".as_ref(), &options);
     acp.handshake();
     let answer = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 2,
         "info": {"name": "fake", "version": "1"}, "capabilities": {}, "authMethods": []}});

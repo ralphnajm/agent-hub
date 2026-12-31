@@ -399,20 +399,31 @@ impl Acp {
 
     /// The session couldn't be opened: `why` is what the turn that waits for it ends with.
     fn fail(&mut self, why: String, decoded: &mut Decoded) {
-        self.opening = Opening::Failed;
-        self.stopped = false;
-        self.waiting.clear();
-        self.give_back(decoded);
+        if !self.gave_up(&why, decoded) {
+            return;
+        }
         decoded.events.push(Event::TurnFinished { error: Some(why) });
     }
 
     /// The session couldn't go back, for the reason `why`: nothing goes to it.
     fn stay(&mut self, why: String, decoded: &mut Decoded) {
+        if !self.gave_up(&why, decoded) {
+            return;
+        }
+        decoded.events.push(Event::NotRewound { why });
+    }
+
+    /// The session isn't open, for the reason `why`. Whether a message waited for it, which has to be
+    /// told: one that comes later tries again, and would be told the same a second time.
+    fn gave_up(&mut self, why: &str, decoded: &mut Decoded) -> bool {
         self.opening = Opening::Failed;
         self.stopped = false;
-        self.waiting.clear();
         self.give_back(decoded);
-        decoded.events.push(Event::NotRewound { why });
+        let waited = !std::mem::take(&mut self.waiting).is_empty();
+        if !waited {
+            tracing::warn!("The session didn't open, before its first message: {why}");
+        }
+        waited
     }
 
     /// Gives back what was sent into a turn that doesn't come.

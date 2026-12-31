@@ -298,14 +298,14 @@ fn building_starts_from_the_approved_plan_and_a_ticket_without_one_starts_withou
     // To do, then development: the worker builds it.
     let applied = tasks.apply(&Role::Operator, set_status(id, Status::InDevelopment), 500).unwrap();
     assert_eq!(sync::effects(&tasks, &applied), [Effect::Start(id)]);
-    let message = sync::task_message(&tasks, id, &files, &[]).unwrap();
+    let message = sync::task_message(&tasks, id, &files, &[], None).unwrap();
     assert!(message.contains("## Approved plan\n\n1. Read\n2. Change"), "{message}");
     assert!(message.contains("build it"), "{message}");
     // A ticket with no plan goes straight to development, and its message says nothing of one.
     let plain = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Plain") });
     let applied = tasks.apply(&Role::Operator, set_status(plain, Status::InDevelopment), 600).unwrap();
     assert_eq!(sync::effects(&tasks, &applied), [Effect::Start(plain)]);
-    assert!(!sync::task_message(&tasks, plain, &files, &[]).unwrap().contains("plan"));
+    assert!(!sync::task_message(&tasks, plain, &files, &[], None).unwrap().contains("plan"));
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn a_proposal_nobody_approved_is_not_in_the_workers_brief() {
     let id = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix it") });
     write(&mut tasks, &bot(), id, "1. A guess");
     assert_eq!(states(&tasks, id), [PlanState::Proposed]);
-    assert!(!sync::task_message(&tasks, id, &files, &[]).unwrap().contains("A guess"));
+    assert!(!sync::task_message(&tasks, id, &files, &[], None).unwrap().contains("A guess"));
 }
 
 #[test]
@@ -364,12 +364,12 @@ fn a_ticket_with_an_approved_plan_starts_with_it_in_its_first_message() {
     let with_plan = NewTask { agent: Some(agent()), plan: Some("1. Read\n2. Change".into()), ..new("Fix it") };
     let id = create(&mut tasks, &Role::Operator, with_plan);
     let files = crate::FileStore::new(std::env::temp_dir().join("ar-tasks-plan-test"));
-    let message = sync::task_message(&tasks, id, &files, &[]).unwrap();
+    let message = sync::task_message(&tasks, id, &files, &[], None).unwrap();
     assert!(message.contains("## Approved plan\n\n1. Read\n2. Change\n\n"), "{message}");
     assert!(message.contains("build it"), "{message}");
     // Without one, nothing about a plan.
     let id = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Plain") });
-    assert!(!sync::task_message(&tasks, id, &files, &[]).unwrap().contains("plan"));
+    assert!(!sync::task_message(&tasks, id, &files, &[], None).unwrap().contains("plan"));
 }
 
 #[test]

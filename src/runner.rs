@@ -3580,7 +3580,7 @@ impl ThreadRunner {
         let scratch = self.store.scratch_dir(&self.cwd, &self.id);
         let _ = std::fs::create_dir_all(&scratch);
         self.fresh_session = self.transcript.session_id.is_none();
-        // Claude Code and Codex run as the user has them: only Hub and bots are told of the app.
+        // Claude Code and Codex run as the user has them, but for bots.
         let as_it_is = !own && self.bot.is_none();
         let mut options = StartOptions {
             used_up: self.gpt_used_up(cx),
@@ -3596,7 +3596,7 @@ impl ThreadRunner {
                 .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
                 .chain(asks.then(|| ar_agents::ASK_USER.to_owned()))
                 .collect(),
-            system_prompt: (!as_it_is).then(|| {
+            system_prompt: added_prompt(agent.kind, bot_prompt.as_deref(), || {
                 let folder = self.folder.read(cx);
                 let path = restored.as_deref().unwrap_or(launch_in);
                 // The git connector may not have read a newly opened or initialized repo yet.
@@ -3609,21 +3609,12 @@ impl ThreadRunner {
                 if !self.fresh_session && bot_prompt.is_none() {
                     let _ = write!(context, "\n\n{}", ar_store::bots::RENAMED_TOOLS);
                 }
-                if own {
-                    let _ = write!(context, "\n\n{}", mcp::SEARCH_GUIDANCE);
-                    if !user.servers.is_empty() {
-                        let names = user.servers.join(", ");
-                        let _ =
-                            write!(context, " The user's MCP servers ({names}) have tools too, found the same way.");
-                    }
+                let _ = write!(context, "\n\n{}", mcp::SEARCH_GUIDANCE);
+                if !user.servers.is_empty() {
+                    let names = user.servers.join(", ");
+                    let _ = write!(context, " The user's MCP servers ({names}) have tools too, found the same way.");
                 }
-                match &bot_prompt {
-                    Some(bot) if agent.kind == AgentKind::Claude => {
-                        format!("{context}\n\n{bot}\n\n{BOT_COMMANDS}")
-                    }
-                    Some(bot) if !own => format!("{context}\n\n{bot}"),
-                    _ => context,
-                }
+                context
             }),
             bot: bot_prompt.filter(|_| own).map(|prompt| self.bot_session(prompt)),
             // A bot keeps its memory in its home, without asking each time.
@@ -5730,6 +5721,18 @@ fn retry_delay(why: PassingError, attempt: u32, thread: &str) -> Option<Duration
         thread.bytes().fold(u64::from(attempt), |sum, byte| sum.wrapping_mul(31).wrapping_add(u64::from(byte))) % 6
     };
     Some(Duration::from_secs(base + jitter))
+}
+
+/// What the app adds to the prompt of an agent of `kind`. Hub has the app's `context` (a bot's own part goes to
+/// it apart, as [`StartOptions::bot`]). An installed agent keeps its own prompt: only a bot's gets more, what
+/// makes it that `bot`.
+fn added_prompt(kind: AgentKind, bot: Option<&str>, context: impl FnOnce() -> String) -> Option<String> {
+    match (kind, bot) {
+        (AgentKind::Hub, _) => Some(context()),
+        (AgentKind::Claude, Some(bot)) => Some(format!("{bot}\n\n{BOT_COMMANDS}")),
+        (AgentKind::Codex, bot) => bot.map(str::to_owned),
+        (AgentKind::Claude, None) => None,
+    }
 }
 
 /// For bots on Claude Code, whose commands otherwise keep the user's messages waiting.
@@ -7873,6 +7876,36 @@ mod continue_tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         crate::mcp::close_thread(&bench.read(|runner| runner.id.clone()));
+    }
+
+    #[test]
+    fn an_installed_agent_keeps_its_own_prompt_and_a_bots_gets_only_what_makes_it_that_bot() {
+        let context = || "where it works, cards, tools".to_owned();
+        for kind in [AgentKind::Claude, AgentKind::Codex] {
+            assert_eq!(added_prompt(kind, None, || unreachable!()), None);
+            // What the agent itself was started with.
+            let mut bench = Bench::new(kind, "");
+            bench.send("whichsetup");
+            bench.wait("the setup", |runner| answered(runner, "prompt: its own."));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(ar_data::Hub::in_memory().unwrap());
+        let store = BotStore::new(hub, dir.path().join("bots"), dir.path().join("trash"));
+        let new = ar_store::bots::NewBot { name: "Keeper".into(), ..Default::default() };
+        let id = store.create(&new, AgentKind::Claude, "t1".into(), 0).unwrap().id;
+        let bot = BotLink { store, id }.prompt(false).unwrap();
+        assert_eq!(
+            added_prompt(AgentKind::Claude, Some(&bot), || unreachable!()),
+            Some(format!("{bot}\n\n{BOT_COMMANDS}"))
+        );
+        assert_eq!(added_prompt(AgentKind::Codex, Some(&bot), || unreachable!()), Some(bot.clone()));
+        for app in ["running inside Agent Hub", "## Working in a repo", "agent-hub-cards", "scratch pad"] {
+            assert!(!bot.contains(app), "{app}");
+        }
+        // Hub is told of the app, and of the bot apart from that.
+        for bot in [None, Some(bot.as_str())] {
+            assert_eq!(added_prompt(AgentKind::Hub, bot, context), Some(context()));
+        }
     }
 
     #[test]

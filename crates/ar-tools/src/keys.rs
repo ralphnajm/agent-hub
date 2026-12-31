@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use ar_agents::mcp::Secret;
 use serde::{Deserialize, Serialize};
 
-use crate::bot_delete;
 use crate::ipc::{Envelope, Request};
+use crate::{bot_delete, cards};
 
 /// The variables a bot's session and scripts get.
 pub const KEY_VARIABLE: &str = "AGENT_HUB_KEY";
@@ -228,6 +228,10 @@ pub fn resolve(
         Request::Task { tool, .. } if tool == bot_delete::TOOL => {
             Err("Scripts and shells can't delete a bot: call the bot_delete tool yourself, in a turn".into())
         }
+        // It shows them in the conversation, where only a turn is.
+        Request::Task { tool, .. } if tool == cards::TOOL => {
+            Err("Scripts and shells can't show cards: call the show_cards tool yourself, in a turn".into())
+        }
         request => Ok(Resolved { request: request.with_thread(thread), bot: Some(bot.to_owned()) }),
     }
 }
@@ -393,16 +397,18 @@ mod tests {
     }
 
     #[test]
-    fn a_key_cant_delete_a_bot() {
+    fn a_key_cant_delete_a_bot_or_show_cards() {
         let (keys, alice, _) = keys();
-        let request = || Request::Task {
-            thread: "alice-thread".into(),
-            tool: bot_delete::TOOL.into(),
-            arguments: serde_json::json!({"bot": "bob"}),
-        };
-        let err = resolve(&keys, Envelope { key: Some(alice), request: request() }, thread_of).unwrap_err();
-        assert!(err.contains("can't delete a bot"), "{err}");
-        assert!(resolve(&keys, Envelope { key: None, request: request() }, thread_of).is_ok());
+        for (tool, why) in [(bot_delete::TOOL, "can't delete a bot"), (cards::TOOL, "can't show cards")] {
+            let request = || Request::Task {
+                thread: "alice-thread".into(),
+                tool: tool.into(),
+                arguments: serde_json::json!({"bot": "bob"}),
+            };
+            let err = resolve(&keys, Envelope { key: Some(alice.clone()), request: request() }, thread_of).unwrap_err();
+            assert!(err.contains(why), "{err}");
+            assert!(resolve(&keys, Envelope { key: None, request: request() }, thread_of).is_ok());
+        }
     }
 
     #[test]

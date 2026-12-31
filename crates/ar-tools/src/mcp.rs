@@ -23,7 +23,7 @@ use crate::names;
 use crate::projects;
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
-use crate::{ask_user, bot_create, bot_delete, integrations, repo_checks, settings};
+use crate::{ask_user, bot_create, bot_delete, cards, integrations, repo_checks, settings};
 use ar_agents::mcp::{Server as SessionServer, Transport};
 use ar_agents::{AppTool, PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
@@ -31,7 +31,8 @@ use ar_repo::files::{self, WorkspaceInfo};
 /// The name the agent knows the server by; its tools are `mcp__agent-hub__<tool>`.
 pub const SERVER_NAME: &str = "agent-hub";
 /// The tools of every role, all read-only apart from showing a file to the user and the progress steps.
-pub const TOOLS: [&str; 6] = ["workspace_info", "changed_files", "file_diff", "reveal_file", "set_steps", usage::TOOL];
+pub const TOOLS: [&str; 7] =
+    ["workspace_info", "changed_files", "file_diff", "reveal_file", "set_steps", cards::TOOL, usage::TOOL];
 
 /// Every tool a session of `role` gets, by name: the workspace's and the tasks'.
 pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
@@ -55,6 +56,8 @@ pub enum Described {
     Hidden,
     /// A pull request opened or updated, shown as its card.
     Review,
+    /// Tickets and pull requests the agent shows, as their cards.
+    Cards,
     /// A few words, and the file it's about, if any (`path` or `path:line`).
     Shown { title: &'static str, file: Option<String> },
 }
@@ -69,6 +72,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         // `set_plan` is what it was called, in the history of earlier threads.
         // The questions of `ask_user` have a card of their own.
         "set_steps" | "set_plan" | ask_user::TOOL => Some(Described::Hidden),
+        cards::TOOL => Some(Described::Cards),
         "repo_checks_get" => shown("Read the repo's checks", None),
         "repo_checks_set" => shown("Changed the repo's checks", Some(ar_repo::checks::FILE.to_owned())),
         "settings_get" => shown("Read the settings", None),
@@ -201,8 +205,9 @@ fn repo_guidance(role: ToolRole) -> String {
         .replace("When asking for another review, summarize the round in a few lines without repeating each thread.\n", "")
 }
 
-/// How agents show tickets and reviews as cards in their messages
-/// ([`ar_tasks::widgets`]), with one short example.
+/// How Hub shows tickets and reviews as cards in its messages
+/// ([`ar_tasks::widgets`]), with one short example. The others have
+/// [`cards::TOOL`], which says it itself.
 const CARDS_GUIDANCE: &str = r#"## Cards in your messages
 To show tickets and pull requests as cards the user can act on (a status, say), put a fenced block with the language agent-hub-cards in your message, holding JSON. The app reads each ticket's title and status and each pull request's state live: give only what it doesn't know, such as facts (a label and a value, such as a preview's URL; one without a value is left out) and a note, and up to 3 actions an item.
 An action's "do" is open (its ticket or pull request, or a "url" or "thread"), start or continue (a ticket), or reply (a "message" the user sends you by clicking it). Actions on an item act on its ticket or pull request. The row itself opens its pull request, or its ticket without one, so give no open action for that.
@@ -210,9 +215,11 @@ An action's "do" is open (its ticket or pull request, or a "url" or "thread"), s
 {"kind": "work-items", "items": [{"ticket": "AH-154", "pull_request": "PR-12", "facts": [{"label": "Preview", "value": "https://ah-154.example.com"}]}, {"ticket": "AH-160", "note": "not deployed", "actions": [{"do": "start"}]}], "actions": [{"do": "reply", "label": "Start the rest", "message": "Start AH-157 and AH-159"}]}
 ```"#;
 
-/// What the app adds to every session's system prompt: context only (where
-/// the agent works and the app's conventions), never the tools, which
-/// describe themselves. Each agent keeps its own prompt.
+/// What the app adds to the system prompt of its own agent, Hub: context only
+/// (where the agent works and the app's conventions), never the tools, which
+/// describe themselves. The installed agents keep their own prompt, and read
+/// what they need of this in the tools' descriptions and in a ticket's first
+/// message.
 pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path, role: ToolRole) -> String {
     let mut text = String::from(
         "You're running inside Agent Hub, a desktop app where the user chats with you and sees a file viewer \
@@ -627,6 +634,7 @@ impl<H: Host> Server<H> {
             }
             Some(tool)
                 if (self.asks && tool == ask_user::TOOL)
+                    || tool == cards::TOOL
                     || self.role.tools().contains(&tool)
                     || documents::NAMES.contains(&tool)
                     || projects::NAMES.contains(&tool)
@@ -761,7 +769,7 @@ fn tools() -> Value {
         },
         {
             "name": "changed_files",
-            "description": "The files changed in the folder you work in, exactly as the user's file viewer lists them for review: on the main branch, what isn't committed; on another branch, everything since it left the main branch, committed or not. Each with its status (A added, M modified, D deleted, R renamed) and lines added and removed. Use it to check your work as the user will see it, for example before telling them you're done.",
+            "description": "The files changed and not committed yet in the folder you work in, against its HEAD. The user sees them in the file viewer beside your conversation, on a branch together with what its commits changed. Each with its status (A added, M modified, D deleted, R renamed) and lines added and removed. Use it to check your work as the user will see it, for example before telling them you're done.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": read_only,
         },
@@ -810,6 +818,7 @@ fn tools() -> Value {
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false },
         },
+        cards::definition(),
         usage::definition(),
     ])
 }
@@ -1182,7 +1191,7 @@ mod tests {
     }
 
     #[test]
-    fn tells_every_session_where_it_works() {
+    fn tells_hub_where_it_works() {
         let info = WorkspaceInfo {
             folder: PathBuf::from("/p/app-fix"),
             root: Some(PathBuf::from("/p/app-fix")),

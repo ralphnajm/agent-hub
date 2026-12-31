@@ -84,7 +84,9 @@ impl Player {
         let mut acp = Acp::new(&agent, Path::new(FOLDER), options);
         let mut wrote: VecDeque<Value> = VecDeque::new();
         let add = |wrote: &mut VecDeque<Value>, lines: Vec<String>| {
-            wrote.extend(lines.iter().map(|line| serde_json::from_str::<Value>(line).unwrap()));
+            let lines = lines.iter().map(|line| serde_json::from_str::<Value>(line).unwrap());
+            // Recorded before the client titled Codex's sessions.
+            wrote.extend(lines.filter(|line| line["method"] != "session/set_title"));
         };
         add(&mut wrote, acp.handshake());
         let (mut ids, mut skipped, mut asked) = (HashMap::new(), HashSet::new(), HashMap::new());

@@ -1,21 +1,25 @@
 # Cards in messages
 
-Agents and bots show tickets and pull requests as cards by putting a fenced block with the language
-`agent-hub-cards` in a message, holding one JSON object. The app draws the block as a widget
-where it is in the message; the rest of the message stays Markdown. Sessions learn the format
-from the app's session prompt (`CARDS_GUIDANCE` in `crates/ar-tools/src/mcp.rs`), which carries
-one short example.
+Agents and bots show tickets and pull requests as cards in one of two ways, which look and work the same:
+
+- **The `show_cards` tool** ([`ar_tools::cards`](../crates/ar-tools/src/cards.rs)), whose input is the
+  [format](#format) below without `kind` and `fallback`. The cards show where the call is, once it's done, and the call
+  has no row. What can't be drawn is refused, so the agent hears why. Its description says when to use it. A bot's
+  scripts can't call it, being in no conversation.
+- **A fenced block** with the language `agent-hub-cards` in a message, holding one JSON object, drawn where it is in the
+  message; the rest of the message stays Markdown. Hub learns this from its prompt (`CARDS_GUIDANCE` in
+  `crates/ar-tools/src/mcp.rs`), and conversations from before the tool have it.
 
 The parser, the binding to tickets and pull requests and the actions' rules are GPUI-free, in
 [`ar_tasks::widgets`](../crates/ar-tasks/src/widgets.rs); the chat draws them in
-[`ui::chat::cards`](../src/ui/chat/cards.rs), a block plugin of the agent's Markdown.
+[`ui::chat::cards`](../src/ui/chat/cards.rs), for a block as a plugin of the agent's Markdown.
 
 ## Data
 
 Following [Local first](architecture.md#local-first):
 
-- **Messages are stored as sent**, block and all, in the thread's transcript. Nothing about a
-  card is stored apart from the message.
+- **Messages and calls are stored as sent**, block or input and all, in the thread's transcript. Nothing about a
+  card is stored apart from them.
 - **Cards bind to the local store when they're drawn.** A card naming a ticket (`AH-154`) or a
   pull request (`PR-12`) reads its title, status and review state from the tasks each time the message
   shows, not from what the agent wrote, so it stays right after the work moves on. An item
@@ -82,4 +86,5 @@ it. Saved messages that still hold `approve` or `request_changes` render without
 - Exports (a thread mentioned in another, as a Markdown file) show each block as its fallback:
   the block's `fallback`, or a line an item (`- AH-154 · PR-12 · Preview: https://…`) with the
   replies it offers.
-- Search, selection and copying read the same text.
+- `thread_read` gives a call's cards as the same text.
+- Search in the chat reads it too, and so do selecting and copying a message.

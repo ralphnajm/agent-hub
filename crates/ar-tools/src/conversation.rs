@@ -7,6 +7,9 @@ use std::fmt::Write as _;
 
 use ar_agents::delivery::Origin;
 use ar_agents::transcript::Item;
+use ar_tasks::hosted_keys::HostedKeys;
+
+use crate::cards;
 
 /// The most of one message a page shows.
 pub const MESSAGE_MOST: usize = 4000;
@@ -75,6 +78,12 @@ fn entries<'a>(items: impl IntoIterator<Item = &'a Item>, own: bool) -> Vec<Entr
             }
             Item::Agent { text, .. } if !text.trim().is_empty() && !ar_agents::transcript::is_no_reply(text) => {
                 message(&mut entries, if own { "you" } else { "agent" }, text, turn_at, session);
+            }
+            // Its cards, as the text they stand for.
+            Item::Tool(tool) => {
+                if let Some(text) = cards::text(tool, &HostedKeys::default()) {
+                    message(&mut entries, if own { "you" } else { "agent" }, &text, turn_at, session);
+                }
             }
             Item::Error { text, detail: Some(detail), .. } => {
                 message(&mut entries, "error", &format!("{text} ({detail})"), turn_at, session);
@@ -316,6 +325,31 @@ mod tests {
 
     fn latest(last: usize) -> Read {
         Read { last, before: None, query: None }
+    }
+
+    #[test]
+    fn the_cards_an_agent_shows_are_read_as_their_text() {
+        let call = |label: &str| {
+            Item::Tool(Box::new(ar_agents::transcript::Tool {
+                id: String::new(),
+                name: format!("mcp__agent-hub__{label}"),
+                kind: ar_agents::ToolKind::Other,
+                summary: String::new(),
+                status: ar_agents::transcript::ToolStatus::Done,
+                output: None,
+                label: label.into(),
+                server: Some("agent-hub".into()),
+                input: r#"{"items": [{"ticket": "AH-7", "note": "not deployed"}]}"#.into(),
+                subagent: None,
+                asked: None,
+            }))
+        };
+        let items = [user("Where are we?", None), call(cards::TOOL), call("task_get"), agent("That's all.")];
+        let text = read(&items, &latest(9), false);
+        assert!(
+            text.contains("#2 [agent]") && text.contains("- AH-7 · not deployed") && text.contains("#3 [agent]"),
+            "{text}"
+        );
     }
 
     /// A bot's conversation over two sessions: #1–#4 in the first (its

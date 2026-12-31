@@ -6,7 +6,7 @@
 use super::find::{self, Part};
 use super::links::{self, linked_text};
 use super::{ChatView, TOOL_RADIUS};
-use super::{pull_request_card, subagent, tool_diff};
+use super::{cards, pull_request_card, subagent, tool_diff};
 use gpui_base::SelectableText;
 use std::path::Path;
 
@@ -40,7 +40,7 @@ pub(super) enum Place {
     /// Nowhere: shown elsewhere already, such as the plan.
     Hidden,
     /// On its own, outside the turn's work: what waits for the user, the
-    /// questions the agent asked, and the review it asked for.
+    /// questions the agent asked, the review it asked for, and the cards it shows.
     Own,
 }
 
@@ -55,6 +55,12 @@ pub(super) fn place(tool: &Tool) -> Place {
     }
     match mcp::describe(tool.label(), &tool.input) {
         Some(Described::Hidden) => Place::Hidden,
+        // The cards alone show, once they're there.
+        Some(Described::Cards) => match tool.status {
+            ToolStatus::Done => Place::Own,
+            ToolStatus::Running => Place::Hidden,
+            _ => Place::Work,
+        },
         Some(Described::Review)
             if tool.status == ToolStatus::Done && tool.output.as_deref().and_then(review_id).is_some() =>
         {
@@ -67,6 +73,9 @@ pub(super) fn place(tool: &Tool) -> Place {
 pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> AnyElement {
     if let Some((questions, answers)) = asked(tool) {
         return render_asked(tool, questions, answers, index, cx, view);
+    }
+    if let Some(shown) = ar_tools::cards::of(tool, &crate::tasks::hosted_keys(cx)) {
+        return cards::render_shown(shown, tool, index, cx, view);
     }
     let theme = cx.theme();
     let asking = matches!(tool.status, ToolStatus::Asking(_));

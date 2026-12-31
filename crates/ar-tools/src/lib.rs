@@ -7,6 +7,7 @@ pub mod ask_user;
 pub mod bot_create;
 pub mod bot_delete;
 pub mod bot_settings;
+pub mod cards;
 pub mod cli;
 pub mod conversation;
 mod documents;

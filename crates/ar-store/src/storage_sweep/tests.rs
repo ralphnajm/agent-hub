@@ -121,6 +121,18 @@ fn a_pad_is_found_however_its_path_is_written() {
 }
 
 #[test]
+fn a_ticket_that_tells_its_thread_of_its_pad_doesnt_name_it() {
+    let hub = Hub::in_memory().unwrap();
+    let told = format!("Task AH-1: Index\n\n{SCRATCH_PAD}/home/a user/00ff/1a2b-3c-4.scratch\n\nWork in the worktree");
+    hub.apply(&Actor::App, &Row("task", json!({ "text": told }))).unwrap();
+    assert!(!mentioned(&hub, &mut Mentions::default(), &[]));
+    // What's said of it besides counts.
+    let more = format!("{told}. The shots are in 1a2b-3c-4.scratch/shots");
+    hub.apply(&Actor::App, &Row("task", json!({ "text": more }))).unwrap();
+    assert!(mentioned(&hub, &mut Mentions::default(), &[]));
+}
+
+#[test]
 fn a_message_names_a_pad_and_a_tool_call_doesnt() {
     let hub = Hub::in_memory().unwrap();
     let meta = stored(json!({ "id": "other" })).meta;

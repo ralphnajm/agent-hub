@@ -20,7 +20,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::hosted_keys::{HostedKeys, HostedTarget};
@@ -350,9 +350,9 @@ pub fn parse(body: &str, keys: &HostedKeys) -> Block {
 #[derive(Deserialize)]
 struct RawList {
     title: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "listed")]
     items: Vec<RawItem>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "listed")]
     actions: Vec<RawAction>,
     fallback: Option<String>,
 }
@@ -363,10 +363,10 @@ struct RawItem {
     #[serde(alias = "pull_request")]
     review: Option<String>,
     title: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "listed")]
     facts: Vec<RawFact>,
     note: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "listed")]
     actions: Vec<RawAction>,
 }
 
@@ -389,7 +389,16 @@ struct RawAction {
     message: Option<String>,
 }
 
-fn work_items(value: Value, keys: &HostedKeys) -> Result<WorkItems, String> {
+/// A list as an agent may send it: null for none.
+fn listed<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Vec<T>, D::Error> {
+    Option::deserialize(from).map(Option::unwrap_or_default)
+}
+
+/// Reads a work-item list from its fields, by which [`parse`] and the tool that shows cards take it.
+///
+/// # Errors
+/// What can't be drawn, and why.
+pub fn work_items(value: Value, keys: &HostedKeys) -> Result<WorkItems, String> {
     let raw: RawList = serde_json::from_value(value).map_err(|err| err.to_string())?;
     if raw.items.is_empty() {
         return Err("No items".to_owned());

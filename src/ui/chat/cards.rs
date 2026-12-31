@@ -1,7 +1,9 @@
-//! Widgets in the agent's messages ([`ar_tasks::widgets`]): a fenced
-//! `agent-hub-cards` block drawn as cards where it is in the message. The
-//! message stays as it was sent; each time it's drawn, the cards read their
-//! tickets and reviews from the tasks, so they show where things stand now.
+//! Tickets and pull requests the agent shows ([`ar_tasks::widgets`]), drawn
+//! as cards: those of a `show_cards` call where the call is ([`render_shown`]),
+//! and a fenced `agent-hub-cards` block where it is in the message
+//! ([`CardsPlugin`]). Both stay as they were sent; each time they're drawn, the
+//! cards read their tickets and reviews from the tasks, so they show where
+//! things stand now.
 //!
 //! The work-item list is a compact list of rows like the ticket and review
 //! rows elsewhere: the ticket's status, id and title, its review's chip,
@@ -28,7 +30,7 @@ use crate::ui::pages::open_page;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::trail;
 use ar_agents::delivery::Origin;
-use ar_agents::transcript::Item;
+use ar_agents::transcript::{Item, Tool};
 use ar_tasks::hosted_keys::HostedKeys;
 use ar_tasks::model::Status;
 use ar_tasks::widgets::{
@@ -97,7 +99,8 @@ impl MarkdownPlugin for CardsPlugin {
         match &parsed.block {
             Block::Widget(Widget::WorkItems(list)) => {
                 let cards = Cards { view: &self.view, index: self.index, message: &self.message, id: &id };
-                cards.render_list(list, cx)
+                // Apart from the words around them.
+                div().py_2().child(cards.render_list(list, cx)).into_any_element()
             }
             Block::Unknown { fallback: Some(fallback), .. } => {
                 TextView::markdown(SharedString::from(id), SharedString::from(fallback.clone())).into_any_element()
@@ -111,6 +114,22 @@ impl MarkdownPlugin for CardsPlugin {
             // Still being written.
             _ => as_code(&id, &parsed.body, None, cx),
         }
+    }
+}
+
+/// The `cards` of the call `tool`, the item `index` of the conversation, or as what they were sent, saying
+/// why they can't be drawn.
+pub(super) fn render_shown(
+    cards: Result<WorkItems, String>,
+    tool: &Tool,
+    index: usize,
+    cx: &App,
+    view: &Entity<ChatView>,
+) -> AnyElement {
+    let id = format!("cards-{index}-shown");
+    match cards {
+        Ok(list) => Cards { view, index, message: &tool.input, id: &id }.render_list(&list, cx),
+        Err(error) => as_code(&id, &tool.input, Some(format!("Couldn't show this: {error}")), cx),
     }
 }
 
@@ -147,7 +166,7 @@ fn as_code(id: &str, body: &str, note: Option<String>, cx: &App) -> AnyElement {
 /// What a widget is drawn in.
 struct Cards<'a> {
     view: &'a Entity<ChatView>,
-    /// The agent's message, by its place in the conversation and its text.
+    /// The agent's message or call, by its place in the conversation and what it holds.
     index: usize,
     message: &'a str,
     /// The widget's own id, which its elements' start with.
@@ -169,7 +188,6 @@ impl Cards<'_> {
         v_flex()
             .id(SharedString::from(self.id.to_owned()))
             .w_full()
-            .my_2()
             .gap_1()
             .when_some(list.title.clone(), |this, title| {
                 this.child(

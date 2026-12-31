@@ -25,7 +25,7 @@ use ar_repo::worktree;
 
 use crate::bots::Bot;
 use crate::thread_data::{self, StoredThread, repo_key};
-use crate::threads::ThreadState;
+use crate::threads::{SCRATCH_PAD, ThreadState};
 use crate::{processes, thread_data::TRANSCRIPT};
 
 /// The connector's name.
@@ -323,10 +323,16 @@ fn present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-/// What comes right before each `.scratch` in `text`, as far back as an id goes.
+/// What comes right before each `.scratch` in `text`, as far back as an id goes, but where a
+/// ticket's first message only tells its thread of its own pad ([`SCRATCH_PAD`]).
 fn names(text: &str) -> Vec<String> {
     let id = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let told = |at: usize| {
+        let from = text[..at].rfind(SCRATCH_PAD).map(|from| from + SCRATCH_PAD.len());
+        from.is_some_and(|from| !text[from..at].contains(SUFFIX))
+    };
     text.match_indices(SUFFIX)
+        .filter(|(at, _)| !told(*at))
         .map(|(at, _)| text[..at].rsplit(|c| !id(c)).next().unwrap_or_default().to_owned())
         .filter(|before| !before.is_empty())
         .collect()

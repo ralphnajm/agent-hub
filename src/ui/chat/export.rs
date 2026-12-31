@@ -40,6 +40,10 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item], keys: &HostedKe
                 out.push_str(ar_tasks::widgets::replace_blocks(text, keys, None).trim());
                 out.push('\n');
             }
+            // Those of a call too.
+            Item::Tool(tool) if let Some(text) = ar_tools::cards::text(tool, keys) => {
+                let _ = writeln!(out, "\n## The agent\n\n{text}");
+            }
             Item::Tool(tool) => {
                 let name = if tool.label.is_empty() { &tool.name } else { &tool.label };
                 let _ = writeln!(out, "\n- Used {name}: {}", tool.summary);
@@ -97,6 +101,24 @@ mod tests {
         assert_eq!(
             thread_markdown(&meta, &items, &HostedKeys::default()),
             "# Fix the login\n\nA conversation with Claude Code.\n\n## The agent\n\nStatus:\n\n- AH-1 · not deployed\n"
+        );
+        // Those of a call read the same.
+        let call = ar_agents::transcript::Tool {
+            id: String::new(),
+            name: "mcp__agent-hub__show_cards".into(),
+            kind: ar_agents::ToolKind::Other,
+            summary: String::new(),
+            status: ar_agents::transcript::ToolStatus::Done,
+            output: None,
+            label: "show_cards".into(),
+            server: Some("agent-hub".into()),
+            input: block.into(),
+            subagent: None,
+            asked: None,
+        };
+        assert_eq!(
+            thread_markdown(&meta, &[Item::Tool(Box::new(call))], &HostedKeys::default()),
+            "# Fix the login\n\nA conversation with Claude Code.\n\n## The agent\n\n- AH-1 · not deployed\n"
         );
     }
 

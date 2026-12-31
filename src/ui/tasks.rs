@@ -647,8 +647,6 @@ impl WorkspaceView {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
         let files = FileStore::app();
-        let message = sync::task_message(self.tasks.tasks(), id, &files, &self.tasks.history(id))
-            .ok_or_else(|| format!("There's no task {id}"))?;
         // Its images go along as images, for the agents that take them.
         let images: Vec<PathBuf> =
             task.files.iter().filter(|file| file.is_image()).map(|file| files.path(id, file)).collect();
@@ -690,6 +688,10 @@ impl WorkspaceView {
                     .ok_or_else(|| format!("Thread {} isn't there", thread.id))?,
             )
         };
+        // Hub's own prompt says where the scratch pad is.
+        let scratch = (kind != AgentKind::Hub).then(|| self.store.scratch_dir(&thread.repo, &thread.id));
+        let message = sync::task_message(self.tasks.tasks(), id, &files, &self.tasks.history(id), scratch.as_deref())
+            .ok_or_else(|| format!("There's no task {id}"))?;
         let thread_agent = existing.as_ref().and_then(|runner| runner.read(cx).routing_agent(cx));
         // A ticket that starts afresh is who takes over's, as its history says.
         if taken_over && existing.is_none() && task.is_open() && task.takes_agent() {
@@ -771,6 +773,9 @@ impl WorkspaceView {
             let questions = ask_user::parse(arguments).map_err(|err| format!("{err:#}"))?;
             runner.clone().update(cx, |runner, cx| runner.ask_user(questions, cx))?;
             return Ok(ask_user::ASKED.to_owned());
+        }
+        if tool == ar_tools::cards::TOOL {
+            return ar_tools::cards::show(arguments, &crate::tasks::hosted_keys(cx));
         }
         if tool == ar_tools::app_usage::TOOL {
             self.bot_of_thread(thread).ok_or("Only bots see how the app is used")?;

@@ -159,6 +159,7 @@ impl ChatView {
     pub(super) fn refresh_find(&mut self, restart: bool, cx: &mut Context<Self>) {
         // An error's hint is for whoever can act on it: a bot's thread shows none.
         let hints = !self.read_only(cx);
+        let keys = crate::tasks::hosted_keys(cx);
         let Some(find) = &mut self.find else { return };
         let previous = find.matches.get(find.current).cloned();
         find.matches.clear();
@@ -193,7 +194,9 @@ impl ChatView {
                         }
                     }
                     Item::Tool(tool) => {
-                        if let Some(output) = &tool.output {
+                        if let Some(text) = ar_tools::cards::text(tool, &keys) {
+                            add(Part::Text, &text);
+                        } else if let Some(output) = &tool.output {
                             add(Part::Text, output.trim_end());
                         }
                     }

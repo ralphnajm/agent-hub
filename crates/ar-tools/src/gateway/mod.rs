@@ -321,12 +321,6 @@ impl Gateway {
             "protocolVersion": version,
             "capabilities": { "tools": {} },
             "serverInfo": { "name": GATEWAY, "title": "Agent Hub's MCP gateway", "version": self.version },
-            // The one line an agent starts with, whatever the number of servers.
-            "instructions": format!(
-                "The user's MCP servers ({}) are behind this one: find their tools with {GATEWAY_SEARCH}, then run \
-                 one with {GATEWAY_CALL}.",
-                self.names()
-            ),
         })
     }
 
@@ -748,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_starts_with_two_tools_and_one_line_whatever_the_servers() {
+    fn the_agent_starts_with_two_tools_whatever_the_servers() {
         let few = gateway(vec![remote("mail")]);
         let many = gateway((0..10).map(|n| remote(&format!("server{n}"))).collect());
         for gateway in [&few, &many] {
@@ -758,12 +752,12 @@ mod tests {
             assert_eq!(listed, [GATEWAY_SEARCH, GATEWAY_CALL]);
             let hello = ask(gateway, "initialize", &json!({"protocolVersion": "2025-06-18"}));
             assert_eq!(hello["serverInfo"]["name"], GATEWAY);
-            assert_eq!(hello["instructions"].as_str().unwrap().lines().count(), 1);
+            // The search's description says what there is.
+            assert!(hello.get("instructions").is_none());
         }
-        let hello = ask(&few, "initialize", &json!({}));
-        assert!(hello["instructions"].as_str().unwrap().contains("(mail)"));
-        // Only a search runs without asking.
         let tools = ask(&few, "tools/list", &json!({}));
+        assert!(tools["tools"][0]["description"].as_str().unwrap().contains("(mail)"));
+        // Only a search runs without asking.
         assert_eq!(tools["tools"][0]["annotations"]["readOnlyHint"], true);
         assert!(tools["tools"][1].get("annotations").is_none());
     }

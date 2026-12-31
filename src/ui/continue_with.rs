@@ -10,6 +10,7 @@ use gpui::{Context, Entity};
 use super::workspace::WorkspaceView;
 use crate::agents;
 use crate::runner::{ContinueWith, ThreadRunner};
+use ar_agents::AgentKind;
 use ar_agents::transcript::Continued;
 use ar_tasks::{AgentSpec, Op, Role, Status, Task, ThreadRef, participants, sync};
 
@@ -36,8 +37,11 @@ impl WorkspaceView {
             let named = AgentSpec { kind: to.agent, model: to.model.clone(), effort: None };
             agents::ticket_model(&named, ticket.strongest, self.catalog.read(cx).models_of(to.agent))
         });
+        // Hub's own prompt says where the scratch pad is.
+        let scratch = (to.agent != AgentKind::Hub).then(|| runner.read(cx).scratch());
         let asks = task.and_then(|id| {
-            sync::task_message(self.tasks.tasks(), id, &ar_tasks::FileStore::app(), &self.tasks.history(id))
+            let (files, history) = (ar_tasks::FileStore::app(), self.tasks.history(id));
+            sync::task_message(self.tasks.tasks(), id, &files, &history, scratch.as_deref())
         });
         let agents = self.agents.clone();
         let mark = runner.update(cx, |runner, cx| {

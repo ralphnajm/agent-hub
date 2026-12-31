@@ -19,6 +19,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use ar_store::quoting::quote;
+use ar_store::threads::SCRATCH_PAD;
 
 use crate::PullRequestHost;
 use crate::files::FileStore;
@@ -1069,8 +1070,15 @@ fn dedup(effects: Vec<Effect>) -> Vec<Effect> {
 /// The message a task starts its thread with: what to do, the files kept
 /// with it (by their paths in `files`), its approved plan, the comments in
 /// its `history` (oldest first), what it's part of, what was done before it,
-/// and how to finish it.
-pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Entry]) -> Option<String> {
+/// and how to finish it. `scratch` is its thread's scratch pad, for an agent
+/// that isn't told of its folders any other way.
+pub fn task_message(
+    tasks: &Tasks,
+    id: TaskId,
+    files: &FileStore,
+    history: &[Entry],
+    scratch: Option<&Path>,
+) -> Option<String> {
     let task = tasks.get(id)?;
     let (mut text, described) = intro(tasks, task, files, history, "Task");
     if let Some(brief) = tasks.plan(id).and_then(crate::plan::brief) {
@@ -1094,7 +1102,15 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Ent
     if let Some(note) = outside::note(described, comments.is_some_and(|(_, quoted)| quoted)) {
         let _ = write!(text, "\n\n{note}");
     }
-    let _ = write!(text, "\n\n{}", finishing(&task.works_for()));
+    text.push_str("\n\n");
+    if let Some(scratch) = scratch {
+        let _ = write!(
+            text,
+            "Keep build output in your worktree's own folders, and make no other worktree. {SCRATCH_PAD}{}\n\n",
+            scratch.display()
+        );
+    }
+    text.push_str(finishing(&task.works_for()));
     Some(text)
 }
 
@@ -1997,7 +2013,7 @@ mod tests {
         };
         let id = tasks.apply(&Role::Operator, Op::Create(task), 3).unwrap().created.unwrap();
         let files = FileStore::new("/data/tasks");
-        let text = task_message(&tasks, id, &files, &[]).unwrap();
+        let text = task_message(&tasks, id, &files, &[], None).unwrap();
         assert!(
             text.starts_with("Task AH-3: Search UI\n\nWire the query to the box.\n\nIt's part of AH-1: Ship search.")
         );
@@ -2009,9 +2025,15 @@ mod tests {
         assert!(last(&text).ends_with("call task_complete with a short summary of the outcome."));
         let bots = NewTask { assignee: Assignee::Bot { id: "hubie".into() }, ..new("Index") };
         let bots = tasks.apply(&Role::Operator, Op::Create(bots), 4).unwrap().created.unwrap();
-        let text = task_message(&tasks, bots, &files, &[]).unwrap();
+        let text = task_message(&tasks, bots, &files, &[], None).unwrap();
         assert!(last(&text).contains("commit on its branch. You work for a bot"), "{text}");
         assert!(last(&text).contains("names the branch") && !text.contains("pull_request_open"), "{text}");
+        // An agent that isn't told of its folders any other way.
+        let told = task_message(&tasks, bots, &files, &[], Some(Path::new("/data/t1.scratch"))).unwrap();
+        let folders = format!(
+            "Keep build output in your worktree's own folders, and make no other worktree. {SCRATCH_PAD}/data/t1.scratch\n\n"
+        );
+        assert_eq!(told.replace(&folders, ""), text);
     }
 
     #[test]
@@ -2023,11 +2045,11 @@ mod tests {
         let files = FileStore::new("/data/tasks");
         // Until its host answers, its own key is the one there is.
         let pending = Tasks::new([moved.clone()], 2);
-        assert!(task_message(&pending, id, &files, &[]).unwrap().starts_with("Task AH-1: Quiet rows"));
+        assert!(task_message(&pending, id, &files, &[], None).unwrap().starts_with("Task AH-1: Quiet rows"));
         moved.remote.as_mut().unwrap().key = Some("WW-9624".into());
         moved.aliases = vec!["AH-1".into()];
         let tasks = Tasks::new([moved], 2);
-        assert!(task_message(&tasks, id, &files, &[]).unwrap().starts_with("Task WW-9624: Quiet rows"));
+        assert!(task_message(&tasks, id, &files, &[], None).unwrap().starts_with("Task WW-9624: Quiet rows"));
         assert!(planner_message(&tasks, id, &files, &[]).unwrap().starts_with("Plan for WW-9624: Quiet rows"));
         let task = tasks.get(id).unwrap();
         assert_eq!(status_notice(task, Status::Done).unwrap(), "WW-9624 (Quiet rows) is done");
@@ -2053,7 +2075,7 @@ mod tests {
         let id = tasks.apply(&Role::Operator, Op::Create(task), 3).unwrap().created.unwrap();
         let files = FileStore::new("/data/tasks");
         let path = files.path(id, &shot).display().to_string();
-        let text = task_message(&tasks, id, &files, &[]).unwrap();
+        let text = task_message(&tasks, id, &files, &[], None).unwrap();
         assert!(text.contains(&format!("It breaks here:\n![shot.png](<{path}>)")), "{text}");
         assert!(text.contains(&format!("Files attached to it:\n- shot.png (image/png, 2.0 KB): {path}")), "{text}");
         // Kept as added by the task's creator, when it was made.
@@ -2076,7 +2098,7 @@ mod tests {
         apply(&mut tasks, &Role::Operator, Op::SetStatus { id, status: Status::ToDo, comment: None }, 3);
         let bot = Role::Bot { id: "hubie".into() };
         apply(&mut tasks, &bot, Op::Comment { id, text: "Measure first".into() }, 4);
-        let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history).unwrap();
+        let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history, None).unwrap();
         let (plan, comments) = text.split_once("## Comments").expect(&text);
         assert!(plan.contains("Make it fast.") && plan.contains("## Approved plan\n\n1. Profile"), "{text}");
         let operator = comments.find("\n\nThe operator, ").expect(&text);
@@ -2108,7 +2130,7 @@ mod tests {
         let files = FileStore::new("/data/tasks");
         let messages = |task: &Task, history: &[Entry]| {
             let tasks = Tasks::new([task.clone()], 2);
-            [task_message(&tasks, id, &files, history), planner_message(&tasks, id, &files, history)]
+            [task_message(&tasks, id, &files, history, None), planner_message(&tasks, id, &files, history)]
                 .map(Option::unwrap)
         };
         // All the user's: nothing is marked.
@@ -2145,12 +2167,12 @@ mod tests {
             change: Change::Comment { remote: None, text, for_operator: false, private: false },
         };
         let history: Vec<Entry> = (0..10).map(|n| comment(n, format!("Note {n}: {}", "x".repeat(900)))).collect();
-        let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history).unwrap();
+        let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history, None).unwrap();
         assert!(text.contains("(6 older comments left out: read them with task_get AH-1.)"), "{text}");
         assert!(!text.contains("Note 5:") && text.contains("Note 6:") && text.contains("Note 9:"), "{text}");
         // One too long on its own is cut, and says so.
         let history = [comment(1, "é".repeat(5_000))];
-        let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history).unwrap();
+        let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history, None).unwrap();
         assert!(text.contains("… (cut short: task_get has the rest)"), "{text}");
         assert!(!text.contains("left out"), "{text}");
     }

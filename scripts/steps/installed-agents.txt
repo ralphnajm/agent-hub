@@ -89,7 +89,8 @@ text Default effort
 click Default effort
 entity task id=t1 agent.kind=claude agent.model=opus status=in_development
 within 20 item Model: opus; mode: auto; prompt: its own.
-# It's told how to finish.
+# It's told where to work and how to finish.
+item Keep build output in your worktree's own folders, and make no other worktree. Your scratch pad, for notes
 item Work in the worktree you're started in and commit on its branch. When it's finished, call pull_request_open
 within 20 text Work: Idle
 settled

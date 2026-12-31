@@ -104,6 +104,7 @@ enum Asked {
     /// The app's message of this id, sent into the running turn.
     Steer(String),
     SetOption,
+    Title,
 }
 
 /// A request of the agent's the user answers.
@@ -167,6 +168,8 @@ pub struct Acp {
     says_options: bool,
     opening: Opening,
     session: Option<v2::SessionId>,
+    /// Whether Codex's adapter would ask a model for the session's title, which the app has no use for.
+    untitled: bool,
     /// Messages sent before the session was open.
     waiting: Vec<Vec<ContentBlock>>,
     /// The app's messages sent into the turn that waits for it, by their ids; none for one asked back since.
@@ -232,6 +235,7 @@ impl Acp {
             says_options: false,
             opening: Opening::default(),
             session: None,
+            untitled: agent.kind == AgentKind::Codex && options.resume.is_none(),
             waiting: Vec::new(),
             joining: Vec::new(),
             stopped: false,
@@ -385,6 +389,21 @@ impl Acp {
         servers.collect()
     }
 
+    /// A message that starts a turn. A new session of Codex's is titled with the first one's first line
+    /// ahead of it: its adapter asks a model for a title of its own unless there is one.
+    fn message(&mut self, content: Vec<ContentBlock>) -> Vec<String> {
+        let first = content.iter().find_map(|block| match block {
+            ContentBlock::Text(text) if self.untitled => Some(calls::first_line(text.text.trim())),
+            _ => None,
+        });
+        let title = first.filter(|title| !title.is_empty());
+        let title = title.zip(self.session.clone()).map(|(title, session)| {
+            self.untitled = false;
+            self.request(Asked::Title, METHODS.session_set_title, &v2::SetSessionTitleRequest::new(session, title))
+        });
+        title.into_iter().chain(self.prompt(Asked::Prompt, content)).collect()
+    }
+
     fn prompt(&mut self, asked: Asked, content: Vec<ContentBlock>) -> Option<String> {
         let request = v2::PromptRequest::new(self.session.clone()?, content);
         Some(self.request(asked, METHODS.session_prompt, &request))
@@ -461,7 +480,8 @@ impl Acp {
                 // The app shows what holds.
                 decoded.events.extend(self.config.events());
             }
-            (Asked::Prompt, None) => {}
+            (Asked::Title, Some(error)) => tracing::info!("The agent didn't take a title: {}", error.message),
+            (Asked::Prompt | Asked::Title, None) => {}
             (Asked::Prompt, Some(error)) => {
                 // No turn came of it, which would end otherwise.
                 if !self.conversation.working() {
@@ -544,7 +564,7 @@ impl Acp {
             return;
         }
         for content in waiting {
-            decoded.replies.extend(self.prompt(Asked::Prompt, content));
+            decoded.replies.extend(self.message(content));
         }
         for (id, content) in std::mem::take(&mut self.joining) {
             match content {
@@ -815,7 +835,7 @@ impl Protocol for Acp {
         let content = self.content(text, attachments);
         self.conversation.sent(text);
         if self.opening == Opening::Done {
-            return self.prompt(Asked::Prompt, content).into_iter().collect();
+            return self.message(content);
         }
         self.waiting.push(content);
         if self.opening == Opening::Waits {

@@ -619,6 +619,10 @@ pub struct AnswerDraft {
     pub own: bool,
 }
 
+/// What comes before the path of its scratch pad in a ticket's first message. The clean-up of old
+/// pads knows it by this: a pad its own thread was told of so isn't one that something names.
+pub const SCRATCH_PAD: &str = "Your scratch pad, for notes, drafts and files that aren't part of the work: ";
+
 pub(crate) const INDEX_VERSION: u64 = 1;
 pub(crate) const LOG_VERSION: u64 = 1;
 pub(crate) const QUEUE_VERSION: u64 = 1;

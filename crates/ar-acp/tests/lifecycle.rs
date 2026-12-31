@@ -85,6 +85,13 @@ fn prompt(id: u64, text: &str) -> [Value; 3] {
     ]
 }
 
+/// The first message of a new session, after the title that keeps Codex's adapter from asking a model for one.
+fn first(text: &str) -> Vec<Value> {
+    let title = json!({"sessionId": SESSION, "title": text});
+    let titled = [wait(&json!({"id": 3, "method": "session/set_title", "params": title})), result(3, &json!({}))];
+    [titled.as_slice(), &prompt(4, text)].concat()
+}
+
 fn update(update: &Value) -> Value {
     let params = json!({"sessionId": SESSION, "update": update});
     emit(&json!({"jsonrpc": "2.0", "method": "session/update", "params": params}))
@@ -137,7 +144,7 @@ fn script(parts: &[&[Value]]) -> Vec<Value> {
 fn a_message_waits_for_the_session_and_runs_a_turn() {
     let agent = FakeAgent::new(&script(&[
         &opened(),
-        &prompt(3, "reply"),
+        &first("reply"),
         &[text("one"), idle("end_turn"), json!({"step": "wait_eof"})],
     ]));
     let session = agent.start(&StartOptions::default());
@@ -155,10 +162,10 @@ fn a_message_waits_for_the_session_and_runs_a_turn() {
 fn a_running_turn_stops_and_another_goes() {
     let agent = FakeAgent::new(&script(&[
         &opened(),
-        &prompt(3, "begin"),
+        &first("begin"),
         &[text("in progress"), wait(&json!({"method": "session/cancel", "params": {"sessionId": SESSION}}))],
         &[idle("cancelled")],
-        &prompt(4, "next"),
+        &prompt(5, "next"),
         &[text("still here"), idle("end_turn")],
     ]));
     let session = agent.start(&StartOptions::default());
@@ -181,7 +188,7 @@ fn what_the_agent_asks_is_called_off_with_the_turn() {
         "subject": {"type": "tool_call", "toolCall": call}});
     let agent = FakeAgent::new(&script(&[
         &opened(),
-        &prompt(3, "ask"),
+        &first("ask"),
         &[
             emit(&json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": params})),
             wait(&json!({"method": "session/cancel"})),
@@ -189,7 +196,7 @@ fn what_the_agent_asks_is_called_off_with_the_turn() {
             idle("cancelled"),
         ],
         // The answer that came too late isn't sent: this is the next line.
-        &prompt(4, "next"),
+        &prompt(5, "next"),
         &[idle("end_turn")],
     ]));
     let session = agent.start(&StartOptions::default());
@@ -220,7 +227,7 @@ fn message(text: &str) -> Queued {
 fn a_crash_says_why_and_the_next_message_resumes() {
     let agent = FakeAgent::new(&script(&[
         &opened(),
-        &prompt(3, "crash"),
+        &first("crash"),
         &[text("partial"), json!({"step": "crash", "code": 17, "stderr": "the adapter broke"})],
     ]));
     let mut delivery = Delivery::default();
@@ -305,7 +312,7 @@ fn a_message_stopped_before_the_session_is_open_doesnt_go() {
         &[json!({"step": "sleep", "ms": 300})],
         &steps[3..],
         // The first message the agent sees is the second one.
-        &prompt(3, "second"),
+        &first("second"),
         &[text("yes"), idle("end_turn")],
     ]));
     let session = agent.start(&StartOptions::default());

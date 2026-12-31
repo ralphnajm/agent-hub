@@ -15,7 +15,8 @@ It never reaches a model.
 In a session it answers `initialize`, `model/list` (the recorded models),
 `thread/start` and `thread/resume` (in the folder asked for), `skills/list`, `account/rateLimits/read`,
 `account/rateLimitResetCredit/consume` and `turn/interrupt`, and what the app's agent-hub-acp asks besides: a
-thread's turns and items, `thread/revert`, which takes turns back, and the title it wants of each new thread. Threads
+thread's turns and items, `thread/name/set`, `thread/revert`, which takes turns back, and the title it wants of a
+thread without one (`fake-codex-titles` is there from then on). Threads
 are kept in `$XDG_STATE_HOME/fake-codex-threads.json` (else in `$CODEX_HOME`), and one process has a thread at a
 time, as with Codex: another that resumes it is refused. Each `turn/start` plays a turn picked by a word in its message:
 
@@ -161,6 +162,8 @@ class Server:
         self.replying, self.joined = False, []
         # The threads agent-hub-acp has a title made in.
         self.titles = {}
+        # Whether the last tool call's answer was an error.
+        self.refused = False
         # What the plan's limit was reached for, when that's credits (also for the reads after it).
         self.credits_file = self.limit_file and self.limit_file.with_name("fake-codex-credits")
         self.resets_file = Path(state) / "fake-codex-resets.json" if state else None
@@ -293,6 +296,7 @@ class Server:
     def thread_said(self, thread, folder):
         now = int(time.time())
         return {"id": thread, "sessionId": thread, "environments": [{"environmentId": "local", "cwd": folder}],
+                "name": self.threads().get(thread, {}).get("name"),
                 "preview": "", "ephemeral": False, "historyMode": "paginated", "modelProvider": "openai",
                 "model": self.model, "reasoningEffort": "medium", "createdAt": now, "updatedAt": now,
                 "status": {"type": "idle"}, "path": f"/sessions/{thread}.jsonl", "cwd": folder, "cliVersion": VERSION, "turns": []}
@@ -336,7 +340,9 @@ class Server:
         return f"Model: {self.asked_model or 'default'}; prompt: {self.prompt}."
 
     def title(self, request):
-        """A title for the thread, asked in one of its own."""
+        """A title for the thread, asked in one of its own: noted, since the app has none made for a new thread."""
+        if self.threads_file:
+            self.threads_file.with_name("fake-codex-titles").touch()
         thread, turn = request["params"]["threadId"], str(uuid.uuid4())
         self.emit({"id": request["id"], "result": {"turn": {"id": turn, "status": "inProgress", "items": []}}})
         self.notify("turn/started", {"threadId": thread, "turn": {"id": turn, "status": "inProgress", "items": []}})
@@ -407,6 +413,9 @@ class Server:
         elif method == "turn/start" and params.get("threadId") in self.titles:
             self.title(request)
             return False
+        elif method == "thread/name/set":
+            self.threads(lambda threads: threads[params["threadId"]].update(name=params["name"]))
+            result = {}
         elif method == "turn/steer":
             self.emit({"id": request["id"], "result": {"turnId": self.running}})
             self.took_in(self.running, params)
@@ -456,6 +465,7 @@ class Server:
         for line in done.stdout.splitlines():
             answer = json.loads(line) if line.strip() else {}
             if answer.get("id") == 2:
+                self.refused = answer.get("result", {}).get("isError", False)
                 return "".join(part.get("text", "") for part in answer.get("result", {}).get("content", []))
         return done.stderr.strip() or "No answer."
 
@@ -463,7 +473,8 @@ class Server:
         """An MCP tool call of the gateway's (or of `server`), started or (with its `answer`) completed."""
         return {"threadId": self.thread, "turnId": self.running,
                 "item": {"type": "mcpToolCall", "id": item, "server": server, "tool": tool, "arguments": arguments,
-                         "status": "inProgress" if answer is None else "completed", "error": None,
+                         "status": "inProgress" if answer is None else "failed" if self.refused else "completed",
+                         "error": None,
                          "result": answer and {"content": [{"type": "text", "text": answer}]}}}
 
     def find_tool(self, query):

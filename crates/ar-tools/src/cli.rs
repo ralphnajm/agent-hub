@@ -19,11 +19,11 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::bot_delete;
 use crate::ipc::App;
 use crate::keys::{KEY_VARIABLE, Key, RUN_VARIABLE, SOCKET_VARIABLE};
 use crate::mcp::{self, AppHost, Host};
 use crate::tasks::ToolRole;
+use crate::{bot_delete, cards};
 
 /// The tool failed, or the server or the app couldn't be reached.
 pub const FAILED: u8 = 1;
@@ -86,9 +86,14 @@ pub fn run_with<H: Host>(
     }
     let non_empty = |name: &str| env(name).filter(|value| !value.trim().is_empty());
     if command == "call" && list {
-        // The app refuses a bot's key this one.
+        // The app refuses a bot's key these.
         let tools = mcp::definitions(ToolRole::Bot);
-        for tool in tools.as_array().into_iter().flatten().filter(|tool| tool["name"] != bot_delete::TOOL) {
+        for tool in tools
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|tool| ![bot_delete::TOOL, cards::TOOL].iter().any(|refused| tool["name"] == *refused))
+        {
             say(out, tool["name"].as_str().unwrap_or_default());
             say(out, &format!("  {}", tool["description"].as_str().unwrap_or_default()));
             say(out, &format!("  input: {}", tool["inputSchema"]));
@@ -399,6 +404,7 @@ mod tests {
         assert_eq!(code, 0);
         assert!(out.contains("task_list\n") && out.contains("input: {\"") && out.contains("workspace_info"), "{out}");
         assert!(out.contains("\nbot_create\n") && !out.contains("\nbot_delete\n"), "{out}");
+        assert!(!out.contains("\nshow_cards\n"), "{out}");
     }
 
     #[test]

@@ -108,6 +108,8 @@ Each user message plays a recorded turn picked by a word in it:
     calltool <server> <tool> <text>   calls that tool with `{"text": <text>}` through
                        the gateway (`tool_call`), asking permission first as Claude Code
                        does, for `mcp__gateway__tool_call`: the reply "Called: <answer>"
+    hubtool <tool> <arguments>   calls that tool of Agent Hub's own server with the arguments (JSON,
+                       whatever follows it): the reply "Hub: <answer>"
     make a trial bot   calls bot_create with starting instructions, then thread_send with
                        the returned thread id, and says whether the message was sent
     whichsetup         the reply "Model: <--model>; mode: <--permission-mode>; prompt: its own.",
@@ -908,6 +910,13 @@ class Session:
                 return answer
 
             return self.reply(make_trial_bot(call, "claude").split(), 0.01)
+        asked = re.match(r"hubtool (\S+) (.+)", text, re.S)
+        if asked:
+            tool_id, arguments = f"toolu_{uuid.uuid4().hex}", json.loads(asked.group(2))
+            self.tool_use(tool_id, "mcp__agent-hub__" + asked.group(1), arguments)
+            answer = self.call_tool(asked.group(1), arguments)
+            self.tool_result(tool_id, answer)
+            return self.reply(("Hub: " + answer).split(), 0.01)
         if "whichsetup" in lowered:
             return self.reply(self.setup.split(), 0.01)
         if "serveit" in lowered:

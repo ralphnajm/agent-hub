@@ -1,0 +1,79 @@
+# Each agent shows tickets and pull requests with the tool show_cards: Claude Code, Codex and Hub. The cards are the
+# call's, where it is in the conversation, with no row for it beside them; they read where a ticket stands live, are
+# there once, and after a restart too. What can't be drawn, the agent hears. The stand-ins are scripts/fake-claude.py,
+# scripts/fake-codex.py and scripts/fake-hub.py.
+# setup: "$ROOT/scripts/ui-agents.py" claude codex hub --stand-in
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND json_array_length(body, '$.models') > 0 => 3
+text Message Claude Code
+click 835 444
+type hubtool task_create {"title":"Check the greeting"}
+key Return
+item Hub: Made
+entity task id=t1 "title=Check the greeting"
+click Message Claude Code
+type hubtool show_cards {"title":"Greeting work","items":[{"ticket":"AH-1","note":"not deployed","facts":[{"label":"Preview","value":"https://t1.preview.example.com"}],"actions":[{"do":"start"}]}],"actions":[{"do":"reply","label":"Do the rest","message":"Do the rest please"}]}
+key Return
+item Hub: The user sees the cards.
+within 15 entity thread agent=claude state=idle
+text Work item AH-1 Check the greeting · Backlog
+text Do the rest
+settled
+shot claude
+# Live, though the call stays as it was.
+sh python3 scripts/mcp-call.py "hubtool task_create {\"title\":\"Check the greeting\"}" task_update '{"id":"t1","status":"done"}'
+text Work item AH-1 Check the greeting · Done
+# Searching the chat finds what a card says.
+key ctrl+f
+type not deployed
+text 1 of 2
+key Escape
+# A restart keeps them, once.
+restart
+text Work item AH-1 Check the greeting · Done
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.label') = 'show_cards' => 1
+settled
+shot restarted
+# A reply is the user's message, and the card says it's sent.
+click Do the rest
+item OK: Do the rest please
+text Do the rest: Sent
+# Codex.
+click Start a chat
+click Model and effort
+click Codex models
+click GPT-6.1-Sol
+key Escape
+click Message Codex
+type hubtool show_cards {"items":[{"ticket":"AH-1","note":"from Codex"}]}
+key Return
+item Hub: The user sees the cards.
+within 15 entity thread agent=codex state=idle
+text Work item AH-1 Check the greeting · Done
+# The call has no row.
+notext Worked briefly · 1 tool
+settled
+shot codex
+# Its adapter had no model title the chat: the app does that itself.
+sh ! test -e "$XDG/state/fake-codex-titles"
+# One it can't draw is refused, with why, and its row says that it failed.
+click Message Codex
+type hubtool show_cards {"items":[{"ticket":"154"}]}
+key Return
+item Hub: Item 1: 154 isn't a ticket Agent Hub has
+within 15 entity thread agent=codex state=idle
+text Worked briefly · 1 tool
+# Hub.
+click Start a chat
+click Model and effort
+click Hub models
+click GPT-6.2 Sol
+key Escape
+click Message Hub
+type call mcp__agent-hub__show_cards {"items":[{"ticket":"AH-1","note":"from Hub"}]}
+key Return
+item Heard: The user sees the cards.
+within 15 entity thread agent=hub state=idle
+text Work item AH-1 Check the greeting · Done
+notext Worked briefly · 1 tool
+settled
+shot hub

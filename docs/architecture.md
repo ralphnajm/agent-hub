@@ -481,7 +481,7 @@ closed, and the thread quiet, for 14 days; it isn't a bot's chat; nothing runs, 
 nothing names the pad. For the last, `Mentions` looks for the folder's name (`<thread>.scratch`) in every
 entity and conversation item (`Reader::bodies_with`) and in the files of the bots' homes. Tool calls and the
 kinds in `INTERNAL` (sessions' own entries, git readings) are left out, since they name a pad whenever an agent works in
-it; **a new kind counts by default**, so add one there only if it does the same. `doomed` lists what goes from
+it, and so is the sentence that tells a ticket's agent of its own pad (`ar_store::threads::SCRATCH_PAD`); **a new kind counts by default**, so add one there only if it does the same. `doomed` lists what goes from
 a pad: all but documents, pictures and `attachments/`, which stay unless they're inside build output, installed
 packages or a copy of a repository. Links are never followed.
 
@@ -626,10 +626,18 @@ pushing only when asked.
 
 **Claude Code and Codex run as the user has them.** A chat or ticket on one of them gets no `system_prompt`: its
 own prompt, instructions, skills, hooks and MCP servers are what they are in a terminal. What it's given is the
-app's tools and the [gateway](#the-gateway), its scratch pad as an extra folder and the permission mode. How to
-finish a ticket is at the end of the ticket's own message (`ar_tasks::sync::finishing`): commit on the worktree's
-branch, then `pull_request_open`, or `task_complete` when it works for a bot. So a chat on them doesn't know of
-[cards](message-cards.md) yet.
+app's tools and the [gateway](#the-gateway), its scratch pad as an extra folder and the permission mode. What it has
+to know of the app is where it needs it, so put a new text there and never in the prompt (`added_prompt` in
+`src/runner.rs`):
+
+- **A tool's description** says when and how to use it: [cards](message-cards.md) in `show_cards`, asking for a review
+  again in `pull_request_open`, resolving its threads in `pull_request_comment`.
+- **A ticket's first message** (`ar_tasks::sync::task_message`) says where to work and where the thread's scratch pad is,
+  and ends with how to finish (`finishing`): commit on the worktree's branch, then `pull_request_open`, or
+  `task_complete` when it works for a bot. Hub's prompt has the folders, so its tickets don't repeat them.
+
+A bot on one of them gets its own part alone (`bot_prompt`: who it is, its instructions, its memory, how it works), after
+the agent's prompt.
 
 ## Processes
 
@@ -1237,8 +1245,9 @@ restart message once. A thread whose agent is [no longer
 offered](#when-a-threads-agent-is-no-longer-offered) is carried on with Hub instead, the handoff
 standing for that message.
 
-An agent's message can carry cards: a fenced `agent-hub-cards` block the chat draws as a widget,
-bound to the tickets and pull requests it names when it's drawn. The format, and how its actions go
+An agent shows tickets and pull requests as cards with the `show_cards` tool: the chat draws them from the call's input,
+in place of a row for the call, bound to the tickets and pull requests they name when they're drawn. Hub writes them as a
+fenced `agent-hub-cards` block in its message, as older conversations have them too. The format, and how its actions go
 through the app's own operations, are in [Cards in messages](message-cards.md).
 
 ### Claude Code and Codex over ACP
@@ -1262,6 +1271,8 @@ a chat's name, its files, and the edits in chats from before.
 - **Cards.** Claude Code's input comes a field at a time as the model writes it, so a call's event can come again with
   more, and its card changes in place. Codex's own review of a call has no card.
 - **Refusing** a call ends Codex's turn, which counts as finished.
+- **Titles.** Codex's adapter has a model title each new session that has no title of its own. The app doesn't use it, so
+  the client titles the session with the first line of its first message, just ahead of that.
 - **Not there:** Codex's subagents show no card, notices are only logged, and a planner's `read_only` isn't passed (no
   planner runs on them).
 
@@ -2277,6 +2288,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `file_diff` | Returns a workspace file's diff. |
 | `reveal_file` | Opens a file for the user, optionally at a line, while they look at the thread or a file of it; elsewhere it's an error that says so. |
 | `set_steps` | Replaces the thread's displayed progress checklist with the supplied steps (not a ticket's Plan: see `task_plan`). |
+| `show_cards` | Shows tickets and pull requests in the conversation as [cards](message-cards.md). Not for a bot's scripts. |
 | `task_get`, `task_list` | Read tasks, of every repo, as everyone in a Linear workspace sees all its issues; `task_get` lists a task's files by their paths. |
 | `settings_get`, `settings_set` | Read the settings the Settings page lists (`settings_get`: every one with its id, tab, label, description, kind, value, default and what it allows, or one by `id`, or those a `search` of words finds) and change one (`settings_set`, as the caller's actor through `Store::set_as`, validated by the setting's kind exactly as the page does, with an error that says what the setting allows). A key (`Kind::Secret`) has no value in any answer and `settings_set` refuses it before looking at the value; buttons, versions and the agent switches are listed but not settable. Every role. |
 | `repo_checks_get`, `repo_checks_set` | Read and write the repo's checks file (`.agent-hub/checks.json`, see [Repo checks](#repo-checks)) in the checkout the caller works in, so a change lands on the caller's own branch and is committed with its work. `repo_checks_get` answers the path, whether it exists, the parsed file, its problems and the JSON Schema; `repo_checks_set` takes `gate` and the whole `checks` list, validates them against the schema and writes nothing unless the file is valid, listing every problem with its place. The descriptions hold the format, an example and how to convert a repo's GitHub workflows (one check per job, `on.pull_request.paths` as `paths`); `.github` is never edited. Every role. |

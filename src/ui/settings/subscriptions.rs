@@ -28,7 +28,7 @@ impl SettingsPage {
     /// What the row of `which` says: how the subscription stands.
     pub(super) fn subscription_line(&self, which: Provider, cx: &App) -> (String, Tone) {
         if !self.can_sign_in(which) {
-            return ("This build came without Hub".to_owned(), Tone::Plain);
+            return (subscriptions::WITHOUT_HUB.to_owned(), Tone::Plain);
         }
         let (line, tone) = subscriptions::line(which, cx);
         // Claude's sign-in names its plan; ChatGPT's comes with its usage.

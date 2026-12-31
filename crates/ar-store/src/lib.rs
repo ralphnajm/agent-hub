@@ -33,3 +33,17 @@ pub mod threads;
 pub use ar_data::ui_state;
 pub mod usage;
 pub mod worktree_sweep;
+
+#[cfg(test)]
+mod testing {
+    /// `text`, a path or a trigger with `repo:`, with its paths whole on Windows too, where they start at a drive.
+    pub fn whole(text: &str) -> String {
+        if !cfg!(windows) {
+            text.to_owned()
+        } else if text.starts_with('/') {
+            format!("C:{text}")
+        } else {
+            text.replace("repo:/", "repo:C:/").replace("repo:\"/", "repo:\"C:/")
+        }
+    }
+}

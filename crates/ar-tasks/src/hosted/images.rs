@@ -401,7 +401,7 @@ impl ImageFetcher {
             .and_then(|()| std::fs::write(&part, bytes))
             .and_then(|()| std::fs::rename(&part, &file));
         match done {
-            Ok(()) => Ok(file.to_string_lossy().into_owned()),
+            Ok(()) => Ok(files::linked(&file)),
             Err(err) => {
                 let _ = std::fs::remove_file(&part);
                 tracing::warn!("Could not keep an image of {}: {err}", self.host);

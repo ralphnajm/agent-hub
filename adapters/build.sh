@@ -8,7 +8,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$PWD/target/adapters"
-program="$out/bin/agent-hub-acp"
+exe=""
+[[ $(uname -s) != MINGW* ]] || exe=.exe
+program="$out/bin/agent-hub-acp$exe"
 
 status=0
 bun=$(env -u BUN_OPTIONS scripts/helper-tools.sh) || status=$?
@@ -27,7 +29,7 @@ if [[ ! -x "$program" || -n $(find package.json bun.lock claude-agent-sdk.json n
     build.sh ../scripts/helper-tools.sh -newer "$program" -print -quit) ]]; then
     install_packages
     mkdir -p "$out/bin"
-    next="$out/bin/.agent-hub-acp.$$"
+    next="$out/bin/.agent-hub-acp.$$$exe"
     trap 'rm -f -- "$next"' EXIT
     run_bun build.ts "$next"
     if grep -qaF -f sdk-strings.txt "$next"; then

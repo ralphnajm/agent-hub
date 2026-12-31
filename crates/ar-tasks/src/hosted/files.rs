@@ -131,20 +131,20 @@ impl HostedFiles {
             }
             let path = files::resolve(store.root(), &file.local);
             let own = dirs.iter().find_map(|dir| files::own_link(dir, &path));
-            Some(own.unwrap_or_else(|| path.display().to_string()))
+            Some(own.unwrap_or_else(|| files::linked(&path)))
         })
     }
 
     /// `text` with each of these addresses it embeds linked by its local path, as agents read
     /// files.
     pub fn paths(&self, text: &str, store: &FileStore) -> String {
-        let mut text = self.replace(text, |file| Some(files::resolve(store.root(), &file.local).display().to_string()));
+        let mut text = self.replace(text, |file| Some(files::linked(&files::resolve(store.root(), &file.local))));
         // The `<img>` tags GitHub writes.
         for image in images::shown(&text).into_iter().rev() {
             let Some(path) = self.path(&image.url, store) else { continue };
             if let Some(at) = text[image.range.clone()].find(&image.url) {
                 let start = image.range.start + at;
-                text.replace_range(start..start + image.url.len(), &path.display().to_string());
+                text.replace_range(start..start + image.url.len(), &files::linked(&path));
             }
         }
         text
@@ -716,6 +716,9 @@ mod tests {
         pairs.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
     }
 
+    /// What a whole path starts with.
+    const ROOT: &str = if cfg!(windows) { "C:" } else { "" };
+
     #[test]
     fn each_link_is_replaced_where_it_is_and_the_rest_stays() {
         let text = "See ![a b.png](<files/1f/a b.png> \"Before\") and ![again](<files/1f/a b.png>).\n\
@@ -769,15 +772,15 @@ mod tests {
             fetch: None,
         };
         let hosted = HostedFiles::new([
-            file(url, Host::Github, "/cache/1/video.mp4"),
-            file(linear, Host::Linear, "/cache/2/video.mp4"),
+            file(url, Host::Github, &format!("{ROOT}/cache/1/video.mp4")),
+            file(linear, Host::Linear, &format!("{ROOT}/cache/2/video.mp4")),
         ]);
         for text in [format!("Look:\n\n{url}\n\nThen."), format!("Look:\n{url}\nThen."), url.to_owned()] {
             let read = hosted.paths(&text, &store);
-            assert!(read.contains("![video.mp4](</cache/1/video.mp4>)"), "{read}");
+            assert!(read.contains(&format!("![video.mp4](<{ROOT}/cache/1/video.mp4>)")), "{read}");
             assert_eq!(hosted.addresses(&read), text);
         }
-        assert_eq!(hosted.addresses("[the clip](/cache/1/video.mp4)"), url);
+        assert_eq!(hosted.addresses(&format!("[the clip]({ROOT}/cache/1/video.mp4)")), url);
         let text = format!("![demo.mp4]({linear})");
         assert_eq!(hosted.addresses(&hosted.paths(&text, &store)), text);
         // What leads nowhere here stays.
@@ -834,11 +837,11 @@ mod tests {
         let text = format!("![a]({url}) <img width=\"9\" src=\"{url}\">");
         let wanted = HostedFiles::new([file("", Some(Fetch::default()))]);
         assert_eq!(wanted.paths(&text, &store), text);
-        let hosted = HostedFiles::new([file("/cache/a.png", None)]);
+        let hosted = HostedFiles::new([file(&format!("{ROOT}/cache/a.png"), None)]);
         // The views keep the address, and look it up.
         assert_eq!(hosted.localize(&text, &store, &[]), text);
         let read = hosted.paths(&text, &store);
-        assert_eq!(read, "![a](</cache/a.png>) <img width=\"9\" src=\"/cache/a.png\">");
+        assert_eq!(read, format!("![a](<{ROOT}/cache/a.png>) <img width=\"9\" src=\"{ROOT}/cache/a.png\">"));
         assert_eq!(hosted.addresses(&read), text);
     }
 
@@ -858,9 +861,9 @@ mod tests {
         let shown = hosted.localize(text, &store, &[store.task_dir(TaskId(3))]);
         assert_eq!(shown, "![a](<files/1f/a.png>) ![b](https://h.test/u/2)");
         let path = files::resolve(store.root(), "t3/files/1f/a.png");
-        assert!(hosted.paths(text, &store).starts_with(&format!("![a](<{}>)", path.display())));
+        assert!(hosted.paths(text, &store).starts_with(&format!("![a](<{}>)", files::linked(&path))));
         // Another ticket's text gets the path.
-        assert!(hosted.localize(text, &store, &[store.task_dir(TaskId(4))]).contains(&path.display().to_string()));
+        assert!(hosted.localize(text, &store, &[store.task_dir(TaskId(4))]).contains(&files::linked(&path)));
         assert_eq!(hosted.without("x\n![a](https://h.test/u/1)\ny", "1f"), "x\ny");
     }
 }

@@ -423,23 +423,25 @@ fn a_deactivated_member_is_kept_inactive_and_a_new_picture_replaces_the_old() {
     let mut pulled = page(Vec::new());
     pulled.viewer = None;
     let mut linus = person("u-linus", "Linus Torvalds", "linus@example.test");
-    linus.avatar = Some("/pictures/one.img".into());
+    let root = if cfg!(windows) { "C:" } else { "" };
+    let (one, two) = (format!("{root}/pictures/one.img"), format!("{root}/pictures/two.img"));
+    linus.avatar = Some(one.clone());
     pulled.people = vec![linus.clone(), person("u-grace", "Grace Hopper", "g@example.test")];
     store(&hub, pulled);
     let found = |hub: &Hub, id: &str| hub.read(crate::people::all).unwrap().into_iter().find(|p| p.id == id).unwrap();
     assert!(found(&hub, "linus-torvalds").active);
-    assert_eq!(found(&hub, "linus-torvalds").picture(), Some(std::path::Path::new("/pictures/one.img")));
+    assert_eq!(found(&hub, "linus-torvalds").picture(), Some(std::path::Path::new(&one)));
 
     // Linear deactivates them and they changed their picture; a person without one keeps theirs.
     linus.active = false;
-    linus.avatar = Some("/pictures/two.img".into());
+    linus.avatar = Some(two.clone());
     let mut next = page(Vec::new());
     next.viewer = None;
     next.people = vec![linus, person("u-grace", "Grace Hopper", "g@example.test")];
     store(&hub, next);
     let linus = found(&hub, "linus-torvalds");
     assert!(!linus.active);
-    assert_eq!(linus.avatar.as_deref(), Some("/pictures/two.img"));
+    assert_eq!(linus.avatar, Some(two));
     assert!(found(&hub, "grace-hopper").active);
 }
 

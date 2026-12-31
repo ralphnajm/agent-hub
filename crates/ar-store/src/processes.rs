@@ -1100,6 +1100,7 @@ mod tests {
     use ar_data::Hub;
 
     use super::*;
+    use crate::testing::whole;
 
     fn connector() -> Actor {
         Actor::Connector { name: CONNECTOR.into() }
@@ -1109,7 +1110,7 @@ mod tests {
         let action = ProcessAction::Start {
             thread: thread.into(),
             command: "npm run dev".into(),
-            folder: PathBuf::from("/work/app"),
+            folder: PathBuf::from(whole("/work/app")),
             name: None,
             env: vec![("PORT".into(), "3000".into())],
             wake: false,
@@ -1271,7 +1272,7 @@ mod tests {
         hub.apply(&Actor::App, &ProcessAction::AppQuit).unwrap();
         let quit = process(&hub, &id);
         assert_eq!(quit.outcome().as_deref(), Some("Stopped when Agent Hub quit"));
-        assert_eq!(hub.read(|read| live_in(read, Path::new("/work"))).unwrap(), Vec::new());
+        assert_eq!(hub.read(|read| live_in(read, Path::new(&whole("/work")))).unwrap(), Vec::new());
         // Its exit, heard as the app stops it, keeps why.
         hub.apply(
             &connector(),
@@ -1291,7 +1292,7 @@ mod tests {
         let hub = Hub::in_memory().unwrap();
         let id = start(&hub, &Actor::Operator, "a").unwrap();
         hub.apply(&connector(), &ProcessAction::Started { id, run: 1, pid: 42 }).unwrap();
-        let in_use = |folder: &str| hub.read(|read| live_in(read, Path::new(folder))).unwrap().len();
+        let in_use = |folder: &str| hub.read(|read| live_in(read, Path::new(&whole(folder)))).unwrap().len();
         assert_eq!((in_use("/work/app"), in_use("/work"), in_use("/work/other")), (1, 1, 0));
     }
 
@@ -1324,7 +1325,7 @@ mod tests {
         let background = ProcessAction::Background {
             thread: "t".into(),
             command: "make build".into(),
-            folder: PathBuf::from("/work/app"),
+            folder: PathBuf::from(whole("/work/app")),
             shell: Vec::new(),
             answers: None,
         };
@@ -1366,7 +1367,7 @@ mod tests {
         let wakes = |name: &str, wake| ProcessAction::Start {
             thread: "t".into(),
             command: "make".into(),
-            folder: PathBuf::from("/work/app"),
+            folder: PathBuf::from(whole("/work/app")),
             name: Some(name.into()),
             env: Vec::new(),
             wake,
@@ -1408,7 +1409,7 @@ mod tests {
                 id: id.clone(),
                 thread: "t".into(),
                 command: "make test".into(),
-                folder: PathBuf::from("/work"),
+                folder: PathBuf::from(whole("/work")),
                 shell: Vec::new(),
                 pid: 42,
                 started: 100,

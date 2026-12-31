@@ -2074,9 +2074,11 @@ mod tests {
         };
         let id = tasks.apply(&Role::Operator, Op::Create(task), 3).unwrap().created.unwrap();
         let files = FileStore::new("/data/tasks");
-        let path = files.path(id, &shot).display().to_string();
+        let path = files.path(id, &shot);
         let text = task_message(&tasks, id, &files, &[], None).unwrap();
-        assert!(text.contains(&format!("It breaks here:\n![shot.png](<{path}>)")), "{text}");
+        let linked = crate::files::linked(&path);
+        assert!(text.contains(&format!("It breaks here:\n![shot.png](<{linked}>)")), "{text}");
+        let path = path.display();
         assert!(text.contains(&format!("Files attached to it:\n- shot.png (image/png, 2.0 KB): {path}")), "{text}");
         // Kept as added by the task's creator, when it was made.
         assert_eq!(tasks.get(id).unwrap().files[0].added_by, Actor::Operator);

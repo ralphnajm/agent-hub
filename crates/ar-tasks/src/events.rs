@@ -307,6 +307,8 @@ mod tests {
     use crate::remote::Host;
     use crate::{Applied, NewTask, Op, Role, TaskAction, TaskId};
 
+    const DEMO: &str = if cfg!(windows) { "C:/work/demo" } else { "/work/demo" };
+
     struct Bench {
         hub: Hub,
         tasks: Tasks,
@@ -349,7 +351,7 @@ mod tests {
         fn ticket(&mut self, role: Role) -> TaskId {
             let new = NewTask {
                 title: "Fix \"it\"\nnow".into(),
-                repo: Some("/work/demo".into()),
+                repo: Some(DEMO.into()),
                 assignee: Assignee::operator(),
                 ..NewTask::default()
             };
@@ -375,11 +377,11 @@ mod tests {
     fn what_happens_in_a_thread_is_of_the_maker_of_the_ticket_it_works_on() {
         let mut bench = Bench::new();
         let id = bench.ticket(hubie());
-        let thread = ThreadRef { repo: PathBuf::from("/work/demo"), id: "t1".into() };
+        let thread = ThreadRef { repo: PathBuf::from(DEMO), id: "t1".into() };
         let old = "on thread finished author:me by:anyone";
         let chat = bench.known().in_thread(&thread, Some("Chat"), InThread::Finished, 1);
         assert_eq!(chat.text, "Thread t1 (\"Chat\") finished a turn.");
-        assert!(!hears(old, &chat, "hubie") && hears("on thread finished repo:/work/demo", &chat, "hubie"));
+        assert!(!hears(old, &chat, "hubie") && hears(&format!("on thread finished repo:{DEMO}"), &chat, "hubie"));
         bench.apply(Role::Operator, Op::SetStatus { id, status: Status::InDevelopment, comment: None });
         bench.apply(Role::App, Op::Start { id, thread: thread.clone() });
         let work = bench.known().in_thread(&thread, Some("Chat"), InThread::Finished, 1);

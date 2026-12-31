@@ -352,6 +352,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-doc`](../crates/ar-doc) | The document model behind the rich-text editor (`ui::doc_editor`): a document as a flat list of blocks (paragraphs, headings, list items, quotes, code, rules; tables, HTML and the rest ride along as source) with inline marks, read from Markdown (`parse`) and written back (`serialize`), and an `Editor`: a document with a selection, undo history, and the editing operations (typing, Markdown shortcuts, Enter, Backspace, marks, links, indent, copy and paste). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-data`, `ar-store`, `ar-tasks` |
 | [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: no agent offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
+| [`ar-windows-launcher`](../crates/ar-windows-launcher) | `Agent Hub.exe`, a program of its own that starts the app on Windows with a hidden console, which the commands it runs share. | None |
 | [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-acp`, `ar-agents`, `ar-claude`, `ar-claude-sdk`, `ar-codex`, `ar-pi`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-video`, `ar-voice` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
@@ -3114,7 +3115,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.cache/agent-hub/video-stills/<key>.jpg`, `.json` | A video's still and what was found of it, keyed by its path, size and time of change; made again if gone | Unversioned |
 | `~/.cache/agent-hub/check-runs/<review>-<head>/` | The files of a pull request's head a check runs in (a plain copy, no `.git`), made for its first run and removed with its last live one; all removed at the app's start | Not versioned |
 | `~/.local/share/agent-hub/processes/<id>.log` | A process's raw terminal output, appended as it comes (a restart adds a line saying so); removed 7 days after it was last written | Unversioned |
-| `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID, so a second launch hands over to it | Unversioned |
+| `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID (in `app.pid` on Windows), so a second launch hands over to it | Unversioned |
 | `~/.local/state/agent-hub/logs/` | Rolling application logs | Unversioned |
 | `~/.local/state/agent-hub/traces/` | Optional raw session traces | Unversioned |
 

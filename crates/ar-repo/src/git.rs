@@ -109,8 +109,8 @@ pub fn main_checkout(path: &Path) -> Option<PathBuf> {
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut lines = stdout.lines();
-    let toplevel = PathBuf::from(lines.next()?);
-    let common_dir = Path::new(lines.next()?);
+    let toplevel = crate::printed_path(lines.next()?);
+    let common_dir = crate::printed_path(lines.next()?);
     match common_dir.parent() {
         Some(parent) if common_dir.file_name().is_some_and(|name| name == ".git") => Some(parent.to_path_buf()),
         _ => Some(toplevel),
@@ -143,7 +143,7 @@ impl Repo {
 
     /// Finds the repository that contains `path`.
     pub fn discover(path: &Path) -> Result<Self> {
-        let path = path.canonicalize().with_context(|| format!("{} does not exist", path.display()))?;
+        let path = crate::canonical(path).with_context(|| format!("{} does not exist", path.display()))?;
         let output = git_command()
             .arg("-C")
             .arg(&path)
@@ -159,9 +159,9 @@ impl Repo {
         let (Some(root), Some(git_dir)) = (lines.next(), lines.next()) else {
             bail!("{} is not a Git working tree", path.display());
         };
-        let root = PathBuf::from(root);
+        let root = crate::printed_path(root);
         let scope = path.strip_prefix(&root).ok().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf);
-        Ok(Self { scope, ..Self::new(root, PathBuf::from(git_dir)) })
+        Ok(Self { scope, ..Self::new(root, crate::printed_path(git_dir)) })
     }
 
     /// The directory the user opened.
@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn finds_the_main_checkout_of_worktrees_and_subfolders() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = crate::canonical(dir.path()).unwrap();
         let main = root.join("main");
         std::fs::create_dir_all(main.join("sub/dir")).unwrap();
         git(&main, &["init", "-q", "-b", "main"]);

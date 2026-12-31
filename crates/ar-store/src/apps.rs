@@ -322,6 +322,7 @@ mod tests {
 
     use super::*;
     use crate::processes::{ProcessAction, START, STOP, Status};
+    use crate::testing::whole;
 
     fn connector() -> Actor {
         Actor::Connector { name: CONNECTOR.into() }
@@ -332,7 +333,7 @@ mod tests {
     }
 
     fn run(hub: &Hub, folder: &str, line: &str) -> String {
-        let (repo, folder) = ("/work/shop".into(), PathBuf::from(folder));
+        let (repo, folder) = (whole("/work/shop").into(), PathBuf::from(whole(folder)));
         let run =
             AppAction::Run { thread: "t".into(), repo, folder: folder.clone(), copy: None, command: command(line) };
         hub.apply(&Actor::Operator, &run).unwrap();
@@ -387,7 +388,7 @@ mod tests {
         ended(&hub, &first, 1);
         assert_eq!(asked(&hub), ["start p1", "stop p1", "start p3"]);
         started(&hub, &third, 1);
-        assert_eq!(hub.read(|read| in_folder(read, Path::new("/work/shop"))).unwrap().unwrap().id, third);
+        assert_eq!(hub.read(|read| in_folder(read, Path::new(&whole("/work/shop")))).unwrap().unwrap().id, third);
         // One stopped while it waits doesn't start.
         let fourth = run(&hub, "/work/shop", "npm start");
         hub.apply(&Actor::Operator, &ProcessAction::Stop { id: fourth.clone() }).unwrap();
@@ -402,7 +403,7 @@ mod tests {
         started(&hub, &here, 1);
         started(&hub, &there, 1);
         assert_eq!((status(&hub, &here), status(&hub, &there)), (Status::Running, Status::Running));
-        let alone = AppAction::SetOneAtATime { repo: "/work/shop".into(), on: true };
+        let alone = AppAction::SetOneAtATime { repo: whole("/work/shop").into(), on: true };
         hub.apply(&Actor::Operator, &alone).unwrap();
         let again = run(&hub, "/work/tree", "a");
         assert_eq!((status(&hub, &here), status(&hub, &there)), (Status::Stopping, Status::Stopping));
@@ -415,9 +416,9 @@ mod tests {
     #[test]
     fn the_first_command_runs_once_in_a_folder_and_then_the_app() {
         let hub = Hub::in_memory().unwrap();
-        let first = AppAction::SetFirst { repo: "/work/shop".into(), first: " npm install ".into() };
+        let first = AppAction::SetFirst { repo: whole("/work/shop").into(), first: " npm install ".into() };
         hub.apply(&Actor::Operator, &first).unwrap();
-        let folder = AppFolder { folder: "/work/shop".into(), made: None, port: 21_000, ready: None };
+        let folder = AppFolder { folder: whole("/work/shop").into(), made: None, port: 21_000, ready: None };
         hub.apply(&connector(), &AppAction::Take { folder: folder.clone(), gone: vec![] }).unwrap();
         let id = run(&hub, "/work/shop", "npm run dev");
         started(&hub, &id, 1);
@@ -492,12 +493,15 @@ mod tests {
         assert_eq!(AppCommand::new("", "make", ".").unwrap().folder, None);
         let hub = Hub::in_memory().unwrap();
         let command = AppCommand::new("Web", "npm run dev", "apps/web").unwrap();
-        let folder = PathBuf::from("/work/shop");
+        let folder = PathBuf::from(whole("/work/shop"));
         let run =
             AppAction::Run { thread: "t".into(), repo: folder.clone(), folder: folder.clone(), copy: None, command };
         hub.apply(&Actor::Operator, &run).unwrap();
         let process = hub.read(|read| in_folder(read, &folder)).unwrap().unwrap();
-        assert_eq!((process.folder.as_path(), process.label().as_str()), (Path::new("/work/shop/apps/web"), "Web"));
+        assert_eq!(
+            (process.folder.as_path(), process.label().as_str()),
+            (Path::new(&whole("/work/shop/apps/web")), "Web")
+        );
         assert_eq!(process.app.unwrap().folder, folder);
     }
 }

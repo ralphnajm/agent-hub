@@ -31,7 +31,7 @@ fn repo(names: &[&str]) -> (tempfile::TempDir, PathBuf) {
         let folder = main.join(".claude/worktrees").join(name);
         git(&main, &["worktree", "add", "-q", "-b", &format!("worktree-{name}"), folder.to_str().unwrap()]);
     }
-    (dir, main.canonicalize().unwrap())
+    (dir, ar_repo::canonical(&main).unwrap())
 }
 
 fn thread(id: &str, state: &str, folder: &Path) -> StoredThread {

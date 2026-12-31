@@ -87,6 +87,26 @@ after it gets a copy of the main checkout's built debug dependencies, never of t
 - `make worktree-hook` fails if the clone has a `post-checkout` hook already: call the script from yours, with its
   arguments. Remove `.git/hooks/post-checkout` to stop it.
 
+## Windows
+
+`.github/workflows/windows.yml` runs the workspace's tests on GitHub's Windows machine, and makes a zip of the app, on
+every push to `main` and by hand (**Run workflow**). It's apart from the other checks: it took 14 minutes with a cache
+and 20 without, and no release waits for it.
+
+- `scripts/build-windows-zip.sh` makes `target/AgentHub-<version>-windows-x86_64.zip`, in Git Bash on 64-bit Windows with
+  Rust's MSVC toolchain. It checks that the zip holds what it should and none of Anthropic's Claude Agent SDK, and starts
+  Claude Code's adapter. The Hub agent's helper isn't built for Windows.
+- `scripts/check-windows-start.ps1` opens the app out of the zip, checks that it stays up, that a second start goes to the
+  first and that it closes, and keeps a screenshot and its log (the run's `windows-start`).
+- `Agent Hub.exe` ([`ar-windows-launcher`](../crates/ar-windows-launcher)) starts `bin\agent-hub.exe`, a console program,
+  without a console window. Start `bin\agent-hub.exe` in a terminal to see what it prints.
+- Take a path's full form with `ar_repo::canonical`, never `Path::canonicalize`, where git or the user gets it, and link a
+  file in a text with `ar_tasks::files::linked`.
+- Tests that run shell scripts as stand-ins are `cfg(unix)`. One that can't pass on Windows for another reason is ignored
+  there and says why.
+
+From Linux, `make check-cross` checks the code for Windows without making a program.
+
 ## The Hub agent's helper
 
 [`helper/`](../helper) is the program behind Agent Hub's own agent (see

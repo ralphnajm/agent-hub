@@ -25,19 +25,22 @@ pub struct InstanceLock {
 /// the lock can't be made at all (no folder, no space), when the caller goes on alone.
 pub fn claim(dir: &Path) -> std::io::Result<Instance> {
     std::fs::create_dir_all(dir)?;
-    let mut file =
-        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("app.lock"))?;
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false);
+    let file = open.open(dir.join("app.lock"))?;
+    // Windows lets nobody else read a file that's locked, so the id is in one beside it there.
+    let mut id = if cfg!(windows) { open.open(dir.join("app.pid"))? } else { file.try_clone()? };
     match file.try_lock() {
         Ok(()) => {
-            file.set_len(0)?;
-            file.rewind()?;
-            write!(file, "{}", std::process::id())?;
-            file.sync_data()?;
+            id.set_len(0)?;
+            id.rewind()?;
+            write!(id, "{}", std::process::id())?;
+            id.sync_data()?;
             Ok(Instance::First(InstanceLock { _file: file }))
         }
         Err(TryLockError::WouldBlock) => {
             let mut text = String::new();
-            let pid = file.read_to_string(&mut text).ok().and_then(|_| text.trim().parse().ok());
+            let pid = id.read_to_string(&mut text).ok().and_then(|_| text.trim().parse().ok());
             Ok(Instance::Running { pid })
         }
         Err(TryLockError::Error(err)) => Err(err),

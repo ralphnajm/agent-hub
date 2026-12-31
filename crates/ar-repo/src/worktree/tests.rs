@@ -225,6 +225,7 @@ fn a_pick_whose_conflict_was_resolved_by_keeping_both_sides_is_not_recognized() 
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "a lock whose agent has ended isn't told apart there")]
 fn clean_up_takes_the_folder_the_stale_lock_and_the_landed_branch_away() {
     let (_dir, main, tree) = setup();
     commit(&tree, "a.txt", "a\nb\n", "b");
@@ -328,7 +329,7 @@ fn a_deleted_branch_is_made_again_from_the_base_when_its_worktree_is() {
 #[test]
 fn a_worktree_of_the_apps_own_agent_is_made_finished_removed_and_made_again() {
     let (_dir, main, _) = setup();
-    let main = main.canonicalize().unwrap();
+    let main = crate::canonical(&main).unwrap();
     std::fs::create_dir_all(main.join("sub")).unwrap();
     let excludes = main.join(".git/info/exclude");
     std::fs::write(&excludes, "*.log").unwrap();

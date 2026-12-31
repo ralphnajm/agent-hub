@@ -26,6 +26,17 @@ pub mod watcher;
 pub mod working;
 pub mod worktree;
 
+/// `path` in full with its links followed, as [`std::fs::canonicalize`] says, but on Windows
+/// without the `\\?\` it puts first, which git and `cmd` don't take.
+pub fn canonical(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    dunce::canonicalize(path)
+}
+
+/// A path git printed: with `/` everywhere, also on Windows, where the rest of the app has `\`.
+fn printed_path(path: &str) -> std::path::PathBuf {
+    if cfg!(windows) { path.replace('/', "\\").into() } else { path.into() }
+}
+
 #[cfg(test)]
 mod testing {
     use std::path::Path;

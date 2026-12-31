@@ -479,6 +479,9 @@ pub fn buttons(which: Provider, spot: Spot, cx: &App) -> Vec<Button> {
     vec![sign_in("Sign in").disabled(!usable || unread)]
 }
 
+/// What stands in for [`line`] of `ChatGPT` without Hub's helper, which signs in to it.
+pub const WITHOUT_HUB: &str = "This build came without Hub";
+
 /// How `which` stands, in a line.
 pub fn line(which: Provider, cx: &App) -> (String, Tone) {
     let plain = |line: &str| (line.to_owned(), Tone::Plain);

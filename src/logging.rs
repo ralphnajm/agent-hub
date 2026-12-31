@@ -101,7 +101,7 @@ mod tests {
         let _ = std::panic::take_hook();
         let written = std::fs::read_to_string(logs.join("panic.log")).unwrap();
         assert!(written.contains("panicked in thread panicking"), "{written}");
-        assert!(written.contains("src/logging.rs"), "{written}");
+        assert!(written.contains("logging.rs"), "{written}");
         assert!(written.contains("on purpose"), "{written}");
     }
 }

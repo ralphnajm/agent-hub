@@ -101,7 +101,7 @@ pub(super) struct Commands {
 
 impl Commands {
     /// How many the turn waits on.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn waiting(&self) -> usize {
         self.waited.len()
     }

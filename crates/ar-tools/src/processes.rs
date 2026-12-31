@@ -165,7 +165,7 @@ pub fn folder_of(asked: Option<&str>, caller: &Path) -> Result<std::path::PathBu
     if !folder.is_dir() {
         bail!("There's no folder {}", folder.display());
     }
-    Ok(folder.canonicalize().unwrap_or(folder))
+    Ok(ar_repo::canonical(&folder).unwrap_or(folder))
 }
 
 /// What `process_start` answers once process `process` is asked for.
@@ -347,7 +347,7 @@ mod tests {
     fn a_start_runs_where_the_caller_works_or_where_it_says() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("web")).unwrap();
-        let caller = dir.path().canonicalize().unwrap();
+        let caller = ar_repo::canonical(dir.path()).unwrap();
         assert_eq!(folder_of(None, &caller).unwrap(), caller);
         assert_eq!(folder_of(Some("web"), &caller).unwrap(), caller.join("web"));
         assert!(folder_of(Some("missing"), &caller).is_err());

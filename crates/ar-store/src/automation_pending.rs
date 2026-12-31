@@ -394,6 +394,7 @@ mod tests {
     use crate::automations::{AutomationAction, AutomationStore, of as automations_of, parse_trigger};
     use crate::bots::BotAction;
     use crate::processes::{Process, ProcessAction, Stopped};
+    use crate::testing::whole;
 
     const FILES: &str = "on files changed repo:/p";
 
@@ -417,13 +418,13 @@ mod tests {
     fn hub_with(trigger: &str, action: Action, max_runs: Option<u32>) -> Arc<Hub> {
         let hub = Arc::new(Hub::in_memory().unwrap());
         store_bot(&hub, "bob");
-        let trigger = parse_trigger(trigger, &TimeZone::UTC).unwrap();
+        let trigger = parse_trigger(&whole(trigger), &TimeZone::UTC).unwrap();
         AutomationStore::new(hub.clone(), "bob").add("Watch", trigger, action, max_runs, 0).unwrap();
         hub
     }
 
     fn file(path: &str) -> Event {
-        Event::file_changed(0, Path::new("/p"), path)
+        Event::file_changed(0, Path::new(&whole("/p")), path)
     }
 
     fn review(id: &str) -> Event {
@@ -441,7 +442,7 @@ mod tests {
     }
 
     fn run(hub: &Hub, at: i64) -> Option<Taken> {
-        let run = RunEvents::new("bob", "a1", at, "bob-home", "/home/bob".into());
+        let run = RunEvents::new("bob", "a1", at, "bob-home", whole("/home/bob").into());
         hub.apply(&Actor::App, &run).unwrap();
         run.take()
     }
@@ -531,7 +532,7 @@ mod tests {
         {
             let hub = Arc::new(Hub::open(&path).unwrap());
             store_bot(&hub, "bob");
-            let trigger = parse_trigger(FILES, &TimeZone::UTC).unwrap();
+            let trigger = parse_trigger(&whole(FILES), &TimeZone::UTC).unwrap();
             AutomationStore::new(hub.clone(), "bob").add("Watch", trigger, message(), None, 0).unwrap();
             raise(&hub, 100, vec![file("a")]);
         }
@@ -621,10 +622,12 @@ mod tests {
         assert_eq!(waits(), 0, "paused");
         store.update("a1", |automation| automation.enabled = true).unwrap();
         again();
-        let other = parse_trigger("on files changed repo:/q", &TimeZone::UTC).unwrap();
+        let other = parse_trigger(&whole("on files changed repo:/q"), &TimeZone::UTC).unwrap();
         store.update("a1", |automation| automation.trigger = other).unwrap();
         assert_eq!(waits(), 0, "it waits for something else");
-        store.update("a1", |automation| automation.trigger = parse_trigger(FILES, &TimeZone::UTC).unwrap()).unwrap();
+        store
+            .update("a1", |automation| automation.trigger = parse_trigger(&whole(FILES), &TimeZone::UTC).unwrap())
+            .unwrap();
         again();
         assert_eq!(waits(), 1);
         hub.apply(&Actor::App, &BotAction::Delete { id: "bob".into(), at: 1 }).unwrap();
@@ -643,7 +646,7 @@ mod tests {
         let hub = hub_with(FILES, message(), None);
         let bot = Actor::Bot { id: "bob".into() };
         assert!(hub.apply(&bot, &RaiseEvent { events: vec![file("a")], at: 1 }).is_err());
-        assert!(hub.apply(&bot, &RunEvents::new("bob", "a1", 1, "t", "/h".into())).is_err());
+        assert!(hub.apply(&bot, &RunEvents::new("bob", "a1", 1, "t", whole("/h").into())).is_err());
         assert!(hub.read(|read| awaited(read, &["files.changed"])).unwrap());
         assert!(!hub.read(|read| awaited(read, &["app.started"])).unwrap());
     }

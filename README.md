@@ -105,8 +105,21 @@ Then:
 2. Start a chat, or press **+** beside **Bots** and tell your first bot what it's for.
 3. Ask for something you've been putting off.
 
-> Agent Hub is in alpha: it's used every day, and it changes every day. macOS and Windows are targets too, but only
-> Linux has downloads for now.
+### Windows
+
+There's an early build for 64-bit Windows, and no release of it yet. Take `agent-hub-windows` from the latest
+[Windows run](https://github.com/ralphnajm/agent-hub/actions/workflows/windows.yml) on GitHub (this needs a GitHub
+account), extract the whole zip and open **Agent Hub**. It needs [Git](https://git-scm.com/download/win).
+
+- **What works:** the app starts, and its tests for tickets, documents, pull requests and repos pass there.
+- **What's untried:** chats and tickets on Claude Code or Codex. They're built in, but nobody has run them on a Windows
+  computer yet.
+- **What's missing:** Hub, so bots don't run and you can't sign in to ChatGPT from Agent Hub. Voice input. Updates: get a
+  new zip instead. The build isn't signed, so Windows may warn you before it opens.
+- **After a crash,** agents that were running aren't found and stopped. Look for them in Task Manager.
+
+> Agent Hub is in alpha: it's used every day, and it changes every day. Linux is where it's used. macOS is a target too,
+> but has no download.
 
 ## Under the hood
 

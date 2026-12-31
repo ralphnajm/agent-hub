@@ -291,6 +291,12 @@ pub fn resolve(dir: &Path, link: &str) -> PathBuf {
     link.split('/').fold(dir.to_path_buf(), |path, part| path.join(part))
 }
 
+/// `path` as a text links it: with `/` on Windows too, since a `\` in Markdown can be an escape.
+pub fn linked(path: &Path) -> String {
+    let path = path.display().to_string();
+    if cfg!(windows) { path.replace('\\', "/") } else { path }
+}
+
 /// How a text embeds the file `name` at `target`: as an image or a video, shown
 /// where it is, or as a link.
 pub fn embed(name: &str, target: &str, image: bool) -> String {
@@ -652,7 +658,7 @@ fn is_local(target: &str) -> bool {
 pub fn absolute(text: &str, dir: &Path) -> String {
     let mut text = text.to_owned();
     for embed in embeds(&text).into_iter().rev() {
-        let path = resolve(dir, &embed.link).display().to_string();
+        let path = linked(&resolve(dir, &embed.link));
         text.replace_range(embed.range, &self::embed(&embed.name, &path, embed.image));
     }
     text
@@ -893,7 +899,7 @@ mod tests {
     fn agents_read_the_links_as_paths() {
         let text = "Before\n![a.png](<files/1f/a.png>)\nAfter";
         let dir = Path::new("/data/tasks/t3");
-        let expected = format!("Before\n![a.png](<{}>)\nAfter", resolve(dir, "files/1f/a.png").display());
+        let expected = format!("Before\n![a.png](<{}>)\nAfter", linked(&resolve(dir, "files/1f/a.png")));
         assert_eq!(absolute(text, dir), expected);
     }
 

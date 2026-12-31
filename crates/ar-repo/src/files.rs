@@ -261,7 +261,7 @@ pub fn index_of(folder: &Path, git: bool) -> Result<Vec<Entry>> {
         Ok(repo) => {
             // Paths from git are relative to the repository's top level.
             let prefix =
-                folder.canonicalize()?.strip_prefix(&repo.root).map_or_else(|_| PathBuf::new(), Path::to_path_buf);
+                crate::canonical(folder)?.strip_prefix(&repo.root).map_or_else(|_| PathBuf::new(), Path::to_path_buf);
             let prefix = prefix.to_string_lossy().replace('\\', "/");
             let prefix = if prefix.is_empty() { prefix } else { format!("{prefix}/") };
             repo.files()?
@@ -380,7 +380,7 @@ mod tests {
 
     fn repo() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = crate::canonical(dir.path()).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
         std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
         std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn in_a_linked_worktree_changes_are_against_its_own_head() {
         let (dir, root) = repo();
-        let linked = dir.path().canonicalize().unwrap().join("linked");
+        let linked = crate::canonical(dir.path()).unwrap().join("linked");
         git(&root, &["worktree", "add", "-q", "-b", "fix", linked.to_str().unwrap()]);
         std::fs::write(linked.join("c.txt"), "c\n").unwrap();
         git(&linked, &["add", "."]);
@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn knows_a_linked_worktree() {
         let (dir, root) = repo();
-        let linked = dir.path().canonicalize().unwrap().join("linked");
+        let linked = crate::canonical(dir.path()).unwrap().join("linked");
         git(&root, &["worktree", "add", "-q", "-b", "fix", linked.to_str().unwrap()]);
         let info = WorkspaceInfo::of(&linked);
         assert_eq!(info.worktree_of.as_deref(), Some(root.as_path()));

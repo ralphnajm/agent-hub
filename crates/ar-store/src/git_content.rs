@@ -376,7 +376,8 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let (root, dir) = (repo.path(), cache.path());
         git(root, &["init", "-q", "-b", "main"]);
-        let odd = "caf\u{e9} \"notes\".txt";
+        // Windows allows no quotes in a name.
+        let odd = if cfg!(windows) { "caf\u{e9} notes.txt" } else { "caf\u{e9} \"notes\".txt" };
         std::fs::write(root.join(odd), "one\n").unwrap();
         std::fs::write(root.join("b.txt"), "b\n").unwrap();
         git(root, &["add", "-A"]);
@@ -392,7 +393,7 @@ mod tests {
         let patch = file(dir, &commit, odd).unwrap().patch;
         assert!(patch.contains("+one") && !patch.contains("b.txt"), "{patch}");
         // As a tab of an earlier version has it.
-        let quoted = r#""caf\303\251 \"notes\".txt""#;
+        let quoted = if cfg!(windows) { r#""caf\303\251 notes.txt""# } else { r#""caf\303\251 \"notes\".txt""# };
         fetch(dir, root, &of(quoted)).unwrap();
         assert_eq!(file(dir, &commit, quoted).unwrap().patch, patch);
         // What's there for another path with the same hash isn't taken for it.

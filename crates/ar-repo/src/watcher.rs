@@ -711,7 +711,7 @@ impl Drop for Watches {
 /// `path` as asked for, and as the system names it when that differs.
 fn names_of(path: &Path) -> Vec<PathBuf> {
     let mut names = vec![path.to_path_buf()];
-    if let Ok(canonical) = path.canonicalize()
+    if let Ok(canonical) = crate::canonical(path)
         && canonical != path
     {
         names.push(canonical);
@@ -798,7 +798,10 @@ mod tests {
         // A watched folder's own entries reach its watch; deeper ones only a recursive watch.
         routes.route(Ok(written("/repo/README.md")));
         routes.route(Ok(written("/repo/meta/refs/heads/work/branch")));
-        routes.route(Ok(written("/repo/src/main.rs")));
+        // Elsewhere, what's in no watch's paths reaches all.
+        if cfg!(target_os = "linux") {
+            routes.route(Ok(written("/repo/src/main.rs")));
+        }
         let paths = |rx: &Receiver<Heard>| got(rx).into_iter().flat_map(|event| event.paths).collect::<Vec<_>>();
         assert_eq!(paths(&shallow), [PathBuf::from("/repo/README.md")]);
         assert_eq!(paths(&deep), [PathBuf::from("/repo/meta/refs/heads/work/branch")]);

@@ -644,6 +644,7 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::whole;
 
     fn filters(pairs: &[(&str, &str)]) -> Filters {
         pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
@@ -701,6 +702,7 @@ mod tests {
             "on document changed by:anyone ticket:AH-3",
             "on integration sign_in host:github",
         ] {
+            let line = whole(line);
             let (event, filters) = parse(line.strip_prefix("on ").unwrap()).unwrap();
             assert_eq!(describe(&event, &filters), line);
         }
@@ -815,15 +817,21 @@ mod tests {
             (json!({"type": "task_status", "status": "done"}), "on ticket status to:done by:anyone author:me"),
             (json!({"type": "review_answered"}), "on pull request reviewed by:anyone author:me"),
             (json!({"type": "review_waiting"}), "on pull request waiting waiting_on:operator by:anyone"),
-            (json!({"type": "files_changed", "repo": "/p", "pattern": "a/**"}), "on files changed repo:/p path:a/**"),
-            (json!({"type": "files_changed", "project": "/p", "pattern": "**"}), "on files changed repo:/p path:**"),
+            (
+                json!({"type": "files_changed", "repo": whole("/p"), "pattern": "a/**"}),
+                "on files changed repo:/p path:a/**",
+            ),
+            (
+                json!({"type": "files_changed", "project": whole("/p"), "pattern": "**"}),
+                "on files changed repo:/p path:**",
+            ),
             (json!({"type": "app_started"}), "on app started"),
         ] {
             let mut trigger = json!({ "type": "on", "event": old });
             assert!(convert_old_trigger(&mut trigger));
             let event = trigger["event"].as_str().unwrap().to_owned();
             let filters: Filters = serde_json::from_value(trigger["filters"].clone()).unwrap();
-            assert_eq!(describe(&event, &filters), line);
+            assert_eq!(describe(&event, &filters), whole(line));
             assert_eq!(check(&event, &filters), Ok(()));
             assert!(!convert_old_trigger(&mut trigger), "once");
         }
@@ -916,7 +924,7 @@ mod tests {
             ("integration sign_in", "When GitHub, Linear or an MCP server needs a sign-in"),
             ("integration sign_in host:linear", "When Linear needs a sign-in"),
         ] {
-            let (event, filters) = parse(line).unwrap();
+            let (event, filters) = parse(&whole(line)).unwrap();
             assert_eq!(event_words(&event, &filters, &names), words, "{line}");
         }
     }

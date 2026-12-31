@@ -175,6 +175,9 @@ mod tests {
     use super::*;
     use crate::testing::{commit, git};
 
+    /// A name git writes quoted. Windows allows no quotes in one.
+    const ODD: &str = if cfg!(windows) { "fresh é.txt" } else { "fresh \"é\".txt" };
+
     type Row<'a> = (&'a str, ChangeKind, Option<(u32, u32)>);
 
     fn paths(listed: &Listed) -> Vec<Row<'_>> {
@@ -211,7 +214,7 @@ mod tests {
         git(root, &["mv", "old.txt", "new.txt"]);
         std::fs::remove_file(root.join("deleted.txt")).unwrap();
         write("data.bin", "a\0c");
-        write("fresh \"é\".txt", "one\ntwo\n");
+        write(ODD, "one\ntwo\n");
         write("large.txt", &"line\n".repeat(1_000_000));
         std::fs::create_dir(root.join("ignored")).unwrap();
         write("ignored/x.txt", "x\n");
@@ -233,14 +236,14 @@ mod tests {
                 ("both.txt", ChangeKind::Modified, Some((2, 0))),
                 ("data.bin", ChangeKind::Modified, None),
                 ("deleted.txt", ChangeKind::Deleted, Some((0, 4))),
-                ("fresh \"é\".txt", ChangeKind::Added, Some((2, 0))),
+                (ODD, ChangeKind::Added, Some((2, 0))),
                 ("large.txt", ChangeKind::Added, None),
             ]
         );
         assert_eq!(lines(&repo, Part::Staged, "both.txt"), (1, 0));
         assert_eq!(lines(&repo, Part::Unstaged, "both.txt"), (2, 0));
         assert_eq!(lines(&repo, Part::Unstaged, "deleted.txt"), (0, 4));
-        assert_eq!(lines(&repo, Part::Unstaged, "fresh \"é\".txt"), (2, 0));
+        assert_eq!(lines(&repo, Part::Unstaged, ODD), (2, 0));
         let renamed = diff_of(&repo, Part::Staged, "new.txt").unwrap().unwrap().patch;
         assert_eq!(diff::parse(&renamed)[0].renamed_from(), Some("old.txt"));
         let left_out = |path| diff_of(&repo, Part::Unstaged, path).unwrap().unwrap().left_out;

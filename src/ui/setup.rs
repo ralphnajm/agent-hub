@@ -19,7 +19,7 @@ use crate::ui::assets::provider_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
-use crate::ui::subscriptions::{self, Spot};
+use crate::ui::subscriptions::{self, Spot, Tone};
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::work_circle::{Look, work_circle};
 use ar_agents::{AgentKind, Provider};
@@ -187,7 +187,7 @@ impl SetupView {
         cx.spawn_in(window, async move |this, cx| {
             let mut repos = Vec::new();
             for path in paths {
-                let Ok(path) = path.canonicalize() else { continue };
+                let Ok(path) = ar_repo::canonical(&path) else { continue };
                 if path.is_dir() && super::repo_init::ensure_repo(path.clone(), cx).await.is_some() {
                     repos.push(path);
                 }
@@ -206,7 +206,11 @@ impl SetupView {
         let rows = v_flex().gap_2().children(Provider::ALL.map(|provider| {
             // Signing in to ChatGPT goes through Hub's helper.
             let usable = provider == Provider::Claude || self.has_hub;
-            let (line, tone) = subscriptions::line(provider, cx);
+            let (line, tone) = if usable {
+                subscriptions::line(provider, cx)
+            } else {
+                (subscriptions::WITHOUT_HUB.to_owned(), Tone::Plain)
+            };
             h_flex()
                 .gap_3()
                 .px_3()

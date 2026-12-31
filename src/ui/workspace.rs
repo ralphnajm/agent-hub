@@ -1686,7 +1686,7 @@ impl WorkspaceView {
 
     /// Checks the picked folder before adding it, then opens it or moves the new chat there.
     fn repo_picked(path: PathBuf, then: Added, window: &mut Window, cx: &mut Context<Self>) {
-        let path = path.canonicalize().unwrap_or(path);
+        let path = ar_repo::canonical(&path).unwrap_or(path);
         cx.spawn_in(window, async move |this, cx| {
             if super::repo_init::ensure_repo(path.clone(), cx).await.is_some() {
                 let _ = this.update_in(cx, |this, window, cx| this.open_added_repo(&path, then, window, cx));

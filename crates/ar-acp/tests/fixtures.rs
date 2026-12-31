@@ -196,6 +196,7 @@ fn plain() -> StartOptions {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "recorded with a Linux path to the MCP server")]
 fn a_session_opens_with_its_settings_and_changes_them() {
     for (adapter, first, second, full) in [
         (CLAUDE, "sonnet", "opus", vec!["low", "medium", "high", "xhigh", "max"]),
@@ -274,6 +275,7 @@ fn started(events: &[Event]) -> String {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "recorded with a Linux path to the MCP server")]
 fn a_command_and_a_tool_of_the_apps_are_asked_about_by_name() {
     let options = StartOptions { mcp_servers: servers(), ..plain() };
     let command = "echo hi > /tmp/ar-acp-probe.txt; echo done";
@@ -316,6 +318,7 @@ fn a_command_and_a_tool_of_the_apps_are_asked_about_by_name() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "recorded with a Linux path to the MCP server")]
 fn the_apps_own_tools_are_allowed_without_asking() {
     let allowed_tools = vec!["mcp__agent-hub__echo".to_owned()];
     for adapter in [CLAUDE, CODEX] {

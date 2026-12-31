@@ -91,7 +91,7 @@ fn main() -> ExitCode {
     // `agent-hub [path]` opens the repo in `path`, or else the first of the user's repos.
     let repo = match std::env::args_os().nth(1).map(PathBuf::from) {
         None => None,
-        Some(path) => match path.canonicalize() {
+        Some(path) => match ar_repo::canonical(&path) {
             Ok(path) if path.is_dir() => Some(path),
             _ => {
                 eprintln!("agent-hub: {} is not a folder", path.display());

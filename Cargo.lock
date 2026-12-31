@@ -486,6 +486,7 @@ name = "ar-repo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dunce",
  "globset",
  "notify 8.2.0",
  "serde",
@@ -581,6 +582,10 @@ dependencies = [
  "tempfile",
  "tracing",
 ]
+
+[[package]]
+name = "ar-windows-launcher"
+version = "0.1.0"
 
 [[package]]
 name = "arbitrary"

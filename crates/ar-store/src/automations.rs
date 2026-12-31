@@ -1373,6 +1373,7 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
 mod tests {
     use super::*;
     use crate::processes::ProcessAction;
+    use crate::testing::whole;
 
     fn utc() -> TimeZone {
         TimeZone::UTC
@@ -1443,7 +1444,8 @@ mod tests {
             "on app started",
             "on files changed repo:/p path:src/**/*.rs",
         ] {
-            let trigger = parse_trigger(spec, &utc()).unwrap();
+            let spec = whole(spec);
+            let trigger = parse_trigger(&spec, &utc()).unwrap();
             assert_eq!(describe_trigger(&trigger, &utc()), spec);
         }
         assert!(parse_trigger("every", &utc()).is_err());
@@ -1686,7 +1688,7 @@ mod tests {
             id: "a1".into(),
             at: 100,
             thread: "bob-thread".into(),
-            home: PathBuf::from("/home/bob"),
+            home: PathBuf::from(whole("/home/bob")),
         };
         hub.apply(&ActorKind::App, &action).unwrap();
         hub.read(processes::all).unwrap().last().unwrap().id.clone()
@@ -1820,7 +1822,7 @@ mod tests {
             ("bob-thread", Some("scripts/check.sh"), "bot:bob")
         );
         assert_eq!(process.command, r"'scripts/check.sh' 'a b' 'it'\''s'");
-        assert_eq!(process.folder, Path::new("/home/bob"));
+        assert_eq!(process.folder, Path::new(&whole("/home/bob")));
         // Only which run it is: the key is added as it starts, never kept.
         assert_eq!(process.env, [(RUN_VARIABLE.to_owned(), "scripts/check.sh".to_owned())]);
         let effects = hub.pending_effects(processes::CONNECTOR).unwrap();
@@ -1921,7 +1923,7 @@ mod tests {
             id: "a1".into(),
             at: 1,
             thread: "t".into(),
-            home: PathBuf::from("/h"),
+            home: PathBuf::from(whole("/h")),
         };
         assert!(hub.apply(&ActorKind::Bot { id: "bob".into() }, &by_bot).is_err());
     }
@@ -1934,7 +1936,7 @@ mod tests {
             id: "a1".into(),
             at: 200,
             thread: "bob-thread".into(),
-            home: PathBuf::from("/home/bob"),
+            home: PathBuf::from(whole("/home/bob")),
         };
         let err = hub.apply(&ActorKind::App, &again).unwrap_err().to_string();
         assert!(err.contains("5 times at once"), "{err}");
@@ -1957,7 +1959,7 @@ mod tests {
         let plain = ProcessAction::Start {
             thread: "bob-thread".into(),
             command: "sleep 9".into(),
-            folder: PathBuf::from("/home/bob"),
+            folder: PathBuf::from(whole("/home/bob")),
             name: None,
             env: Vec::new(),
             wake: false,
@@ -1969,7 +1971,7 @@ mod tests {
             id: "a1".into(),
             at: 100,
             thread: "amy-thread".into(),
-            home: PathBuf::from("/home/amy"),
+            home: PathBuf::from(whole("/home/amy")),
         };
         hub.apply(&ActorKind::App, &other).unwrap();
         let stop = |why| ProcessAction::StopScripts { bot: "bob".into(), why };

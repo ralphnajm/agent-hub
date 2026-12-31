@@ -4536,7 +4536,10 @@ mod tests {
             )),
             "{text}"
         );
-        assert!(text.contains(&format!("commented: Fixed:\n\n![after.png](<{}>)", kept.display())), "{text}");
+        assert!(
+            text.contains(&format!("commented: Fixed:\n\n![after.png](<{}>)", ar_tasks::files::linked(&kept))),
+            "{text}"
+        );
 
         // Without a comment it's only listed; a missing file adds nothing.
         std::fs::write(dir.path().join("log.txt"), b"log").unwrap();
@@ -4634,7 +4637,7 @@ mod tests {
         assert_eq!(task.files.len(), 1);
         let read = call(&mut base, &agent, &caller, "task_get", json!({"id": id.to_string()})).unwrap();
         let path = base.files().path(id, &task.files[0]);
-        assert!(read.contains(&format!("![demo](<{}>)", path.display())), "{read}");
+        assert!(read.contains(&format!("![demo](<{}>)", ar_tasks::files::linked(&path))), "{read}");
     }
 
     #[test]

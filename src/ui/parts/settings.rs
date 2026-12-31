@@ -273,11 +273,10 @@ pub fn path_text(id: impl Into<SharedString>, path: &Path, cx: &App) -> AnyEleme
         .into_any_element()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_path_is_cut_in_its_middle_and_keeps_its_last_folder() {
         let short = |path: &str, most| short_path(Path::new(path), Some(Path::new("/home/ada")), most);

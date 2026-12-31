@@ -350,6 +350,7 @@ fn a_message_sent_into_a_turn_whose_session_still_opens_goes_after_the_turns_own
 
 #[test]
 fn a_trace_and_the_arguments_hold_no_secret() {
+    let launcher = if cfg!(windows) { "C:/bin/agent-hub.exe" } else { "/usr/bin/agent-hub" };
     let env = vec![("TOKEN".to_owned(), Secret::new("s-1"))];
     let headers = vec![("Authorization".to_owned(), Secret::new("Bearer s-2"))];
     let stdio = |command: &str| Transport::Stdio {
@@ -366,7 +367,7 @@ fn a_trace_and_the_arguments_hold_no_secret() {
             server("search", remote(ar_agents::mcp::RemoteKind::Http)),
             server("old", remote(ar_agents::mcp::RemoteKind::Sse)),
         ],
-        mcp_launcher: Some("/usr/bin/agent-hub".into()),
+        mcp_launcher: Some(launcher.into()),
         permission_mode: Some(PermissionMode::Auto),
         ..StartOptions::default()
     };
@@ -381,7 +382,7 @@ fn a_trace_and_the_arguments_hold_no_secret() {
     assert_eq!(
         *servers,
         json!([
-            {"type": "stdio", "name": "docs", "command": "/usr/bin/agent-hub",
+            {"type": "stdio", "name": "docs", "command": launcher,
                 "args": ["--mcp-env", "--cwd", "/work", "--", "docs-mcp", "--serve"],
                 "env": [{"name": "TOKEN", "value": "s-1"}]},
             {"type": "http", "name": "search", "url": "https://example.com/mcp",

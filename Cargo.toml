@@ -94,6 +94,7 @@ members = ["crates/*"]
 
 [workspace.dependencies]
 jiff = "1.0.3"
+dunce = "1.0.5"
 globset = "0.4.22"
 anyhow = "1.0.104"
 async-channel = "2.5.0"

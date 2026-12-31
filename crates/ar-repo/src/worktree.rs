@@ -521,13 +521,13 @@ pub struct Listed {
 /// Every worktree of the repository whose main checkout is `main`, the main
 /// checkout first, then by folder as git lists them; none outside a repository.
 pub fn all_worktrees(main: &Path) -> Vec<Listed> {
-    let Ok(main) = main.canonicalize() else { return Vec::new() };
+    let Ok(main) = crate::canonical(main) else { return Vec::new() };
     let Some(out) = git_out(&main, &["worktree", "list", "--porcelain"]) else { return Vec::new() };
     let mut listed = Vec::new();
     for entry in out.split("\n\n") {
         let mut lines = entry.lines();
         let Some(folder) = lines.next().and_then(|line| line.strip_prefix("worktree ")) else { continue };
-        let mut worktree = Listed { folder: PathBuf::from(folder), branch: None, head: None, lock: None };
+        let mut worktree = Listed { folder: crate::printed_path(folder), branch: None, head: None, lock: None };
         for line in lines {
             if let Some(branch) = line.strip_prefix("branch ") {
                 worktree.branch = Some(branch.strip_prefix("refs/heads/").unwrap_or(branch).to_owned());
@@ -547,7 +547,7 @@ pub fn all_worktrees(main: &Path) -> Vec<Listed> {
 /// Whether `folder` is in one of the agents' folders ([`AGENT_FOLDERS`]) of
 /// the repository whose main checkout is `main`.
 pub fn is_agents(main: &Path, folder: &Path) -> bool {
-    let main = main.canonicalize().unwrap_or_else(|_| main.to_path_buf());
+    let main = crate::canonical(main).unwrap_or_else(|_| main.to_path_buf());
     AGENT_FOLDERS.iter().map(|agents| main.join(agents)).any(|agents| folder.starts_with(&agents) && folder != agents)
 }
 

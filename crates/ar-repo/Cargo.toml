@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+dunce.workspace = true
 anyhow.workspace = true
 globset.workspace = true
 notify.workspace = true

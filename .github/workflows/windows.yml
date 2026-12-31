@@ -1,0 +1,58 @@
+name: Windows
+
+# The tests on Windows, and the app as a zip. Apart from CI, whose release doesn't wait for it.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Tests (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The fixtures are compared byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo test --workspace --locked --no-fail-fast
+
+  zip:
+    name: Zip (Windows, x86-64)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: scripts/build-windows-zip.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent-hub-windows
+          path: target/AgentHub-*-windows-x86_64.zip
+          if-no-files-found: error
+      - name: Start it
+        shell: pwsh
+        run: scripts/check-windows-start.ps1 (Get-Item target/AgentHub-*-windows-x86_64.zip) target/windows-start
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-start
+          path: target/windows-start

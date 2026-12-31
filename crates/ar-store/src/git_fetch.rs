@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn a_remote_that_hangs_ends_at_the_limit_and_its_password_is_kept_nowhere() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = ar_repo::canonical(dir.path()).unwrap();
         let git = |args: &[&str]| {
             assert!(Command::new("git").arg("-C").arg(&root).args(args).status().unwrap().success());
         };

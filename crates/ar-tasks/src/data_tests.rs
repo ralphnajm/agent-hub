@@ -538,6 +538,7 @@ fn backups(data: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "files of versions that never ran on Windows, with Linux paths")]
 fn a_v1_folder_is_imported_once_after_a_backup_and_left_as_it_was() {
     let data = tempfile::tempdir().unwrap();
     let dir = fixture("tasks-v1", data.path());
@@ -573,6 +574,7 @@ fn a_v1_folder_is_imported_once_after_a_backup_and_left_as_it_was() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "files of versions that never ran on Windows, with Linux paths")]
 fn a_v2_folder_brings_deleted_tasks_restore_data_and_the_latest_logs() {
     let data = tempfile::tempdir().unwrap();
     let dir = fixture("tasks-v2", data.path());

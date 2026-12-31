@@ -1,0 +1,11 @@
+[package]
+name = "ar-windows-launcher"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Starts the app on Windows without a console window"
+license = "MIT"
+publish = false
+
+[lints]
+workspace = true

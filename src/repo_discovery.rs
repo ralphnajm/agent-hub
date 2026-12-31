@@ -28,7 +28,7 @@ fn repos(
 ) -> Vec<PathBuf> {
     let mut last_used: HashMap<PathBuf, u64> = HashMap::new();
     for (folder, time) in used {
-        let Ok(folder) = folder.canonicalize() else { continue };
+        let Ok(folder) = ar_repo::canonical(&folder) else { continue };
         if !folder.is_dir() || is_ignored(&folder, home, temporary) {
             continue;
         }
@@ -61,7 +61,7 @@ mod tests {
     #[test]
     fn keeps_each_repository_once_most_recent_first() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = ar_repo::canonical(dir.path()).unwrap();
         let (home, temp) = (root.join("home"), root.join("temp"));
         let folders = [
             "home/code/app",

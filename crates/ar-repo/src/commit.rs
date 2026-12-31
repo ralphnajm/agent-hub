@@ -306,6 +306,11 @@ mod tests {
     use super::*;
     use crate::testing::git;
 
+    /// A name git writes quoted. Windows allows no quotes in one.
+    const ODD: &str = if cfg!(windows) { "café b.txt" } else { "café \"b\".txt" };
+    /// A name git could take for a pattern, of characters the system allows.
+    const PATTERN: &str = if cfg!(windows) { "[a-z].txt" } else { ":(glob)*" };
+
     #[test]
     fn a_commit_is_read_in_full_and_a_file_of_it_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -322,12 +327,12 @@ mod tests {
         git(root, &["add", "-A"]);
         git(root, &["commit", "-qm", "Start"]);
         let start = git(root, &["rev-parse", "HEAD"]);
-        git(root, &["mv", "a.txt", "café \"b\".txt"]);
-        write("café \"b\".txt", "one\ntwo\nthree\nfour\nfive\n");
+        git(root, &["mv", "a.txt", ODD]);
+        write(ODD, "one\ntwo\nthree\nfour\nfive\n");
         std::fs::remove_file(root.join("gone.txt")).unwrap();
         write("data.bin", "a\0c");
         write("large.txt", &"line\n".repeat(1_000_000));
-        write(":(glob)*", "odd\n");
+        write(PATTERN, "odd\n");
         git(root, &["add", "-A"]);
         let message = ["-m", "Rename a", "-m", "Because.\nOf it.", "-m", "Done."];
         git(root, &[&["commit", "-q", "--author=Ada <ada@example.com>"][..], &message].concat());
@@ -347,8 +352,8 @@ mod tests {
         assert_eq!(
             read.changed.files,
             [
-                changed(":(glob)*", None, ChangeKind::Added, Some((1, 0))),
-                changed("café \"b\".txt", Some("a.txt"), ChangeKind::Renamed, Some((1, 0))),
+                changed(PATTERN, None, ChangeKind::Added, Some((1, 0))),
+                changed(ODD, Some("a.txt"), ChangeKind::Renamed, Some((1, 0))),
                 changed("data.bin", None, ChangeKind::Modified, None),
                 changed("gone.txt", None, ChangeKind::Deleted, Some((0, 1))),
                 changed("large.txt", None, ChangeKind::Added, None),
@@ -359,12 +364,12 @@ mod tests {
         assert_eq!(info(&repo, &start).unwrap().changed.count(), 3);
         assert!(info(&repo, "HEAD").is_err());
 
-        let renamed = file(&repo, &id, "café \"b\".txt").unwrap();
+        let renamed = file(&repo, &id, ODD).unwrap();
         let parsed = diff::parse(&renamed.patch);
         assert_eq!((parsed.len(), parsed[0].renamed_from()), (1, Some("a.txt")));
         assert_eq!((parsed[0].additions, parsed[0].deletions, renamed.left_out), (1, 0, None));
         assert!(diff::parse(&file(&repo, &id, "gone.txt").unwrap().patch)[0].is_deleted);
-        assert_eq!(diff::parse(&file(&repo, &id, ":(glob)*").unwrap().patch).len(), 1);
+        assert_eq!(diff::parse(&file(&repo, &id, PATTERN).unwrap().patch).len(), 1);
         assert_eq!(file(&repo, &id, "data.bin").unwrap().left_out, Some(LeftOut::Binary));
         let large = file(&repo, &id, "large.txt").unwrap();
         assert_eq!((large.left_out, large.patch.len() < 1000), (Some(LeftOut::TooLarge), true));

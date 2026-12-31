@@ -316,7 +316,8 @@ mod tests {
         copy(&source.join("home"), &home);
         copy(&source.join("project"), &repo);
         let state = std::fs::read_to_string(home.join(".claude.json")).unwrap();
-        std::fs::write(home.join(".claude.json"), state.replace("/home/user/demo", &repo.to_string_lossy())).unwrap();
+        let folder = repo.to_string_lossy().replace('\\', "\\\\");
+        std::fs::write(home.join(".claude.json"), state.replace("/home/user/demo", &folder)).unwrap();
         (dir, home, repo)
     }
 

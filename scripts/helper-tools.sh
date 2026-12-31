@@ -33,6 +33,10 @@ case "$(uname -sm)" in
         bun=bun-darwin-aarch64 bun_sha=f194c2c97c18cf3b1e55b5be86bcc6f31d8fb614e196da266986df44027e6e67
         rg=ripgrep-$RG-aarch64-apple-darwin rg_sha=5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1
         fd=fd-v$FD-aarch64-apple-darwin fd_sha=81bf98a16d3d7230e4a9123fcede243d71ea31a577113476ed43f1cdf4773162 ;;
+    # Only Bun: the helper isn't built for Windows.
+    MINGW64_NT*' x86_64')
+        bun=bun-windows-x64-baseline bun_sha=b6f2774ac46a886adfc51882b1246fb2bc7ea54eda23de045877c09c65990238
+        [[ -z "${1:-}" ]] || { echo "No pinned ripgrep and fd for Windows" >&2; exit 3; } ;;
     *)
         echo "No pinned Bun, ripgrep and fd for $(uname -sm)" >&2
         exit 3 ;;
@@ -55,6 +59,8 @@ fetch() {
         exit 1
     fi
     case "$archive" in
+        # Windows' own tar takes zips, and Git Bash has no unzip.
+        bun-windows-*.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$stage/$archive")" -C "$(cygpath -w "$stage")" ;;
         *.zip) unzip -q "$stage/$archive" -d "$stage" ;;
         *) tar -xzf "$stage/$archive" -C "$stage" ;;
     esac

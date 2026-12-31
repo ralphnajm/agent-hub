@@ -24,6 +24,11 @@ use crate::model::{Actor, TaskFile, TaskId};
 
 /// The folder of a task's (or a draft's) files, in its own.
 const FILES: &str = "files";
+/// The draft the files of a reply on task `id` wait in, to comment `to` of its history.
+pub fn reply_draft(id: TaskId, to: impl std::fmt::Display) -> String {
+    format!("{}-reply-{to}", id.key())
+}
+
 /// The folder of the drafts' folders.
 const DRAFTS: &str = "drafts";
 
@@ -175,6 +180,19 @@ impl FileStore {
         remove_dir(&self.task_dir(id))?;
         for draft in ["description", "comment", "add"] {
             self.discard(&format!("{}-{draft}", id.key()))?;
+        }
+        // One for each comment being replied to.
+        let replies = reply_draft(id, "");
+        let drafts = match std::fs::read_dir(self.root.join(DRAFTS)) {
+            Ok(drafts) => drafts,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        for draft in drafts {
+            let draft = draft?;
+            if draft.file_name().to_str().is_some_and(|name| name.starts_with(&replies)) {
+                remove_dir(&draft.path())?;
+            }
         }
         Ok(())
     }

@@ -58,6 +58,7 @@ answer() {
 
 # Linear: the answer follows the operation named in the body. A step switches what Linear says
 # by writing a word to $XDG_STATE_HOME/linear-stage: `updated` (WW-1 moved to QA, a new comment),
+# `replies` (two replies under WW-1's first comment, newest first),
 # `triage` (a team with a Triage state and issues of its own, whose state and assignee follow what's sent),
 # `ratelimited`, or `limit-once` (the second page of the import is answered with HTTP 429 and
 # Retry-After once, then all is as normal).
@@ -134,6 +135,7 @@ linear() {
             # The comments of WW-1, when it's one of the issues asked about.
             if ! grep -q 'iss-1' <<< "$config"; then answer ar-linear comments_empty.json 200
             elif [ "$stage" = updated ]; then answer ar-linear issue_comments_updated.json 200
+            elif [ "$stage" = replies ]; then answer ar-linear issue_comments_replies.json 200
             else answer ar-linear issue_comments.json 200; fi
             ;;
         IssuesById)
@@ -151,6 +153,7 @@ linear() {
         Comments)
             case "$stage" in
                 updated) answer ar-linear comments.json 200 ;;
+                replies) answer ar-linear comments_replies.json 200 ;;
                 # The same, with WW-3's (cm-9) written just now.
                 commented) answer ar-linear comments.json 200 | sed "s/2026-12-12T09:00:00/$(date -u +%Y-%m-%dT%H:%M:%S)/g" ;;
                 *) answer ar-linear comments_empty.json 200 ;;

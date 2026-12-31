@@ -71,6 +71,9 @@ fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<O
         }
         return Ok(Op::ForOperator(Box::new(admit_for(tasks, role, *inner, true)?)));
     }
+    if let Op::Reply { to, op } = op {
+        return Ok(Op::Reply { to, op: Box::new(admit_for(tasks, role, *op, for_operator)?) });
+    }
     if let Op::Private(inner) = op {
         if matches!(*inner, Op::ForOperator(_) | Op::CommentForOperator { .. }) {
             return Err(both_ways());
@@ -346,6 +349,6 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         | Op::Complete { .. }
         | Op::WritePlan { .. }
         | Op::DecidePlan { .. } => Ok(op),
-        Op::ForOperator(_) | Op::Private(_) => unreachable!("admit unwraps it"),
+        Op::ForOperator(_) | Op::Private(_) | Op::Reply { .. } => unreachable!("admit unwraps it"),
     }
 }

@@ -29,3 +29,6 @@ Documents (`documents*.json`, `document_*.json`) are hand-written the same way, 
 `Document`, `Query.documents`, `DocumentFilter.project`, `documentCreate`, `documentUpdate`,
 `documentDelete` and `documentUnarchive`. The stand-in keeps what's sent to them
 (`scripts/fake_linear_documents.py`) and answers with the text's bullets as `*`, as Linear writes them.
+
+Replies (`issue_comments_replies.json`, `comments_replies.json`) are hand-written the same way, from the schema's
+`Comment.parentId` and `CommentCreateInput.parentId`, which always name the first comment of a thread.

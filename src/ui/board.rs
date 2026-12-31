@@ -172,6 +172,12 @@ pub struct TaskPage {
     pub work_folder: Option<std::path::PathBuf>,
     /// Its comment box; none on a deleted ticket.
     pub comment: Option<Entity<gpui_component::input::TextareaState>>,
+    /// The replies being written, by the comment they answer (its number in the ticket's history).
+    pub replies: BTreeMap<u64, Entity<gpui_component::input::TextareaState>>,
+    /// Whether a mouse button is down on the page, and the empty reply it left, whose box closes with the
+    /// button's release: closed before, what's below would move from under the click.
+    pub pressed: bool,
+    pub left_reply: Option<u64>,
     pub comment_edit: Option<(u64, Entity<gpui_component::input::TextareaState>)>,
     /// The ticket's title and description, while being edited in place.
     pub title: Option<Entity<InputState>>,

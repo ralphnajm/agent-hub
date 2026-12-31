@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::connection::{Connection, StateMap, connection};
 use crate::data::{HistoryEntry, append_history, invalid};
-use crate::history::Change;
+use crate::history::{Change, ReplyTo};
 use crate::model::{Assignee, Party, Priority, RemoteState, Status, Task, TaskId};
 use crate::people::Person;
 use crate::remote::{Host, Remote, RemoteId};
@@ -370,11 +370,32 @@ pub struct CommentCreate {
     pub issue: String,
     pub entry: String,
     pub body: String,
+    /// The comment it replies to, by its entry here: its id there is known once it's sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// A unique namespace avoids ID collisions between devices with the same outbox sequence.
     pub namespace: uuid::Uuid,
 }
 
 impl CommentCreate {
+    /// The id on Linear of the comment it replies to (outer none: it isn't there; inner none: it's no reply).
+    /// A comment that turned out to be a reply itself stands for the first of its thread, as Linear wants.
+    #[allow(clippy::option_option)]
+    pub fn parent_there(&self, read: &Reader<'_>) -> Result<Option<Option<String>>, Error> {
+        let Some(parent) = &self.parent else { return Ok(Some(None)) };
+        let entry = |id: &str| Ok::<_, Error>(read.get::<HistoryEntry>(id)?.map(|row| row.entry.change));
+        let Some(Change::Comment { remote, reply_to, .. }) = entry(parent)? else { return Ok(None) };
+        let remote = match reply_to {
+            Some(ReplyTo::Remote(id)) => return Ok(Some(Some(id))),
+            Some(ReplyTo::Entry(root)) => match entry(&HistoryEntry::key(self.task, root))? {
+                Some(Change::Comment { remote, .. }) => remote,
+                _ => None,
+            },
+            None => remote,
+        };
+        Ok(remote.and_then(|remote| remote.id).map(Some))
+    }
+
     /// Linear requires v4 format. Hash the effect ID in the queued namespace
     /// and set the format bits without introducing new randomness.
     pub fn remote_id(&self, effect: &Effect) -> uuid::Uuid {
@@ -742,7 +763,8 @@ pub(crate) fn resolve_new_host(
 /// Queues a comment that goes to Linear: the operator's own do, and so do a bot's or agent's that the
 /// operator asked to have posted. A private one never does, whoever wrote it, nor do its images.
 pub(crate) fn queue_comment(tx: &mut Tx<'_>, task: &Task, entry: &HistoryEntry) -> Result<(), Refused> {
-    let (Some(remote), Change::Comment { text, for_operator, private, .. }) = (remote(task), &entry.entry.change)
+    let (Some(remote), Change::Comment { text, for_operator, private, reply_to, .. }) =
+        (remote(task), &entry.entry.change)
     else {
         return Ok(());
     };
@@ -755,6 +777,10 @@ pub(crate) fn queue_comment(tx: &mut Tx<'_>, task: &Task, entry: &HistoryEntry) 
         issue: remote.id.clone().unwrap_or_default(),
         entry: entry.id(),
         body: text.clone(),
+        parent: match reply_to {
+            Some(ReplyTo::Entry(root)) => Some(HistoryEntry::key(task.id, *root)),
+            _ => None,
+        },
         namespace: uuid::Uuid::new_v4(),
     };
     tx.effect(LINEAR, "comment.create", json!(effect));
@@ -951,7 +977,7 @@ fn ticket(read: &Reader<'_>, id: TaskId) -> Result<Task, Refused> {
 fn edit_comment(tx: &mut Tx<'_>, id: TaskId, n: u64, body: &str) -> Result<(), Refused> {
     let task = ticket(&tx.read(), id)?;
     require_connection(&tx.read(), &task)?;
-    let key = format!("{}.{n:08}", id.key());
+    let key = HistoryEntry::key(id, n);
     let mut entry = tx
         .read()
         .get::<HistoryEntry>(&key)

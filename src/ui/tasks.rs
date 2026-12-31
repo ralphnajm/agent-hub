@@ -690,8 +690,9 @@ impl WorkspaceView {
         };
         // Hub's own prompt says where the scratch pad is.
         let scratch = (kind != AgentKind::Hub).then(|| self.store.scratch_dir(&thread.repo, &thread.id));
-        let message = sync::task_message(self.tasks.tasks(), id, &files, &self.tasks.history(id), scratch.as_deref())
-            .ok_or_else(|| format!("There's no task {id}"))?;
+        let message =
+            sync::task_message(self.tasks.tasks(), id, &files, &self.tasks.history_rows(id), scratch.as_deref())
+                .ok_or_else(|| format!("There's no task {id}"))?;
         let thread_agent = existing.as_ref().and_then(|runner| runner.read(cx).routing_agent(cx));
         // A ticket that starts afresh is who takes over's, as its history says.
         if taken_over && existing.is_none() && task.is_open() && task.takes_agent() {
@@ -1003,8 +1004,8 @@ impl task_tools::TaskBase for Base<'_, '_> {
         self.view.apply_task(role, op, self.cx).map_err(|err| err.to_string())
     }
 
-    fn history(&self, id: TaskId) -> Vec<ar_tasks::history::Entry> {
-        self.view.tasks.history(id)
+    fn history(&self, id: TaskId) -> Vec<ar_tasks::data::HistoryEntry> {
+        self.view.tasks.history_rows(id)
     }
 
     fn files(&self) -> FileStore {

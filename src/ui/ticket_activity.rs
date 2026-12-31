@@ -2,8 +2,11 @@
 //! shows in full where it was recorded, and each pull request has a line where it was opened or
 //! linked. Only what's shown: the entries stay as they're stored, and as `task_get` answers them.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use ar_tasks::data::HistoryEntry;
 use ar_tasks::history::{Cause, Change, Field};
+use ar_tasks::replies::root;
 use ar_tasks::{Actor, PullRequest, Status, Task};
 
 /// Entries this many seconds apart can be of one action.
@@ -50,6 +53,25 @@ impl How {
             Self::Linked => "linked",
         }
     }
+}
+
+/// A ticket's `history` without the replies whose comment is in it, and those by that comment, oldest first: they
+/// show under it, wherever they fall in the history.
+pub fn threads(history: Vec<HistoryEntry>) -> (Vec<HistoryEntry>, BTreeMap<u64, Vec<HistoryEntry>>) {
+    let first: BTreeSet<u64> = history.iter().filter(|row| root(row) == Some(row.n)).map(|row| row.n).collect();
+    let mut replies: BTreeMap<u64, Vec<HistoryEntry>> = BTreeMap::new();
+    let mut rest = Vec::new();
+    for row in history {
+        match root(&row).filter(|to| *to != row.n && first.contains(to)) {
+            Some(to) => replies.entry(to).or_default().push(row),
+            None => rest.push(row),
+        }
+    }
+    // Pulled ones come in any order.
+    for replies in replies.values_mut() {
+        replies.sort_by_key(|row| row.entry.at);
+    }
+    (rest, replies)
 }
 
 /// The activity of `task`, oldest first, from its `history` and its pull requests `reviews`.
@@ -231,7 +253,7 @@ mod tests {
 
         fn ask_review(&mut self, title: &str, at: i64) -> &mut Self {
             let review = NewPullRequest { title: title.into(), ticket: Some(TICKET), ..NewPullRequest::default() };
-            self.op(&agent(), Op::RequestReview { review, texts: std::collections::BTreeMap::new() }, at)
+            self.op(&agent(), Op::RequestReview { review, texts: BTreeMap::new() }, at)
         }
 
         /// The activity, a word or a few for each line.
@@ -257,6 +279,27 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    #[test]
+    fn replies_go_with_their_comment_oldest_first_and_leave_the_rest_as_it_was() {
+        let mut told = Told::new();
+        told.comment("Which way?", 100).comment("Another", 150).start(200);
+        let reply = |to: u64, text: &str| Op::Reply { to, op: Box::new(Op::Comment { id: TICKET, text: text.into() }) };
+        // The later one first, as a pull can bring them, and one to a comment that isn't here.
+        told.op(&agent(), reply(1, "Right"), 400).op(&agent(), reply(1, "Left"), 300);
+        told.op(&agent(), reply(99, "Alone"), 500);
+        let before = told.history.len();
+        let (rest, replies) = threads(std::mem::take(&mut told.history));
+        let text = |row: &HistoryEntry| match &row.entry.change {
+            Change::Comment { text, .. } => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(replies.keys().collect::<Vec<_>>(), [&1]);
+        assert_eq!(replies[&1].iter().map(text).collect::<Vec<_>>(), ["Left", "Right"]);
+        assert_eq!(rest.len(), before - 2);
+        told.history = rest;
+        assert_eq!(told.said(), ["created the ticket", "commented", "commented", "you started it (4)", "commented"]);
     }
 
     #[test]

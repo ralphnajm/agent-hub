@@ -41,7 +41,7 @@ const TOKEN: &str = "mention:";
 /// The most tickets and reviews the `#` picker offers at once.
 const REFERENCES_SHOWN: usize = 8;
 
-/// The picker of a ticket's comment box or description, while a name (`@`)
+/// The picker of a ticket's comment box, a reply's or the description, while a name (`@`)
 /// or a ticket or review (`#`) is being typed.
 pub struct MentionPicker {
     /// The box it's in.
@@ -59,6 +59,8 @@ pub struct MentionPicker {
 pub enum PickerBox {
     Comment,
     Purpose,
+    /// The reply to a comment, by that comment's number in the ticket's history.
+    Reply(u64),
 }
 
 /// What a picker offers: `@` the parties to mention, `#` the tickets and
@@ -318,6 +320,7 @@ impl WorkspaceView {
         let input = match picker.input {
             PickerBox::Comment => page.comment.clone(),
             PickerBox::Purpose => page.purpose.clone(),
+            PickerBox::Reply(to) => page.replies.get(&to).cloned(),
         };
         let (Some(input), Some(pick)) = (input, picker.found.get(index)) else { return };
         match pick {

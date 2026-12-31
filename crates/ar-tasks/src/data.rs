@@ -41,8 +41,14 @@ pub struct HistoryEntry {
 impl Entity for HistoryEntry {
     const KIND: &'static str = "task_entry";
     fn id(&self) -> String {
-        // Zero-padded, so the ids sort in the task's order.
-        format!("{}.{:08}", self.task.key(), self.n)
+        Self::key(self.task, self.n)
+    }
+}
+
+impl HistoryEntry {
+    /// The id of entry `n` of `task`'s history, zero-padded, so the ids sort in the task's order.
+    pub fn key(task: TaskId, n: u64) -> String {
+        format!("{}.{n:08}", task.key())
     }
 }
 
@@ -175,6 +181,12 @@ pub fn work_by_thread(read: &Reader<'_>) -> Result<HashMap<String, Vec<Option<i6
         work.entry(thread).or_default().push(closed);
     }
     Ok(work)
+}
+
+/// `entries` as the whole history of `task`.
+#[cfg(test)]
+pub(crate) fn rows_of(task: TaskId, entries: &[Entry]) -> Vec<HistoryEntry> {
+    (1..).zip(entries).map(|(n, entry)| HistoryEntry { task, n, entry: entry.clone() }).collect()
 }
 
 /// The history with stable entry numbers for addressing a comment.
@@ -349,7 +361,7 @@ impl Action for TaskAction {
             Op::SetIdle { .. } => "task.set_idle",
             Op::WritePlan { .. } => "task.write_plan",
             Op::DecidePlan { .. } => "task.decide_plan",
-            Op::ForOperator(_) | Op::Private(_) => unreachable!("unwrapped above"),
+            Op::ForOperator(_) | Op::Private(_) | Op::Reply { .. } => unreachable!("unwrapped above"),
         }
     }
 
@@ -366,7 +378,9 @@ fn uploaded_links(tx: &Tx<'_>, tasks: &Tasks, op: &mut Op) -> Result<(), Error> 
     use crate::hosted::files::{linear_text, review_text};
     let read = tx.read();
     match op {
-        Op::ForOperator(inner) | Op::Private(inner) => return uploaded_links(tx, tasks, inner),
+        Op::ForOperator(inner) | Op::Private(inner) | Op::Reply { op: inner, .. } => {
+            return uploaded_links(tx, tasks, inner);
+        }
         Op::Edit { id, edit } => {
             if let (Some(task), Some(text)) = (tasks.get(*id), &mut edit.purpose) {
                 *text = linear_text(&read, task.remote.as_ref(), text)?;
@@ -442,6 +456,10 @@ fn applied_as(
     }
     crate::participants::resolve_people(&mut op, tasks.former());
     crate::asked::resolve(&tx.read(), &tasks, role, &mut op)?;
+    let reply = match crate::replies::resolve(&tx.read(), &tasks, &mut op)? {
+        Ok(reply) => reply,
+        Err(refused) => return Ok(Err(refused)),
+    };
     // Files already uploaded stay linked by their address.
     uploaded_links(tx, &tasks, &mut op).map_err(invalid)?;
     // A ticket made for a host is checked against its connection, and takes its id there.
@@ -516,6 +534,7 @@ fn applied_as(
     if let Some((id, reasons)) = gate_breach {
         tasks.record_gate_breach(id, reasons, tx.now());
     }
+    applied.reply = reply;
     applied.askers = askers(&tx.read(), &tasks, &applied)?;
     write(tx, role, &before, &mut tasks, &applied)?;
     // What the review shows is the git connector's to pin, once it's recorded.
@@ -530,7 +549,7 @@ fn applied_as(
     Ok(Ok((applied, tasks)))
 }
 
-/// Who asked what a comment of the operator's in `applied` replies to, by the history from before it.
+/// Who hears a comment of the operator's in `applied` as the reply to them, by the history from before it.
 fn askers(read: &Reader<'_>, tasks: &Tasks, applied: &Applied) -> Result<Vec<(TaskId, crate::Actor)>, DataRefused> {
     let mut found = Vec::new();
     for id in applied.changed() {
@@ -538,8 +557,9 @@ fn askers(read: &Reader<'_>, tasks: &Tasks, applied: &Applied) -> Result<Vec<(Ta
             *of == id && entry.actor == crate::Actor::Operator && matches!(entry.change, Change::Comment { .. })
         });
         if let Some(task) = tasks.get(id).filter(|_| commented) {
-            let history = history(read, id).map_err(invalid)?;
-            found.extend(crate::asked::on_ticket(task, &history).into_iter().map(|by| (id, by)));
+            let rows = history_rows(read, id).map_err(invalid)?;
+            let thread = applied.reply.as_ref().map(|reply| reply.root);
+            found.extend(crate::asked::on_ticket(task, &rows, thread).into_iter().map(|by| (id, by)));
         }
     }
     Ok(found)

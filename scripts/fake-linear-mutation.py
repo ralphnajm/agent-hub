@@ -21,6 +21,15 @@ def reply(data, status=200):
     print(status, end="")
 
 
+def is_reply(comment):
+    """Whether Linear has the comment as a reply: one sent before, or a recorded one."""
+    marker = state / f"linear-comment-{comment}"
+    if marker.exists():
+        return bool(json.loads(marker.read_text()).get("parentId"))
+    recorded = json.loads((fixtures / "issue_comments_replies.json").read_text())["data"]["comments"]["nodes"]
+    return any(node["id"] == comment and node["parentId"] for node in recorded)
+
+
 def fixture(name, status=200):
     reply(json.loads((fixtures / name).read_text()), status)
 
@@ -42,6 +51,8 @@ if operation == "FileUpload":
         }}}})
 elif mode == "reject":
     fixture("mutation_rejected.json", 403)
+elif mode == "down":
+    reply({}, 503)
 elif mode == "limited":
     print((fixtures / "ratelimited.json").read_text().rstrip())
     print("retry-after:17\n429", end="")
@@ -76,10 +87,14 @@ elif operation == "CommentCreate":
     assert uuid.UUID(comment).version == 4
     marker = state / f"linear-comment-{comment}"
     node = {"id": comment, "url": f"https://linear.app/example/issue/WW-1#comment-{comment}"}
+    parent = fields.get("parentId")
     if marker.exists():
         fixture("comment_duplicate.json", 400)
+    elif parent and is_reply(parent):
+        # A reply names the first comment of its thread, never another reply.
+        fixture("mutation_rejected.json", 400)
     else:
-        marker.write_text(json.dumps({**node, "issue": {"id": fields["issueId"]}}))
+        marker.write_text(json.dumps({**node, "issue": {"id": fields["issueId"]}, "parentId": parent}))
         if mode == "lose-ack":
             print("curl: (28) The fixture lost the acknowledgement", file=sys.stderr)
             sys.exit(28)

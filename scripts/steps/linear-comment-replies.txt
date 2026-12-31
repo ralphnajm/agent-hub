@@ -1,0 +1,84 @@
+# Replies on a Linear ticket: those written in Linear show under their comment, also where they were stored apart
+# before, and the operator's arrives there as a reply to that comment, also to one that's still waiting to be sent.
+# One kept private, or under a bot's comment, never goes.
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+sh printf replies > "$XDG/state/linear-stage"
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 30 entity task remote.key=WW-4 deleted=true
+click Done
+click Tickets
+click All tickets
+click WW-1 Sync the board
+text put it in milestone Document editor
+within 20 text Reply by Grace Hopper
+sql SELECT count(*) FROM entities AS reply JOIN entities AS first ON json_extract(first.body, '$.n') = json_extract(reply.body, '$.change.reply_to') AND json_extract(first.body, '$.task') = json_extract(reply.body, '$.task') WHERE first.kind = 'task_entry' AND reply.kind = 'task_entry' AND json_extract(first.body, '$.change.text') = 'Started on this.' => 2
+settled
+scroll 700 500 20
+settled
+shot pulled
+# The operator's goes to Linear under it.
+click Reply to Grace Hopper
+type The export one, yes.
+text Reply goes to Linear
+settled
+shot writing
+key ctrl+Return
+within 20 sql SELECT state FROM outbox WHERE kind = 'comment.create' => done
+sh grep 'The export one, yes.' "$XDG/state/linear-mutations.jsonl" | grep -q '"parentId": "cm-1"'
+# One to a comment that still waits, as Linear is down for a moment, names it by the id it gets.
+sh printf down > "$XDG/state/linear-send-mode"
+click Leave a comment…
+type And the docs?
+key ctrl+Return
+within 20 sql SELECT count(*) FROM outbox WHERE kind = 'comment.create' AND state != 'done' => 1
+scroll 700 500 20
+settled
+click last Reply to You
+type Later this week.
+key ctrl+Return
+sql SELECT count(*) FROM outbox WHERE kind = 'comment.create' AND state != 'done' => 2
+sh rm "$XDG/state/linear-send-mode"
+within 60 sql SELECT count(*) FROM outbox WHERE kind = 'comment.create' AND state = 'done' => 3
+sh python3 -c "import json,sys; sent={s['variables']['input']['body']: s['variables']['input'] for s in map(json.loads, open(sys.argv[1])) if s['operation'] == 'CommentCreate'}; assert sent['Later this week.']['parentId'] == sent['And the docs?']['id']; assert 'parentId' not in sent['And the docs?']" "$XDG/state/linear-mutations.jsonl"
+# Kept private, it stays.
+click Reply to Grace Hopper
+click Reply goes to Linear
+text Reply stays private
+type Plumage for the bots
+settled
+shot private
+key ctrl+Return
+text Private: only in Agent Hub
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.private') = 1 AND json_extract(body, '$.change.reply_to') IS NOT NULL => 1
+# Under an agent's comment, which stays here, there's no choice.
+click Conversations
+click 835 444
+type look at the board
+key Return
+item OK: look at the board
+sh python3 scripts/mcp-call.py "look at the board" task_comment '{"id":"WW-1","text":"Which plumage, @you?"}'
+sh python3 scripts/mcp-call.py "look at the board" task_get '{"id":"WW-1"}' ' replied to c'
+click Inbox, 1 unread
+click WW-1 Sync the board, unread
+settled
+click Reply to Hub
+disabled Reply stays private
+type The blue plumage.
+key ctrl+Return
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.private') = 1 AND json_extract(body, '$.change.text') = 'The blue plumage.' => 1
+settled
+shot inbox
+# Time for a send that shouldn't happen.
+sh sleep 3
+sql SELECT count(*) FROM outbox WHERE connector = 'linear' AND lower(payload) LIKE '%plumage%' => 0
+sh ! grep -qi plumage "$XDG/state/linear-mutations.jsonl"

@@ -92,7 +92,7 @@ impl WorkspaceView {
         let enabled = self.enabled_kinds();
         let kept = task.threads.planner.clone().filter(|thread| keeps(self.planner_agent(thread, cx), &enabled));
         let files = FileStore::app();
-        let history = self.tasks.history(id);
+        let history = self.tasks.history_rows(id);
         let (thread, message) = if let Some(thread) = kept {
             let text = format!(
                 "{} ({}) is in Planning again. Read what's changed (its comments, and the plan so far: task_get, \

@@ -6,13 +6,15 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
-use gpui_component::{ActiveTheme as _, Sizable as _, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, Size, v_flex};
 
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, space};
 
 /// What a comment's box says while it's empty.
 pub const PLACEHOLDER: &str = "Leave a comment…";
+/// What a reply's says, and the line it opens from.
+pub const REPLY_PLACEHOLDER: &str = "Leave a reply…";
 /// The box's height with one line in it: the insets, the text, a gap and the row of buttons.
 const LEAST: f32 = 88.;
 
@@ -61,6 +63,12 @@ pub fn message_box(id: impl Into<ElementId>, state: BoxState, cx: &App) -> State
 /// The text of the box, starting where the box's inset ends: the widget has an inset of its own.
 pub fn message_text(text: Textarea) -> Div {
     div().flex_grow_1().flex_shrink_0().mx(-WIDGET_INSET.0).my(-WIDGET_INSET.1).child(text.appearance(false).large())
+}
+
+/// The text of a reply inside a comment's card, at the size of what's said there and starting at the inset too.
+pub fn reply_text(text: Textarea) -> Div {
+    let (x, y) = (Size::Medium.input_px(), Size::Medium.input_py());
+    div().flex_shrink_0().mx(-x).my(-y).child(text.appearance(false))
 }
 
 /// The round Send of every message box, the caller's to disable while there's nothing to send.

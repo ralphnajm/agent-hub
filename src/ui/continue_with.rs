@@ -40,7 +40,7 @@ impl WorkspaceView {
         // Hub's own prompt says where the scratch pad is.
         let scratch = (to.agent != AgentKind::Hub).then(|| runner.read(cx).scratch());
         let asks = task.and_then(|id| {
-            let (files, history) = (ar_tasks::FileStore::app(), self.tasks.history(id));
+            let (files, history) = (ar_tasks::FileStore::app(), self.tasks.history_rows(id));
             sync::task_message(self.tasks.tasks(), id, &files, &history, scratch.as_deref())
         });
         let agents = self.agents.clone();

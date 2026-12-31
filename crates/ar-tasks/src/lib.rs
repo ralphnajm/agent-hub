@@ -12,6 +12,7 @@
 //! - [`query`]: finding tasks, the board, what waits on the operator.
 //! - [`history`]: what happened to a task.
 //! - [`mentions`]: the parties a comment mentions, asking them to respond.
+//! - [`replies`]: replies to a ticket's comments, one level deep.
 //! - `asked`: whom the operator's reply goes to, as who asked them something.
 //! - [`people`]: the people tasks are for and watched by.
 //! - [`git_authors`]: who makes commits, by the address in them.
@@ -72,6 +73,7 @@ pub mod pull_request_git;
 pub mod pull_request_threads;
 pub mod query;
 pub mod remote;
+pub mod replies;
 pub mod restored;
 pub mod review_delivery;
 pub mod reviews;

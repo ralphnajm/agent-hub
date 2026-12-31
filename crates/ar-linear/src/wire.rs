@@ -163,6 +163,7 @@ fn comment(node: &Value) -> Option<PulledComment> {
         url: text(&node["url"]),
         author: text(&node["user"]["id"]),
         body: text(&node["body"]).unwrap_or_default(),
+        parent: text(&node["parentId"]),
         created: seconds(&node["createdAt"]).unwrap_or_default(),
     })
 }

@@ -34,6 +34,8 @@ pub enum Editor {
     Purpose(TaskId),
     /// Ticket `id`'s comment box.
     Comment(TaskId),
+    /// The box of ticket `id` for a reply to a comment, by that comment's number in its history.
+    Reply(TaskId, u64),
     /// The box an update of project `id` is written in.
     ProjectUpdate(ProjectId),
 }
@@ -45,6 +47,7 @@ impl Editor {
             Self::NewTask => "new".into(),
             Self::Purpose(id) => format!("{}-description", id.key()),
             Self::Comment(id) => format!("{}-comment", id.key()),
+            Self::Reply(id, to) => files::reply_draft(id, to),
             Self::ProjectUpdate(id) => format!("{}-update", id.key()),
         }
     }
@@ -53,7 +56,7 @@ impl Editor {
     pub fn dirs(self, store: &FileStore) -> Vec<PathBuf> {
         let mut dirs = vec![store.draft_dir(&self.draft())];
         match self {
-            Self::Purpose(id) | Self::Comment(id) => dirs.push(store.task_dir(id)),
+            Self::Purpose(id) | Self::Comment(id) | Self::Reply(id, _) => dirs.push(store.task_dir(id)),
             Self::ProjectUpdate(id) => dirs.push(store.project_dir(id)),
             Self::NewTask => {}
         }
@@ -206,10 +209,14 @@ impl TakesFiles for WorkspaceView {
             // Picking files took the focus, which saved the description: it opens again for them.
             self.start_editing_purpose(id, window, cx);
         }
+        if let Editor::Reply(id, to) = editor {
+            // So may an empty reply's box have closed.
+            self.open_reply(id, to, window, cx);
+        }
         let Some(input) = self.editor_input(editor) else { return };
         let remote = match editor {
             Editor::NewTask => None,
-            Editor::Purpose(id) | Editor::Comment(id) => {
+            Editor::Purpose(id) | Editor::Comment(id) | Editor::Reply(id, _) => {
                 self.tasks.tasks().get(id).and_then(|task| task.remote.as_ref())
             }
             Editor::ProjectUpdate(id) => self
@@ -236,6 +243,7 @@ impl WorkspaceView {
             Editor::NewTask => self.board.new_task.as_ref().map(|form| form.description.clone()),
             Editor::Purpose(id) => self.page(id)?.purpose.clone(),
             Editor::Comment(id) => self.page(id)?.comment.clone(),
+            Editor::Reply(id, to) => self.page(id)?.replies.get(&to).cloned(),
             Editor::ProjectUpdate(id) => self.update_input(id),
         }
     }

@@ -629,7 +629,7 @@ fn those_who_hear_of_a_private_ticket_comment_are_the_same_and_are_told() {
 
     // A worker that starts now reads which were.
     let tasks = hub.read(crate::data::load).unwrap();
-    let history = super::history(hub, &super::task_of(hub, "i-1"));
+    let history = crate::data::rows_of(id, &super::history(hub, &super::task_of(hub, "i-1")));
     let files = crate::FileStore::new(disk.path.with_file_name("files"));
     let first = crate::sync::task_message(&tasks, id, &files, &history, None).unwrap();
     assert_eq!(first.matches(" (private):\n").count(), 3, "{first}");

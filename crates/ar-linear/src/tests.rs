@@ -6,6 +6,7 @@ use ar_data::{Actor, Hub};
 use ar_tasks::connection::ConnectionAction;
 use ar_tasks::data::HistoryEntry;
 use ar_tasks::documents::{self, DocAction, DocId, DocState, Op as DocOp, Place};
+use ar_tasks::history::Change;
 use ar_tasks::hosted::files::HostedFiles;
 use ar_tasks::hosted::linear_edits::LinearEditAction;
 use ar_tasks::hosted::{document_by_remote, open_project_ids, open_remote_ids, project_by_remote};
@@ -270,10 +271,7 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     let names: Vec<_> = people.iter().map(|person| person.name.as_str()).collect();
     assert_eq!(names, ["You", "Codey", "Grace Hopper", "Linus Torvalds"], "the viewer is the operator, not a person");
     let history = hub.read(|read| ar_tasks::data::history(read, one.id)).unwrap();
-    assert_eq!(
-        history.iter().filter(|entry| matches!(entry.change, ar_tasks::history::Change::Comment { .. })).count(),
-        2
-    );
+    assert_eq!(history.iter().filter(|entry| matches!(entry.change, Change::Comment { .. })).count(), 2);
 
     // The projects come next, a page of them and a page of their updates at a time.
     let mut cursor = cursor;
@@ -359,7 +357,7 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
         hub.read(|read| ar_tasks::data::history(read, id))
             .unwrap()
             .iter()
-            .filter(|entry| matches!(entry.change, ar_tasks::history::Change::Comment { .. }))
+            .filter(|entry| matches!(entry.change, Change::Comment { .. }))
             .count()
     };
     assert_eq!((said(one.id), said(task(&hub, "iss-3").unwrap().id)), (3, 1));
@@ -732,7 +730,7 @@ fn an_issue_with_more_comments_than_a_page_has_them_all() {
         .read(|read| ar_tasks::data::history(read, one.id))
         .unwrap()
         .iter()
-        .filter(|entry| matches!(entry.change, ar_tasks::history::Change::Comment { .. }))
+        .filter(|entry| matches!(entry.change, Change::Comment { .. }))
         .count();
     assert_eq!(said, 35, "all of them, not the first page");
 }
@@ -1253,6 +1251,123 @@ fn a_private_comments_image_is_never_uploaded_nor_its_words_sent() {
     assert_eq!((sending.count("FileUpload"), sending.puts()), (0, 0));
     let sent = sending.mutations();
     assert!(sent.contains("For everyone") && !sent.contains("Plumage") && !sent.contains("shot.png"), "{sent}");
+}
+
+/// The number of the comment of `sending`'s ticket that says `text`.
+fn said(sending: &Sending, text: &str) -> u64 {
+    let rows = sending.hub.read(|read| ar_tasks::data::history_rows(read, sending.ticket)).unwrap();
+    let says = |row: &&HistoryEntry| matches!(&row.entry.change, Change::Comment { text: said, .. } if said == text);
+    rows.iter().find(says).unwrap().n
+}
+
+/// What was sent as new comments: their text and the comment they reply to.
+fn sent_comments(sending: &Sending) -> Vec<(String, Option<String>)> {
+    let lines = sending.mutations();
+    let sent = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    sent.filter(|sent| sent["operation"] == "CommentCreate")
+        .map(|sent| {
+            let input = &sent["variables"]["input"];
+            (input["body"].as_str().unwrap().to_owned(), input["parentId"].as_str().map(str::to_owned))
+        })
+        .collect()
+}
+
+#[test]
+fn a_reply_goes_under_the_first_comment_of_its_thread_though_an_answer_was_lost() {
+    let sending = Sending::new(b"png");
+    let id = sending.ticket;
+    let reply = |to: u64, text: &str| Op::Reply { to, op: Box::new(Op::Comment { id, text: text.into() }) };
+    // To one pulled, to that reply, and to one that's still to be sent itself.
+    sending.say(reply(said(&sending, "Started on this."), "Which branch?"));
+    sending.say(reply(said(&sending, "Which branch?"), "The export one?"));
+    sending.say(Op::Comment { id, text: "And the docs?".into() });
+    sending.say(reply(said(&sending, "And the docs?"), "Later"));
+    sending.mode("lose-ack");
+    let engine = sending.start();
+    let until = Instant::now() + Duration::from_secs(20);
+    while sent_comments(&sending).is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    sending.mode("");
+    assert_eq!(sending.drained().len(), 0);
+    engine.shutdown();
+    let mut sent = sent_comments(&sending);
+    sent.dedup();
+    let row = sending.hub.read(|read| ar_tasks::data::history_rows(read, id)).unwrap();
+    let docs = row.iter().find_map(|row| match &row.entry.change {
+        Change::Comment { text, remote, .. } if text == "And the docs?" => remote.as_ref()?.id.clone(),
+        _ => None,
+    });
+    assert!(docs.is_some());
+    let under = |text: &str, parent: Option<String>| (text.to_owned(), parent);
+    assert_eq!(
+        sent,
+        [
+            under("Which branch?", Some("cm-1".into())),
+            under("The export one?", Some("cm-1".into())),
+            under("And the docs?", None),
+            under("Later", docs),
+        ]
+    );
+}
+
+#[test]
+fn a_reply_to_a_comment_linear_refused_waits_with_the_reason_and_never_goes_loose() {
+    let sending = Sending::new(b"png");
+    let id = sending.ticket;
+    sending.say(Op::Comment { id, text: "First".into() });
+    sending.say(Op::Reply { to: said(&sending, "First"), op: Box::new(Op::Comment { id, text: "Second".into() }) });
+    sending.mode("reject");
+    let engine = sending.start();
+    let left = sending.drained();
+    assert_eq!(left.len(), 2);
+    assert_eq!(left[1].error.as_deref(), Some("The comment it replies to isn't in Linear"));
+    // Once the first is there, so is what the second needs.
+    sending.mode("");
+    for row in &left {
+        sending.hub.apply(&Actor::Operator, &LinearEditAction::Retry { id: row.effect.id.clone() }).unwrap();
+        assert!(sending.drained().iter().all(|left| left.effect.id != row.effect.id));
+    }
+    engine.shutdown();
+    let sent = sent_comments(&sending);
+    assert!(sent.iter().all(|(text, parent)| parent.is_some() == (text == "Second")), "{sent:?}");
+    assert_eq!(sent.last().unwrap().0, "Second");
+}
+
+#[test]
+fn replies_are_read_with_their_comment_and_an_older_cursor_reads_them_once_without_news() {
+    let page = wire::comments(&data("issue_comments_replies.json"));
+    let parents: Vec<_> = page.comments.iter().map(|said| said.parent.as_deref()).collect();
+    assert_eq!(parents, [Some("cm-1"), Some("cm-1"), None, None]);
+
+    // Stored flat, as they were before replies were read.
+    let dir = tempfile::tempdir().unwrap();
+    let hub = connected();
+    let done = imported(dir.path(), &hub, &linear(dir.path(), ""));
+    let id = task(&hub, "iss-1").unwrap().id;
+    let mut flat = page.comments;
+    for said in &mut flat {
+        said.parent = None;
+    }
+    let mut pulled = Pulled::new(Host::Linear);
+    pulled.comments = flat;
+    hub.apply(&Actor::Connector { name: "linear".into() }, &HostedAction::store(pulled)).unwrap();
+    let replies = || {
+        let rows = hub.read(|read| ar_tasks::data::history_rows(read, id)).unwrap();
+        let replied = rows.iter().filter(|row| ar_tasks::replies::root(row).is_some_and(|root| root != row.n));
+        (rows.len(), replied.count())
+    };
+    let (count, none) = replies();
+    assert_eq!(none, 0);
+    let news = || hub.read(ar_tasks::inbox::load).unwrap().entries.len();
+    let before = news();
+    let http = linear(dir.path(), "replies");
+    let mut cursor = Cursor { issue_fields: ISSUE_FIELDS_VERSION - 1, ..done };
+    for step in 0..12 {
+        cursor = pull(&hub, &http, cursor, NOW + 10 + step, Vec::new()).unwrap();
+    }
+    assert!(cursor.import.is_none() && cursor.issue_fields == ISSUE_FIELDS_VERSION);
+    assert_eq!((replies(), news()), ((count, 2), before));
 }
 
 #[test]

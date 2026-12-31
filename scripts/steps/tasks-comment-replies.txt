@@ -1,0 +1,64 @@
+# A comment on a ticket is replied to on its own card: the line at its end opens the box in place, whose draft
+# survives a restart, and an empty box closes when it's left. The reply reaches whoever wrote in the thread, though
+# they weren't mentioned; a bot replies with the tool, by the comment's id, and the inbox opens on its reply.
+# setup: for bot in hubie:Hubie:b genie:Genie:c; do IFS=: read -r id name n <<< "$bot"; mkdir -p "$XDG/data/agent-hub/bots/$id/memory"; printf '{"version":3,"id":"%s","name":"%s","agent":"hub","access":"all","thread":"19d0000000%s-1-0","created":0}' "$id" "$name" "$n" > "$XDG/data/agent-hub/bots/$id/bot.json"; printf 'Plan.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/$id" "19d0000000$n-1-0" "$name chat"; done
+click Conversations
+click Genie
+text Message Genie
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Export the board as CSV", "purpose": "One row per ticket, subtasks after their parent.", "assignee": "bot:hubie"}' AH-1
+sh python3 scripts/mcp-call.py "Genie chat" task_comment '{"id": "t1", "text": "The invoices go to Germany, so commas or semicolons matter."}'
+sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t1", "text": "Started on the columns."}'
+sh python3 scripts/mcp-call.py "Hubie chat" task_get '{"id": "t1"}' 'c2 bot:genie commented: The invoices'
+click Tickets
+click All tickets
+click AH-1 Export the board as CSV
+text Reply to Genie
+settled
+shot before
+# Opened and left empty, it closes, and the click that leaves it still does what it's on.
+click Reply to Genie
+text Attach files
+settled
+shot empty-box
+click Reply to Hubie
+text Reply to Genie
+notext Reply to Hubie
+key Escape
+text Reply to Hubie
+click Reply to Genie
+type Semicolons,
+within 5 sql SELECT json_extract(body, '$.value.replies."1"."2".text') FROM entities WHERE kind = 'ui_state' AND id = 'board_drafts' => Semicolons,
+settled
+shot writing
+# Its draft is its own, and is there after a restart.
+restart
+text Reply to Hubie
+notext Reply to Genie
+settled
+click 600 411          # in the text
+key ctrl+End
+type  please.
+key ctrl+Return
+text Reply by You
+text Reply to Genie
+sql SELECT json_extract(body, '$.change.reply_to') FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.text') = 'Semicolons, please.' => 2
+sql SELECT json_extract(body, '$.value.replies') IS NULL FROM entities WHERE kind = 'ui_state' AND id = 'board_drafts' => 1
+settled
+shot replied
+# Genie hears it as the reply to its comment, the owner as a comment, once each.
+within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000c-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%The operator replied to your comment c2 ("The invoices go to Germany, so commas or semicolons matter.") on AH-1 (Export the board as CSV): Semicolons, please.%Answer there with task_comment (reply_to c2)%' => 1
+within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%Comment on AH-1 from the operator, in reply to c2 by the bot genie%Semicolons, please.%' => 1
+sql SELECT count(*) FROM sequences WHERE json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%Semicolons, please.%' => 2
+# Genie answers there, a reply to a reply among them, and the inbox opens on it.
+click Conversations
+sh python3 scripts/mcp-call.py "Genie chat" task_get '{"id": "t1"}' 'the operator replied to c2: Semicolons, please.'
+sql SELECT json_extract(body, '$.n') FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.text') = 'Semicolons, please.' => 4
+sh python3 scripts/mcp-call.py "Genie chat" task_comment '{"id": "t1", "reply_to": "c4", "text": "Then the decimals take commas."}'
+sql SELECT json_extract(body, '$.change.reply_to') FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.text') = 'Then the decimals take commas.' => 2
+click Inbox, 1 unread
+click AH-1 Export the board as CSV, unread
+text Reply by Genie
+settled
+shot inbox

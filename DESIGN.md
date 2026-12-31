@@ -263,7 +263,10 @@ icon stands only where no particular bot is meant.
   activity. Delete is in the "…" menu, and the key is copied in the path.
 - **Ticket activity**: a line is who, what and when, with the day and time on hover. What one action wrote is one line:
   "started it" opens onto the rest, and a pull request's line says it moved the ticket. The newest outcome is a card like
-  a comment, by whoever recorded it.
+  a comment, by whoever recorded it. A comment's replies are on its card, oldest first, a hairline between them, and the
+  card ends with a quiet "Leave a reply…" line. A click opens the box in place: the text starts where the line's words
+  were, with the message box's row under it, and the card's edge is the accent while it has the keyboard. Left empty, it
+  closes.
 - **Lists and boards don't say what their group says.** A ticket under a status, priority, assignee or project doesn't
   repeat it, nor do those in Triage say they have no status yet. A missing value is blank, not "None", and a count of
   none isn't there. Neither has a search field: Ctrl+F and / open the global search on its tickets, while filters stay.

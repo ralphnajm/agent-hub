@@ -219,6 +219,7 @@ pub fn upgrade_blocked(task: &mut Value, history: &[Entry]) -> Option<Entry> {
             text: format!("Blocked: {reason}"),
             for_operator: false,
             private: false,
+            reply_to: None,
         },
     })
 }

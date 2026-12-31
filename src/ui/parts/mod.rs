@@ -13,7 +13,9 @@ mod sidebar;
 mod state;
 mod tabs;
 
-pub use message_box::{BoxState, PLACEHOLDER, message_box, message_text, send_button, send_keys};
+pub use message_box::{
+    BoxState, PLACEHOLDER, REPLY_PLACEHOLDER, message_box, message_text, reply_text, send_button, send_keys,
+};
 pub use properties::{
     fact, fact_name, facts, named, preview_fact, property_column, property_list, property_row, property_row_of,
     property_section,

@@ -30,7 +30,7 @@ use serde_json::Value;
 use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 
 use crate::PullRequestHost;
-use crate::history::{Cause, Change, Entry, Field, PlanEvent};
+use crate::history::{Cause, Change, Entry, Field, PlanEvent, ReplyTo};
 use crate::labels::{Label, LabelId};
 use crate::milestones::MilestoneId;
 use crate::model::{
@@ -207,6 +207,13 @@ pub enum Op {
     CommentForOperator {
         id: TaskId,
         text: String,
+    },
+    /// A comment (`op`: [`Op::Comment`], [`Op::CommentForOperator`] or [`Op::AddFiles`] with one, or one of
+    /// them in [`Op::Private`]) that answers comment `to` of the ticket's history. Applied in the data layer
+    /// it goes to the first comment of `to`'s thread, and is private in a private one ([`crate::replies`]).
+    Reply {
+        to: u64,
+        op: Box<Self>,
     },
     /// Start or stop the acting bot or thread's subscription.
     SetWatch {
@@ -392,10 +399,11 @@ pub enum Op {
 }
 
 impl Op {
-    /// The op itself, without what says it goes to the host as the operator, or that it stays here.
+    /// The op itself, without what says it goes to the host as the operator, that it stays here, or what it
+    /// replies to.
     pub fn unwrapped(&self) -> &Self {
         match self {
-            Self::ForOperator(op) | Self::Private(op) => op.unwrapped(),
+            Self::ForOperator(op) | Self::Private(op) | Self::Reply { op, .. } => op.unwrapped(),
             op => op,
         }
     }
@@ -403,7 +411,7 @@ impl Op {
     /// [`Self::unwrapped`], to change.
     pub(crate) fn unwrapped_mut(&mut self) -> &mut Self {
         match self {
-            Self::ForOperator(op) | Self::Private(op) => op.unwrapped_mut(),
+            Self::ForOperator(op) | Self::Private(op) | Self::Reply { op, .. } => op.unwrapped_mut(),
             op => op,
         }
     }
@@ -411,7 +419,7 @@ impl Op {
     /// The task the op is about; none for a new one, or one on a review.
     pub fn task(&self) -> Option<TaskId> {
         match self {
-            Self::ForOperator(op) | Self::Private(op) => op.task(),
+            Self::ForOperator(op) | Self::Private(op) | Self::Reply { op, .. } => op.task(),
             Self::Create(_)
             | Self::RequestReview { .. }
             | Self::ReviewComment { .. }
@@ -456,7 +464,7 @@ impl Op {
     /// The review the op is about, if it's about one already there.
     pub fn review(&self) -> Option<PullRequestId> {
         match self {
-            Self::ForOperator(op) | Self::Private(op) => op.review(),
+            Self::ForOperator(op) | Self::Private(op) | Self::Reply { op, .. } => op.review(),
             Self::ReviewComment { id, .. }
             | Self::EditReview { id, .. }
             | Self::EditReviewComment { id, .. }
@@ -477,6 +485,23 @@ struct ReviewAnchor {
     path: Option<String>,
     lines: Option<LineRange>,
     code: Option<String>,
+}
+
+fn only_comments_reply() -> Refused {
+    Refused::Invalid("Only a comment can reply to another".into())
+}
+
+/// `op`, if it's what a reply can be: a comment, with its files or without, private or not.
+fn replying(op: Box<Op>) -> Result<Box<Op>, Refused> {
+    let said = match &*op {
+        Op::Private(inner) => inner,
+        _ => &op,
+    };
+    match **said {
+        Op::Comment { .. } | Op::CommentForOperator { .. } => Ok(op),
+        Op::AddFiles { comment: Some(ref text), .. } if !text.trim().is_empty() => Ok(op),
+        _ => Err(only_comments_reply()),
+    }
 }
 
 /// Why nobody posts a reply for the operator in a thread that's only here.
@@ -532,9 +557,12 @@ pub struct Applied {
     pub reviews: Vec<(PullRequestId, Actor, PullRequestNews)>,
     /// Blocked tasks a comment answered, by whom: their owners hear it.
     pub answered: Vec<(TaskId, Party)>,
-    /// Who asked the operator something on a task they commented on now: they hear the reply. Found in the
+    /// Who asked the operator something on a task they commented on now, or wrote in the thread they replied in:
+    /// they hear the reply. Found in the
     /// task's history ([`crate::data`]).
     pub askers: Vec<(TaskId, Actor)>,
+    /// The thread its comment replied in, if it's a reply.
+    pub reply: Option<crate::replies::Thread>,
 }
 
 impl Applied {
@@ -1101,8 +1129,13 @@ impl Tasks {
         thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<Applied, Refused> {
         let op = permissions::admit(self, role, op)?;
+        let (op, reply_to) = match op {
+            Op::Reply { to, op } => (*replying(op)?, Some(ReplyTo::Entry(to))),
+            op => (op, None),
+        };
         let (for_operator, private) = (matches!(op, Op::ForOperator(_)), matches!(op, Op::Private(_)));
-        let mut run = Run { tasks: self, actor: role.actor(), now, for_operator, private, applied: Applied::default() };
+        let (actor, applied) = (role.actor(), Applied::default());
+        let mut run = Run { tasks: self, actor, now, for_operator, private, reply_to, applied };
         run.op(op, default_model, thread_meta)?;
         Ok(run.applied)
     }
@@ -1116,6 +1149,8 @@ struct Run<'a> {
     /// Whether the op was wrapped in [`Op::ForOperator`], or in [`Op::Private`].
     for_operator: bool,
     private: bool,
+    /// The comment its own answers, when the op was in [`Op::Reply`].
+    reply_to: Option<ReplyTo>,
     applied: Applied,
 }
 
@@ -1144,6 +1179,7 @@ impl Run<'_> {
                 | Op::EditReviewComment { .. }) => self.op(inner, default_model, thread_meta),
                 _ => Err(Refused::Invalid("Only a comment can be private".into())),
             },
+            Op::Reply { .. } => Err(only_comments_reply()),
             Op::Create(new) => self.create(new),
             Op::RequestReview { review, texts } => self.request_review(review, &texts, &thread_meta),
             Op::AddReviewer { id, party, note } => self.add_reviewer(id, party, note),
@@ -2026,7 +2062,7 @@ impl Run<'_> {
             let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
             self.set(id, Field::Outcome, &from, &outcome);
             let private = self.stays_private(self.tasks.tasks[&id].remote.is_some());
-            self.record(id, Change::Comment { remote: None, text, for_operator: false, private });
+            self.record(id, Change::Comment { remote: None, text, for_operator: false, private, reply_to: None });
         }
         self.move_to(id, Status::Done, Some(cause));
     }
@@ -2476,7 +2512,8 @@ impl Run<'_> {
         let asks: Vec<Party> = mentioned.iter().filter(|party| Some(*party) != own.as_ref()).cloned().collect();
         let hosted = self.tasks.tasks[&id].remote.is_some();
         let private = hosted && (self.private || !crate::hosted::github_edits::sent_to_host(&self.actor, for_operator));
-        self.record(id, Change::Comment { remote: None, text, for_operator, private });
+        let reply_to = self.reply_to.take();
+        self.record(id, Change::Comment { remote: None, text, for_operator, private, reply_to });
         // Whoever comments watches it from then on; what others do on it is news to them.
         if self.actor == Actor::Operator {
             self.task_mut(id).add_watcher_here(Party::operator());

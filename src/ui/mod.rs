@@ -40,6 +40,7 @@ mod marks;
 mod new_task;
 // Keeps the port's options (speed, pause) that nothing sets yet.
 mod app_tools;
+mod comment_threads;
 mod github_sync;
 mod labels;
 mod linear_sync;

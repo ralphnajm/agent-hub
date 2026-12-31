@@ -7,6 +7,7 @@
 //! sidebars, the global search and notifications open afresh ([`WorkspaceView::open_fresh`]).
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -427,8 +428,9 @@ impl WorkspaceView {
                 if !self.pages.tickets.contains_key(&id) {
                     let deleted = self.tasks.tasks().get(id).is_none();
                     let comment = (!deleted).then(|| Self::comment_box(id, window, cx));
+                    let replies = if deleted { BTreeMap::new() } else { Self::drafted_replies(id, window, cx) };
                     let panel = (!deleted).then(|| self.new_ticket_panel(id, cx));
-                    self.pages.tickets.insert(id, TaskPage { panel, comment, ..TaskPage::default() });
+                    self.pages.tickets.insert(id, TaskPage { panel, comment, replies, ..TaskPage::default() });
                     self.follow_work_folder(id, cx);
                     self.refresh_hosted(id, cx);
                 }

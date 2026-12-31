@@ -984,6 +984,19 @@ pub struct BoardDrafts {
     /// The reply being written under what a bot wrote, by its post's number.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub post_replies: BTreeMap<u64, String>,
+    /// The replies being written to comments on tasks, by task number and the comment's in its history.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub replies: BTreeMap<u64, BTreeMap<u64, ReplyDraft>>,
+}
+
+/// A reply being written to a comment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplyDraft {
+    pub text: String,
+    /// It stays in Agent Hub, rather than going to the ticket's host.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// The list view's scroll key.
@@ -1021,10 +1034,11 @@ pub fn read(reader: &Reader<'_>) -> Result<UiState, Error> {
 pub fn forget_tasks(tx: &mut crate::Tx<'_>, tasks: &BTreeSet<u64>) -> Result<(), crate::Refused> {
     let mut state = read(&tx.read()).map_err(sections::refuse)?;
     let drafts = &mut state.board_drafts;
-    let count = |drafts: &BoardDrafts| drafts.comments.len() + drafts.private_comments.len();
+    let count = |drafts: &BoardDrafts| drafts.comments.len() + drafts.private_comments.len() + drafts.replies.len();
     let before = count(drafts);
     drafts.comments.retain(|task, _| !tasks.contains(task));
     drafts.private_comments.retain(|task| !tasks.contains(task));
+    drafts.replies.retain(|task, _| !tasks.contains(task));
     if count(drafts) != before {
         let value = serde_json::to_value(drafts).map_err(|err| crate::Refused::Invalid(err.to_string()))?;
         sections::put::<UiState>(tx, "board_drafts".into(), value);
@@ -1459,6 +1473,7 @@ mod tests {
             comments: [(4, "Looks right".into())].into(),
             post_replies: BTreeMap::from([(3, "By Friday".into())]),
             private_comments: [4].into(),
+            replies: [(4, [(7, ReplyDraft { text: "Left".into(), private: true })].into())].into(),
         };
         let store = open(&path);
         store.update(|state| state.board_drafts = drafts.clone());

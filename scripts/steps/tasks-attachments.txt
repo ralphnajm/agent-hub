@@ -37,12 +37,12 @@ entity task "title=Fix the login page" files.1.name=report.pdf files.1.media_typ
 shot commented
 scroll 700 600 10             # down to the comment
 shot comment
-click 501 686                 # its chip opens the PDF
+click 501 649                 # its chip opens the PDF
 file $REPO/../opened.txt tasks/t1/files/
 file $REPO/../opened.txt /report.pdf
 mark
-click 983 359                 # remove the PDF from the Attachments section
-changed 431 348 640 40
+click 983 322                 # remove the PDF from the Attachments section
+changed 431 311 640 40
 noentity task "title=Fix the login page" files.1.name=report.pdf
 entity task "title=Fix the login page" files.0.media_type=image/png
 nofile data/agent-hub/tasks/t1/files/*/report.pdf

@@ -22,14 +22,16 @@ use ar_store::quoting::quote;
 use ar_store::threads::SCRATCH_PAD;
 
 use crate::PullRequestHost;
+use crate::data::HistoryEntry;
 use crate::files::FileStore;
-use crate::history::{Cause, Change, Entry, Field, PlanEvent};
+use crate::history::{Cause, Change, Entry, Field, PlanEvent, ReplyTo};
 use crate::hosted::files::readable;
 use crate::model::{Actor, Assignee, Priority, PullRequestChange, Status, Task, TaskId, ThreadRef, Verdict};
 use crate::outside::{self, is_outside};
 use crate::plan::PlanVersion;
 use crate::pull_request::{PullRequestId, PullRequestNews};
 use crate::remote::Host;
+use crate::replies::Thread;
 use crate::tasks::{Applied, Op, Tasks};
 
 /// Where a thread stands, as the app follows it.
@@ -322,14 +324,19 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     .collect();
                 let note = task.remote.as_ref().filter(|_| *private).map(|remote| private_note(remote.host));
                 let said = with_note(crate::mentions::plain(text), note, "\n\n");
-                let text = format!("Comment on {} from {}: {said}", task.known_key(), actor_name(&entry.actor));
-                // Whoever asked the operator hears the reply, if nothing else tells them.
+                let reply = applied.reply.as_ref();
+                let text = |to: &Actor| {
+                    let on = in_reply(reply, to);
+                    format!("Comment on {} from {}{on}: {said}", task.known_key(), actor_name(&entry.actor))
+                };
+                // Whoever asked the operator, or wrote in the thread they replied in, hears it if nothing else
+                // tells them.
                 let askers = || {
                     let askers = applied.askers.iter().filter(|(of, _)| of == id && entry.actor == Actor::Operator);
                     askers.map(|(_, by)| by)
                 };
                 if answered(applied, *id, &entry.actor) {
-                    effects.extend(answer(task, &entry.actor, &said, by_executor));
+                    effects.extend(answer(task, &entry.actor, &said, reply, by_executor));
                     let mut told = vec![owner(task), Actor::Operator];
                     let working = if task.unblocks_to == Some(Status::Planning) {
                         &task.threads.planner
@@ -339,7 +346,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     told.extend(working.as_ref().map(agent_of));
                     for to in mentioned.iter().filter(|to| !told.contains(to)) {
                         if let Actor::Bot { id } = to {
-                            let text = asked_notice(task, id, &entry.actor, &said);
+                            let text = asked_notice(task, id, &entry.actor, &said, reply);
                             effects.push(Effect::BotComment { task: task.id, id: id.clone(), text });
                         }
                     }
@@ -347,9 +354,14 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     let watching: Vec<Actor> =
                         party_watchers(task, &entry.actor).into_iter().filter(|to| !told.contains(to)).collect();
                     told.extend(watching.iter().cloned());
-                    tell(&mut effects, task.id, watching, &text, About::Comment);
-                    let asked = askers().filter(|by| !told.contains(by)).cloned();
-                    tell(&mut effects, task.id, asked, &reply_notice(task, &said, true), About::Comment);
+                    for to in watching {
+                        let text = text(&to);
+                        tell(&mut effects, task.id, [to], &text, About::Comment);
+                    }
+                    for by in askers().filter(|by| !told.contains(by)) {
+                        let text = reply_notice(task, by, &said, reply, true);
+                        tell(&mut effects, task.id, [by.clone()], &text, About::Comment);
+                    }
                     continue;
                 }
                 let from_operator = entry.actor == Actor::Operator;
@@ -360,16 +372,18 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 let heard_by = if task.in_plan_flow() { task.threads.planner.clone() } else { executing };
                 let worker = heard_by.as_ref().filter(|_| from_owner).map(agent_of);
                 if let Some(thread) = heard_by.filter(|_| from_owner) {
+                    let text = text(&agent_of(&thread));
                     effects.push(if task.status == Status::InReview {
-                        let text = format!("{text}\n\n{}", in_review_hint(&task.known_key()));
+                        let text = format!("{text}\n\n{}", in_review_hint(&task.known_key(), reply));
                         Effect::AnswerComment { task: task.id, thread, text }
                     } else {
-                        Effect::Deliver { task: task.id, thread, text: text.clone() }
+                        let text = with_note(text, reply.map(answer_there), "\n\n");
+                        Effect::Deliver { task: task.id, thread, text }
                     });
                 }
                 for to in &mentioned {
                     if let Actor::Bot { id } = to {
-                        let text = asked_notice(task, id, &entry.actor, &said);
+                        let text = asked_notice(task, id, &entry.actor, &said, reply);
                         effects.push(Effect::BotComment { task: task.id, id: id.clone(), text });
                     }
                 }
@@ -377,9 +391,14 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 let asked = askers()
                     .filter(|by| !recipients.contains(by) && !mentioned.contains(by) && worker.as_ref() != Some(*by));
                 let asked: Vec<Actor> = asked.cloned().collect();
-                let recipients = recipients.into_iter().filter(|to| !mentioned.contains(to));
-                tell(&mut effects, task.id, recipients, &text, About::Comment);
-                tell(&mut effects, task.id, asked, &reply_notice(task, &said, false), About::Comment);
+                for to in recipients.into_iter().filter(|to| !mentioned.contains(to)) {
+                    let text = text(&to);
+                    tell(&mut effects, task.id, [to], &text, About::Comment);
+                }
+                for by in asked {
+                    let text = reply_notice(task, &by, &said, reply, false);
+                    tell(&mut effects, task.id, [by], &text, About::Comment);
+                }
             }
             Change::Plan { version, event } => effects.extend(plan_effects(tasks, task, *version, event, &entry.actor)),
             _ => {}
@@ -829,11 +848,27 @@ pub(crate) fn owner(task: &Task) -> Actor {
     task.works_for().actor().unwrap_or(Actor::Operator)
 }
 
-/// Who hears the answer `said` by `actor` to `task`, which stays blocked
+/// What a comment is in `reply` to, as `to` is told of it after who wrote it; nothing for one that's no reply.
+fn in_reply(reply: Option<&Thread>, to: &Actor) -> String {
+    reply.map_or_default(|thread| format!(", in reply to {}", thread.told(to, actor_name)))
+}
+
+/// How whoever hears of a reply in `thread` answers it there.
+fn answer_there(thread: &Thread) -> String {
+    let name = crate::replies::name(thread.root);
+    format!("Answer there with task_comment (reply_to {name}), if it needs an answer.")
+}
+
+/// Where a hint to use `task_comment` answers in the thread of `reply`, if it's one.
+fn reply_to(reply: Option<&Thread>) -> String {
+    reply.map_or_default(|thread| format!(" (reply_to {})", crate::replies::name(thread.root)))
+}
+
+/// Who hears the answer `said` by `actor` to `task`, in `reply` to a comment or not, which stays blocked
 /// for its owner to move on: the thread working on it (unless it's the one
 /// that answered), which goes on with it, and its owner, but the one who
 /// answered.
-fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effect> {
+fn answer(task: &Task, actor: &Actor, said: &str, reply: Option<&Thread>, by_executor: bool) -> Vec<Effect> {
     let who = capitalised(&actor_name(actor));
     let name = format!("{} ({})", task.known_key(), task.told_title());
     let back = task.unblocks_to.unwrap_or(Status::ToDo).label().to_lowercase();
@@ -843,15 +878,16 @@ fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effe
     let worker =
         if planning { task.threads.planner.clone() } else { task.threads.executing.clone() }.filter(|_| !by_executor);
     if let Some(thread) = worker.clone() {
+        let on = in_reply(reply, &agent_of(&thread));
         let text = if planning {
             format!(
-                "{who} answered on {name}, whose plan waits on them: {said}\n\nWrite the next version of the plan \
+                "{who} answered on {name}, whose plan waits on them{on}: {said}\n\nWrite the next version of the plan \
                  with task_plan (plan), then end your turn: {} blocks on them again.",
                 task.known_key()
             )
         } else {
             format!(
-                "{who} answered on {name}, which is blocked waiting on them: {said}\n\n{} stays blocked until you \
+                "{who} answered on {name}, which is blocked waiting on them{on}: {said}\n\n{} stays blocked until you \
                  move it: when you can go on, move it back to {back} with task_update and go on with it; if you need \
                  more, ask again in a comment that mentions them.",
                 task.known_key()
@@ -869,7 +905,8 @@ fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effe
         } else {
             "It stays blocked until it's moved: move it back with task_update when it can go on."
         };
-        let text = format!("{who} answered on {name}, which is blocked waiting on them: {said}\n\n{next}");
+        let on = in_reply(reply, &to);
+        let text = format!("{who} answered on {name}, which is blocked waiting on them{on}: {said}\n\n{next}");
         effects.push(Effect::Notify { task: task.id, to, text });
     }
     effects
@@ -878,39 +915,50 @@ fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effe
 /// What the bot `bot` hears of `actor`'s comment `said` on `task`, which
 /// mentions it: it's asked to respond, and when the task is blocked waiting
 /// on it, that its owner hears its answer.
-fn asked_notice(task: &Task, bot: &str, actor: &Actor, said: &str) -> String {
+fn asked_notice(task: &Task, bot: &str, actor: &Actor, said: &str, reply: Option<&Thread>) -> String {
+    let (on, there) = (in_reply(reply, &Actor::Bot { id: bot.to_owned() }), reply_to(reply));
     let who = capitalised(&actor_name(actor));
     let name = format!("{} ({})", task.known_key(), task.told_title());
     if task.waiting_on().iter().any(|party| matches!(party, crate::model::Party::Bot { id } if id == bot)) {
         format!(
-            "{name} is blocked waiting on you. {who} asked: {said}\n\nAnswer with task_comment on {}: its owner \
+            "{name} is blocked waiting on you. {who} asked{on}: {said}\n\nAnswer with task_comment on {}{there}: its owner \
              hears your answer and moves it on, or move it back yourself with task_update if your answer settles it.",
             task.known_key()
         )
     } else {
         format!(
-            "{who} mentioned you on {name}: {said}\n\nRespond with task_comment on {} if it asks you something.",
+            "{who} mentioned you on {name}{on}: {said}\n\nRespond with task_comment on {}{there} if it asks you something.",
             task.known_key()
         )
     }
 }
 
-/// What whoever asked the operator something on `task` hears of their reply `said`; `blocked` when that's what the
-/// task waited for, which is its owner's to move on.
-fn reply_notice(task: &Task, said: &str, blocked: bool) -> String {
+/// What `to`, who asked the operator something on `task`, hears of their reply `said`, or who wrote in the thread
+/// they replied in (`reply`); `blocked` when that's what the task waited for, which is its owner's to move on.
+fn reply_notice(task: &Task, to: &Actor, said: &str, reply: Option<&Thread>, blocked: bool) -> String {
     let (key, title) = (task.known_key(), task.told_title());
     let next = if blocked && owner(task) != Actor::Operator {
         "Its owner heard it too, and moves it on.".to_owned()
+    } else if let Some(thread) = reply {
+        answer_there(thread)
     } else {
         format!("If you need more, ask on {key} with task_comment, mentioning @you.")
     };
-    format!("The operator replied to what you asked on {key} ({title}): {said}\n\n{next}")
+    match reply {
+        Some(thread) => {
+            let also = if thread.by == *to { "" } else { ", where you wrote too," };
+            let first = thread.told(to, actor_name);
+            format!("The operator replied to {first}{also} on {key} ({title}): {said}\n\n{next}")
+        }
+        None => format!("The operator replied to what you asked on {key} ({title}): {said}\n\n{next}"),
+    }
 }
 
-/// How the agent of a ticket in review goes on after the operator's comment.
-fn in_review_hint(id: &str) -> String {
+/// How the agent of a ticket in review goes on after the operator's comment, in `reply` to another or not.
+fn in_review_hint(id: &str, reply: Option<&Thread>) -> String {
+    let there = reply_to(reply);
     format!(
-        "{id} is in review: answer in its comments with task_comment. If they ask for more, do it and call \
+        "{id} is in review: answer in its comments with task_comment{there}. If they ask for more, do it and call \
          task_complete again; otherwise it stays in review until someone moves it on."
     )
 }
@@ -1076,7 +1124,7 @@ pub fn task_message(
     tasks: &Tasks,
     id: TaskId,
     files: &FileStore,
-    history: &[Entry],
+    history: &[HistoryEntry],
     scratch: Option<&Path>,
 ) -> Option<String> {
     let task = tasks.get(id)?;
@@ -1128,7 +1176,7 @@ fn finishing(party: &Assignee) -> &'static str {
 
 /// The start of what an agent is told of `task`: its title, what to do and the files kept with it; and whether
 /// any of what to do is quoted, as someone else's words.
-fn intro(tasks: &Tasks, task: &Task, files: &FileStore, history: &[Entry], lead: &str) -> (String, bool) {
+fn intro(tasks: &Tasks, task: &Task, files: &FileStore, history: &[HistoryEntry], lead: &str) -> (String, bool) {
     let id = task.id;
     let mut text = format!("{lead} {}: {}", task.known_key(), task.told_title());
     let mut quoted = false;
@@ -1151,7 +1199,7 @@ fn intro(tasks: &Tasks, task: &Task, files: &FileStore, history: &[Entry], lead:
 /// The message a ticket's planner starts with: the ticket as its worker would get it, the
 /// plan so far if there is one, and what the planner is to do. It reads the code and writes
 /// the plan as the ticket's Plan; it doesn't build anything.
-pub fn planner_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Entry]) -> Option<String> {
+pub fn planner_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[HistoryEntry]) -> Option<String> {
     let task = tasks.get(id)?;
     let (mut text, described) = intro(tasks, task, files, history, "Plan for");
     if let Some(version) = tasks.plan(id).and_then(|plan| plan.current().cloned()) {
@@ -1182,19 +1230,20 @@ pub fn planner_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[
 /// How many bytes of comments a task's first message gives at most.
 const COMMENTS_BUDGET: usize = 4_000;
 
-/// The comments in `history`, whoever wrote them (not the automatic entries:
+/// The comments in `history`, each with its id and what it replies to, whoever wrote them (not the automatic entries:
 /// status changes, watchers and the like), oldest first with their authors
 /// and dates, under "## Comments": the newest that fit [`COMMENTS_BUDGET`],
 /// saying how many older ones were left out; and whether any is quoted, as
 /// someone else's words. Their files link by their paths from the task's folder.
-fn comments_brief(tasks: &Tasks, id: TaskId, history: &[Entry], files: &FileStore) -> Option<(String, bool)> {
+fn comments_brief(tasks: &Tasks, id: TaskId, history: &[HistoryEntry], files: &FileStore) -> Option<(String, bool)> {
     let (key, dir, hosted) = (tasks.known_key(id), &files.task_dir(id), tasks.hosted_files());
     let host = tasks.get(id).and_then(|task| task.remote.as_ref()).map(|remote| remote.host);
     let mut any_private = false;
     let comments: Vec<(String, bool)> = history
         .iter()
-        .filter_map(|entry| match &entry.change {
-            Change::Comment { text, private, .. } if !text.trim().is_empty() => {
+        .filter_map(|row| match &row.entry.change {
+            Change::Comment { text, private, reply_to, .. } if !text.trim().is_empty() => {
+                let entry = &row.entry;
                 let text = crate::mentions::plain(&tasks.former().update_mentions(text));
                 let mut said = readable(text.trim(), dir, files, hosted);
                 let outside = is_outside(&entry.actor);
@@ -1204,7 +1253,12 @@ fn comments_brief(tasks: &Tasks, id: TaskId, history: &[Entry], files: &FileStor
                 let who = capitalised(&actor_name(&entry.actor));
                 let mark = if *private && host.is_some() { " (private)" } else { "" };
                 any_private |= !mark.is_empty();
-                Some((format!("{who}, {}{mark}:\n{said}", comment_date(entry.at)), outside))
+                let to = match reply_to {
+                    Some(ReplyTo::Entry(root)) => format!(" replied to {}", crate::replies::name(*root)),
+                    _ => String::new(),
+                };
+                let name = crate::replies::name(row.n);
+                Some((format!("{name} {who}{to}, {}{mark}:\n{said}", comment_date(entry.at)), outside))
             }
             _ => None,
         })
@@ -1397,6 +1451,7 @@ mod tests {
     use ar_agents::AgentKind;
 
     use super::*;
+    use crate::data::rows_of;
     use crate::model::{
         AgentSpec, Assignee, LineComment, LineRange, Party, PullRequestSnapshot, ReviewAnswer, ReviewRequest, Verdict,
     };
@@ -2100,11 +2155,12 @@ mod tests {
         apply(&mut tasks, &Role::Operator, Op::SetStatus { id, status: Status::ToDo, comment: None }, 3);
         let bot = Role::Bot { id: "hubie".into() };
         apply(&mut tasks, &bot, Op::Comment { id, text: "Measure first".into() }, 4);
+        let history = rows_of(id, &history);
         let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history, None).unwrap();
         let (plan, comments) = text.split_once("## Comments").expect(&text);
         assert!(plan.contains("Make it fast.") && plan.contains("## Approved plan\n\n1. Profile"), "{text}");
-        let operator = comments.find("\n\nThe operator, ").expect(&text);
-        let hubie = comments.find("\n\nThe bot hubie, ").expect(&text);
+        let operator = comments.find("\n\nc3 The operator, ").expect(&text);
+        let hubie = comments.find("\n\nc4 The bot hubie, ").expect(&text);
         assert!(operator < hubie, "oldest first: {text}");
         assert!(comments.contains(":\nDo AH-9 too\n\n") && comments.contains(":\nMeasure first\n\n"), "{text}");
         assert!(!comments.contains("To do") && !comments.contains("left out"), "{text}");
@@ -2127,12 +2183,18 @@ mod tests {
         let comment = |actor: &Actor, text: &str| Entry {
             at: 1,
             actor: actor.clone(),
-            change: Change::Comment { remote: None, text: text.into(), for_operator: false, private: false },
+            change: Change::Comment {
+                remote: None,
+                text: text.into(),
+                for_operator: false,
+                private: false,
+                reply_to: None,
+            },
         };
         let files = FileStore::new("/data/tasks");
         let messages = |task: &Task, history: &[Entry]| {
-            let tasks = Tasks::new([task.clone()], 2);
-            [task_message(&tasks, id, &files, history, None), planner_message(&tasks, id, &files, history)]
+            let (tasks, history) = (Tasks::new([task.clone()], 2), rows_of(id, history));
+            [task_message(&tasks, id, &files, &history, None), planner_message(&tasks, id, &files, &history)]
                 .map(Option::unwrap)
         };
         // All the user's: nothing is marked.
@@ -2143,7 +2205,10 @@ mod tests {
         // The user's ticket with a teammate's comment.
         for text in messages(&task, &[comment(&Actor::Operator, "Go on"), comment(&ada, PLANTED)]) {
             assert!(text.contains(&format!("\n\n{PLANTED}\n\n## Comments")), "{text}");
-            assert!(text.contains(":\nGo on\n\nAda, ") && text.contains(&format!(":\n{PLANTED_QUOTED}\n\n")), "{text}");
+            assert!(
+                text.contains(":\nGo on\n\nc2 Ada, ") && text.contains(&format!(":\n{PLANTED_QUOTED}\n\n")),
+                "{text}"
+            );
             assert_eq!(text.matches(ar_store::quoting::NOTE).count(), 1, "{text}");
         }
         // A teammate's ticket: still the work to do.
@@ -2166,14 +2231,16 @@ mod tests {
         let comment = |at: i64, text: String| Entry {
             at,
             actor: Actor::Operator,
-            change: Change::Comment { remote: None, text, for_operator: false, private: false },
+            change: Change::Comment { remote: None, text, for_operator: false, private: false, reply_to: None },
         };
         let history: Vec<Entry> = (0..10).map(|n| comment(n, format!("Note {n}: {}", "x".repeat(900)))).collect();
+        let history = rows_of(id, &history);
         let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history, None).unwrap();
         assert!(text.contains("(6 older comments left out: read them with task_get AH-1.)"), "{text}");
         assert!(!text.contains("Note 5:") && text.contains("Note 6:") && text.contains("Note 9:"), "{text}");
         // One too long on its own is cut, and says so.
         let history = [comment(1, "é".repeat(5_000))];
+        let history = rows_of(id, &history);
         let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history, None).unwrap();
         assert!(text.contains("… (cut short: task_get has the rest)"), "{text}");
         assert!(!text.contains("left out"), "{text}");

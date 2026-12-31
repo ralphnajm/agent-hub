@@ -95,7 +95,7 @@ fn comments_query(operation: &str) -> String {
     format!(
         "query {operation}($filter: CommentFilter, $after: String) {{
   comments(first: {COMMENTS_PER_PAGE}, after: $after, filter: $filter, includeArchived: true) {{
-    nodes {{ id url body createdAt updatedAt user {{ id }} issue {{ id }} }}
+    nodes {{ id url body createdAt updatedAt parentId user {{ id }} issue {{ id }} }}
     pageInfo {{ hasNextPage endCursor }}
   }}
 }}"

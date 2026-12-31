@@ -38,7 +38,7 @@ click 20 430
 notext Image preview
 scroll 700 500 10
 shot comment
-click 587 446
+click 587 400
 text Image preview
 text 2 of 3
 shot preview-comment

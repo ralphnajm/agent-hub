@@ -34,7 +34,7 @@ use ar_data::{Action, Actor as DataActor, Entity, Error, Reader, Refused, Tx};
 
 use crate::connection::{Connection, ProjectStatusDef, WorkflowState, connection};
 use crate::data::{HistoryEntry, append_history, invalid};
-use crate::history::{Change, Entry, Field};
+use crate::history::{Change, Entry, Field, ReplyTo};
 use crate::keys::next_hosted_task;
 use crate::labels::{Label, LabelId};
 use crate::milestones;
@@ -223,6 +223,8 @@ pub struct PulledComment {
     /// An account id.
     pub author: Option<String>,
     pub body: String,
+    /// The comment it replies to (its remote id): the first of its thread.
+    pub parent: Option<String>,
     pub created: i64,
 }
 
@@ -965,7 +967,9 @@ fn store_comments(
     for comment in &pulled.comments {
         by_issue.entry(comment.issue.as_str()).or_default().push(comment);
     }
-    for (issue, comments) in by_issue {
+    for (issue, mut comments) in by_issue {
+        // A page comes in any order: a reply goes after what it answers.
+        comments.sort_by_key(|comment| comment.created);
         let task = match ids.get(issue) {
             Some(id) => Some(*id),
             None => task_by_remote(&tx.read(), host, issue).map_err(invalid)?.map(|task| task.id),
@@ -991,11 +995,15 @@ fn store_comments(
             if let Some(entry) = known {
                 let accept = host != Host::Linear || apply_comment_body(tx, entry, &comment.body)?;
                 let mut edited = entry.clone();
-                if let Change::Comment { text, remote, .. } = &mut edited.entry.change {
+                if let Change::Comment { text, remote, reply_to, .. } = &mut edited.entry.change {
                     if accept {
                         text.clone_from(&comment.body);
                     }
                     *remote = Some(RemoteId { id: Some(comment.id.clone()), url: comment.url.clone() });
+                    // One stored before replies were read.
+                    if reply_to.is_none() {
+                        *reply_to = comment.parent.clone().map(ReplyTo::Remote);
+                    }
                 }
                 if edited != *entry {
                     tx.put(&edited);
@@ -1011,10 +1019,12 @@ fn store_comments(
                     remote: Some(RemoteId { id: Some(comment.id.clone()), url: comment.url.clone() }),
                     for_operator: false,
                     private: false,
+                    reply_to: comment.parent.clone().map(ReplyTo::Remote),
                 },
             });
         }
         append_history(tx, task, &fresh)?;
+        crate::replies::settle(tx, task, &pending)?;
         if tx.read().get::<Task>(&key).map_err(invalid)?.is_some_and(|task| task.is_open()) {
             images::want(tx, comments_of_issue.iter().map(|comment| comment.body.as_str()))?;
         }

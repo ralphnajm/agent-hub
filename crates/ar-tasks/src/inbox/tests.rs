@@ -231,6 +231,7 @@ impl Bench {
 
     fn said(&self, id: &str, by: &str, ago: i64, body: &str) -> PulledComment {
         PulledComment {
+            parent: None,
             id: id.into(),
             issue: "i-1".into(),
             url: None,

@@ -70,6 +70,7 @@ fn ticket(id: &str, key: &str, state_id: &str) -> PulledTicket {
 
 fn comment(id: &str, issue: &str, author: Option<&str>, body: &str) -> PulledComment {
     PulledComment {
+        parent: None,
         id: id.into(),
         issue: issue.into(),
         url: None,
@@ -1013,18 +1014,31 @@ fn bot_and_agent_comments_stay_local_unless_posted_for_the_operator() {
 
 #[test]
 fn a_comment_without_the_flag_reads_as_local_and_the_flag_is_written_only_when_set() {
-    let mut json =
-        serde_json::to_value(Change::Comment { text: "Hi".into(), remote: None, for_operator: true, private: false })
-            .unwrap();
+    let mut json = serde_json::to_value(Change::Comment {
+        text: "Hi".into(),
+        remote: None,
+        for_operator: true,
+        private: false,
+        reply_to: None,
+    })
+    .unwrap();
     assert_eq!(json["for_operator"], true);
     json.as_object_mut().unwrap().remove("for_operator");
     let old: Change = serde_json::from_value(json).unwrap();
-    assert_eq!(old, Change::Comment { text: "Hi".into(), remote: None, for_operator: false, private: false });
+    assert_eq!(
+        old,
+        Change::Comment { text: "Hi".into(), remote: None, for_operator: false, private: false, reply_to: None }
+    );
     let plain = serde_json::to_string(&old).unwrap();
     assert!(!plain.contains("for_operator"), "{plain}");
-    let marked =
-        serde_json::to_string(&Change::Comment { text: "Hi".into(), remote: None, for_operator: true, private: false })
-            .unwrap();
+    let marked = serde_json::to_string(&Change::Comment {
+        text: "Hi".into(),
+        remote: None,
+        for_operator: true,
+        private: false,
+        reply_to: None,
+    })
+    .unwrap();
     assert!(marked.contains("\"for_operator\":true"), "{marked}");
 }
 
@@ -1059,6 +1073,7 @@ mod private_comments;
 mod projects;
 mod publish;
 mod relations;
+mod replies;
 mod triage;
 
 /// Drops the records of images, as texts stored before there were any have none.

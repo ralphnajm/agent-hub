@@ -57,6 +57,9 @@ pub enum Change {
         /// local one, where nothing goes anywhere.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         private: bool,
+        /// The comment it replies to: the first one of its thread, never another reply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<ReplyTo>,
     },
     /// Someone started or stopped watching it: `party`, or (when none) whoever did it.
     Watching {
@@ -96,6 +99,16 @@ pub enum Change {
         version: u32,
         event: PlanEvent,
     },
+}
+
+/// How a reply names the comment it answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReplyTo {
+    /// That comment's number in the ticket's history.
+    Entry(u64),
+    /// Its id on the ticket's host: a pulled reply whose comment isn't here yet.
+    Remote(String),
 }
 
 /// What happened to a version of a task's Plan.

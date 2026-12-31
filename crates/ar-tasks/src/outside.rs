@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use ar_store::automation_events::quoted;
 use ar_store::quoting::{NOTE, lines, quote};
 
+use crate::data::HistoryEntry;
 use crate::documents::Document;
-use crate::history::{Change, Entry, Field};
+use crate::history::{Change, Field};
 use crate::model::{Actor, OPERATOR, Task};
 use crate::pull_request::PullRequest;
 
@@ -90,7 +91,7 @@ pub fn described(by: &Actor, name: &str, text: &str) -> String {
 /// links of a part of it, and `name` names a person.
 pub fn description(
     task: &Task,
-    history: &[Entry],
+    history: &[HistoryEntry],
     shown: impl Fn(&str) -> String,
     name: impl Fn(&Actor) -> String,
 ) -> (String, bool) {
@@ -98,9 +99,9 @@ pub fn description(
     let creator = outsider(&task.created_by);
     let edits: Vec<(&Actor, &str, &str)> = history
         .iter()
-        .filter_map(|entry| match &entry.change {
+        .filter_map(|row| match &row.entry.change {
             Change::Set { field: Field::Purpose, from, to } => {
-                Some((&entry.actor, from.as_str().unwrap_or_default(), to.as_str().unwrap_or_default()))
+                Some((&row.entry.actor, from.as_str().unwrap_or_default(), to.as_str().unwrap_or_default()))
             }
             _ => None,
         })
@@ -147,6 +148,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::data::rows_of;
+    use crate::history::Entry;
     use crate::remote::Host;
 
     fn person(id: &str) -> Actor {
@@ -167,7 +170,7 @@ mod tests {
             Actor::Person { id } => id.clone(),
             _ => String::new(),
         };
-        description(&task, history, str::to_owned, name)
+        description(&task, &rows_of(task.id, history), str::to_owned, name)
     }
 
     #[test]

@@ -2,13 +2,14 @@
 //!
 //! A comment that mentions the operator ([`crate::mentions`]) asks them, and their next word in the same place is
 //! the reply: on the ticket, on the pull request's conversation (where a review answers too) or in the thread. So who
-//! asked is read off what was said there since the operator's last word, and nothing is kept beside it. Only bots
+//! asked is read off what was said there since the operator's last word, and nothing is kept beside it. In a
+//! ticket's thread ([`crate::replies`]) all who wrote there hear the operator, whether they asked or not. Only bots
 //! and agents can be told; [`crate::sync`] tells them, unless they hear it anyway as the owner, a watcher or the author.
 
 use ar_data::{Reader, Refused};
 
-use crate::data::invalid;
-use crate::history::{Change, Entry};
+use crate::data::{HistoryEntry, invalid};
+use crate::history::{Change, ReplyTo};
 use crate::mentions::{self, Mentionable};
 use crate::model::{Actor, CommentThread, Party, PullRequestChange, Task, Verdict};
 use crate::pull_request::{PullRequest, PullRequestNews};
@@ -26,13 +27,15 @@ fn add<'a>(askers: &mut Vec<&'a Actor>, by: &'a Actor) {
     }
 }
 
-/// Who asked the operator something on `task` since their last comment, by its `history` from before their reply. Not
-/// an agent whose work on it went on in another thread: that one hears the operator now.
-pub(crate) fn on_ticket(task: &Task, history: &[Entry]) -> Vec<Actor> {
+/// Whom the operator's comment on `task` replies to, by its `history` from before it. In the thread of comment
+/// `thread`, those who wrote there; else those who asked them something since their last comment outside a thread,
+/// but what they answered in its own thread. Not an agent whose work on it went on in another thread: that one
+/// hears the operator now.
+pub(crate) fn on_ticket(task: &Task, history: &[HistoryEntry], thread: Option<u64>) -> Vec<Actor> {
     let worked = |by: &Actor| {
         let Actor::Agent { thread } = by else { return false };
         task.threads.planner.as_ref() == Some(thread)
-            || history.iter().any(|entry| match &entry.change {
+            || history.iter().any(|row| match &row.entry.change {
                 Change::Started { thread: on } | Change::Linked { thread: on, executing: true } => on == thread,
                 _ => false,
             })
@@ -40,13 +43,26 @@ pub(crate) fn on_ticket(task: &Task, history: &[Entry]) -> Vec<Actor> {
     let replaced =
         |by: &Actor| worked(by) && task.work_thread().is_some_and(|now| *by != Actor::Agent { thread: now.clone() });
     let mut askers = Vec::new();
-    for entry in history.iter().rev() {
-        let Change::Comment { text, .. } = &entry.change else { continue };
-        if entry.actor == Actor::Operator {
-            break;
-        }
-        if asks(&entry.actor, text) {
-            add(&mut askers, &entry.actor);
+    // The threads the operator replied in after what's read now.
+    let mut answered: Vec<u64> = Vec::new();
+    for row in history.iter().rev() {
+        let (Change::Comment { text, reply_to, .. }, Some(root)) = (&row.entry.change, crate::replies::root(row))
+        else {
+            continue;
+        };
+        let by = &row.entry.actor;
+        if let Some(thread) = thread {
+            if root == thread && matches!(by, Actor::Bot { .. } | Actor::Agent { .. }) {
+                add(&mut askers, by);
+            }
+        } else if *by == Actor::Operator {
+            match reply_to {
+                Some(ReplyTo::Entry(root)) => answered.push(*root),
+                Some(ReplyTo::Remote(_)) => {}
+                None => break,
+            }
+        } else if asks(by, text) && !answered.contains(&root) {
+            add(&mut askers, by);
         }
     }
     askers.into_iter().filter(|by| !replaced(by)).cloned().collect()

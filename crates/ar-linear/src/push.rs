@@ -159,6 +159,7 @@ fn allow_send(ctx: &Context<'_>, edit: &Edit) -> Result<bool, SyncError> {
     })?)
 }
 
+const NO_PARENT: &str = "The comment it replies to isn't in Linear";
 const GONE_TICKET: &str = "This ticket no longer syncs through this Linear connection";
 
 pub(super) fn send(
@@ -199,6 +200,14 @@ pub(super) fn send(
     if !allow_send(ctx, &edit)? {
         return Ok(Outcome::Rejected { message: GONE_TICKET.into() });
     }
+    let mut parent = None;
+    if let Edit::Create(create) = &edit {
+        // What waits before it was sent or failed by now.
+        let Some(there) = ctx.read(|read| create.parent_there(read))? else {
+            return Ok(Outcome::Rejected { message: NO_PARENT.into() });
+        };
+        parent = there;
+    }
     let (operation, query, variables, result) = match &edit {
         Edit::Issue(edit) if edit.field == IssueField::Archived => {
             if edit.value.as_bool() == Some(true) {
@@ -211,14 +220,9 @@ pub(super) fn send(
         Edit::Issue(edit) => {
             ("IssueUpdate", ISSUE, json!({"id": edit.issue, "input": update_input(edit)}), "issueUpdate")
         }
-        Edit::Create(edit) => (
-            "CommentCreate",
-            CREATE,
-            json!({"input": {
-                "id": edit.remote_id(effect), "issueId": edit.issue, "body": edit.body,
-            }}),
-            "commentCreate",
-        ),
+        Edit::Create(edit) => {
+            ("CommentCreate", CREATE, json!({"input": comment_input(edit, effect, parent)}), "commentCreate")
+        }
         Edit::Comment(edit) => {
             ("CommentUpdate", UPDATE, json!({"id": edit.comment, "input": {"body": edit.value}}), "commentUpdate")
         }
@@ -285,6 +289,15 @@ pub(super) fn send(
     };
     ctx.apply_effect(effect, &action)?;
     Ok(Outcome::Done)
+}
+
+/// A new comment, in reply to `parent` (its id there) if it's a reply. Its id is ours.
+fn comment_input(create: &CommentCreate, effect: &Effect, parent: Option<String>) -> Value {
+    let mut input = json!({ "id": create.remote_id(effect), "issueId": create.issue, "body": create.body });
+    if let Some(parent) = parent {
+        input["parentId"] = json!(parent);
+    }
+    input
 }
 
 /// The one field an edit changes. Labels go as what was added and taken off, never as the

@@ -11,6 +11,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -30,7 +31,7 @@ use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::mentions::PickerBox;
 use super::person_card::with_actors_card;
 use super::places;
-use super::privacy::{choice, kept, private_mark};
+use super::privacy::{choice, kept};
 use super::sidebar::path_name;
 use super::task_files::{self, Editor};
 use super::task_picker::{Field, Target};
@@ -51,7 +52,6 @@ use ar_store::threads::{ThreadState, relative_time};
 use ar_store::ui_state::{PageStep, Pane};
 use ar_tasks::data::HistoryEntry;
 use ar_tasks::history::Change;
-use ar_tasks::hosted::linear_edits::{LinearEditAction, can_edit_comment};
 use ar_tasks::hosted_keys::HostedKeys;
 use ar_tasks::{
     Actor, Assignee, Edit, FileStore, NewTask, Op, PullRequest, PullRequestRef, Role, Status, Task, TaskId, Tasks,
@@ -802,6 +802,9 @@ impl WorkspaceView {
             }
         });
 
+        let pressed = cx.listener(move |this, _, _, _| this.press_page(id));
+        let released = cx.listener(move |this, _, _, cx| this.release_page(id, cx));
+
         let column = |content: AnyElement| {
             let column = div()
                 .id("task-page")
@@ -810,6 +813,8 @@ impl WorkspaceView {
                 .track_scroll(&scroll)
                 .vertical_scrollbar(&scroll)
                 .capture_action(left)
+                .capture_any_mouse_down(pressed)
+                .capture_any_mouse_up(released)
                 .child(content);
             keep.column(&scroll, column)
         };
@@ -956,7 +961,7 @@ impl WorkspaceView {
     /// The task's history in words and its comments, oldest first, then the comment box.
     fn render_activity(&self, task: &Task, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let history = self.tasks.history_rows(task.id);
+        let (history, replies) = ticket_activity::threads(self.tasks.history_rows(task.id));
         let id = task.id;
         let page = self.page(id);
         let keep = page.map_or_default(|page| page.keep.clone());
@@ -973,7 +978,7 @@ impl WorkspaceView {
                     }
                     Line::PullRequest { review, .. } => format!("review:{}", review.id),
                 };
-                keep.anchor(anchor, self.render_line(task, line, cx)).into_any_element()
+                keep.anchor(anchor, self.render_line(task, line, &replies, window, cx)).into_any_element()
             })
             .collect();
         let (comment, blocking) = page.map_or((None, false), |page| (page.comment.clone(), page.blocking));
@@ -1053,9 +1058,20 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_line(&self, task: &Task, line: Line<'_>, cx: &mut Context<Self>) -> AnyElement {
+    /// A line of the activity, a comment with those of `replies` that are its own.
+    fn render_line(
+        &self,
+        task: &Task,
+        line: Line<'_>,
+        replies: &BTreeMap<u64, Vec<HistoryEntry>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match line {
-            Line::Entry(row) => self.render_entry(task, row, cx),
+            Line::Entry(row) if matches!(row.entry.change, Change::Comment { .. }) => {
+                self.render_thread(task, row, replies.get(&row.n).map_or(&[], Vec::as_slice), window, cx)
+            }
+            Line::Entry(row) => self.change_row(row, cx),
             Line::Started { by, start, entries } => self.render_started(task.id, by, start, entries, cx),
             Line::Outcome { text, entry } => self.render_outcome(task, text, entry, cx),
             Line::PullRequest { review, by, at, how, moved } => {
@@ -1145,7 +1161,7 @@ impl WorkspaceView {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Outcome")),
         };
         let body = attachments::task_text("task-outcome", text, &task_files::ticket_dir(task.id), &task.files, cx);
-        comment_card(cx).child(header).child(body).into_any_element()
+        comment_card(cx).gap(space::S).p(space::M).child(header).child(body).into_any_element()
     }
 
     /// That `review` was opened, or linked, with what that did to the ticket; its title opens it.
@@ -1188,134 +1204,6 @@ impl WorkspaceView {
         let did = self.linked_ids(index, self.describe_change(&row.entry.change, cx), cx);
         let did = div().min_w_0().truncate().child(did);
         self.activity_row(&format!("entry-{}", row.n), &row.entry.actor, row.entry.at, did, cx).into_any_element()
-    }
-
-    fn render_entry(&self, task: &Task, row: &HistoryEntry, cx: &mut Context<Self>) -> AnyElement {
-        let entry = &row.entry;
-        let theme = cx.theme();
-        match &entry.change {
-            Change::Comment { text, for_operator, remote, private } => {
-                let (id, n) = (task.id, row.n);
-                let for_you = *for_operator && remote.is_some();
-                let private = *private && task.remote.is_some();
-                let editing = self.page(id).and_then(|page| page.comment_edit.as_ref()).filter(|(of, _)| *of == n);
-                let editable = can_edit_comment(task, entry) && self.hosted_edit_reason(task, cx).is_none();
-                let body = if let Some((_, input)) = editing {
-                    v_flex()
-                        .gap_2()
-                        .child(task_files::textarea(input))
-                        .child(
-                            h_flex()
-                                .justify_end()
-                                .gap_2()
-                                .child(Button::new("cancel-comment-edit").label("Cancel").small().ghost().on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(page) = this.page_mut(id) {
-                                            page.comment_edit = None;
-                                        }
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(
-                                    Button::new("save-comment-edit")
-                                        .label("Save comment")
-                                        .small()
-                                        .primary()
-                                        .on_click(cx.listener(move |this, _, _, cx| this.save_linear_comment(id, cx))),
-                                ),
-                        )
-                        .into_any_element()
-                } else {
-                    attachments::task_text(
-                        &format!("task-comment-{n}"),
-                        text,
-                        &task_files::ticket_dir(task.id),
-                        &task.files,
-                        cx,
-                    )
-                    .into_any_element()
-                };
-                let by = self.actor_named(format!("comment-{n}-by"), &entry.actor, FontWeight::SEMIBOLD, cx);
-                let when = format!("comment-{n}");
-                comment_card(cx)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(by)
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap(space::XS)
-                                    .text(Text::Xs, cx)
-                                    .text_color(theme.muted_foreground)
-                                    .child(moment(&when, entry.at, cx))
-                                    .when(private, |time| time.child("·").child(private_mark(&when, cx))),
-                            )
-                            .when(for_you, |header| {
-                                header.child(
-                                    div()
-                                        .id(SharedString::from(format!("comment-posted-{n}")))
-                                        .role(gpui::Role::Label)
-                                        .aria_value("Posted to Linear for you")
-                                        .text(Text::Xs, cx)
-                                        .text_color(theme.muted_foreground)
-                                        .child("· Posted to Linear for you"),
-                                )
-                            })
-                            .when(editable, |header| {
-                                let text = text.clone();
-                                header.child(div().flex_1()).child(
-                                    Button::new(SharedString::from(format!("edit-comment-{n}")))
-                                        .icon(icon(IconName::Pencil, IconSize::Sm))
-                                        .tooltip("Edit comment")
-                                        .accessibility_label("Edit comment")
-                                        .small()
-                                        .ghost()
-                                        .disabled(editing.is_some())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.edit_linear_comment(id, n, &text, window, cx);
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(body)
-                    .into_any_element()
-            }
-            _ => self.change_row(row, cx),
-        }
-    }
-
-    fn edit_linear_comment(&mut self, id: TaskId, n: u64, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Edit comment");
-            input.set_value(text, window, cx);
-            input.focus(window, cx);
-            input
-        });
-        cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
-                this.save_linear_comment(id, cx);
-            }
-        })
-        .detach();
-        if let Some(page) = self.page_mut(id) {
-            page.comment_edit = Some((n, input));
-        }
-        cx.notify();
-    }
-
-    fn save_linear_comment(&mut self, id: TaskId, cx: &mut Context<Self>) {
-        let Some((n, input)) = self.page(id).and_then(|page| page.comment_edit.as_ref()) else { return };
-        let body = input.read(cx).value().trim().to_owned();
-        if body.is_empty() {
-            return;
-        }
-        let action = LinearEditAction::EditComment { task: id, n: *n, body };
-        if let Some(page) = self.page_mut(id) {
-            page.comment_edit = None;
-        }
-        super::linear_sync::apply(action, cx);
-        cx.notify();
     }
 
     /// A change's `text` with the tickets and reviews it names made links to them.
@@ -1473,15 +1361,9 @@ fn page_part(cx: &App) -> gpui::Div {
 }
 
 /// A comment's frame in the activity.
-fn comment_card(cx: &App) -> gpui::Div {
+pub(super) fn comment_card(cx: &App) -> gpui::Div {
     let theme = cx.theme();
-    v_flex()
-        .gap(space::S)
-        .p(space::M)
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary.opacity(0.55))
+    v_flex().rounded(theme.radius_lg).border_1().border_color(theme.border).bg(theme.secondary.opacity(0.55))
 }
 
 /// How long ago `at` was, with the day and time on hover.

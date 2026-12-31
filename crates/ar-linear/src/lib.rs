@@ -277,10 +277,10 @@ pub struct Cursor {
     pub issue_fields: u32,
 }
 
-/// What an issue is read with, counted: when it's more than what the cursor says the stored
+/// What an issue and its comments are read with, counted: when it's more than what the cursor says the stored
 /// tickets were read with, every team is imported again, page by page, once. (1: the estimate
-/// and the project milestone. 2: the labels.)
-pub const ISSUE_FIELDS_VERSION: u32 = 2;
+/// and the project milestone. 2: the labels. 3: what a comment replies to.)
+pub const ISSUE_FIELDS_VERSION: u32 = 3;
 
 /// The import of the milestones: every one of the teams' projects, a page at a time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

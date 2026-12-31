@@ -1,15 +1,19 @@
 //! The first inbox: what asks the operator something as it's made, from before anything was noted for it.
 
 use ar_data::usage::Imported;
-use ar_data::{Action, Actor as DataActor, Error, Reader, Refused, Tx};
+use std::collections::BTreeSet;
 
-use super::{InboxEntry, News, Place, Subject, What, pull_requests};
+use ar_agents::transcript::{Item, is_no_reply};
+use ar_data::{Action, Actor as DataActor, Error, Reader, Refused, Tx};
+use ar_store::thread_data::{self, StoredThread};
+
+use super::{InboxEntry, News, Place, Subject, What, is_there, pull_requests, tell};
 use crate::data::{HistoryEntry, history_rows, invalid};
 use crate::history::Change;
 use crate::model::{PullRequestChange, PullRequestState, Verdict};
 use crate::query::WaitsFor;
 use crate::sync::owner;
-use crate::{Actor, Party, PullRequest, Status, Task, Tasks, mentions, review_activity};
+use crate::{Actor, Party, PullRequest, Status, Task, Tasks, ThreadRef, mentions, review_activity};
 
 /// What marks the first inbox made: what's deleted from it doesn't come back at the next start.
 const DOMAIN: &str = "inbox";
@@ -114,4 +118,60 @@ impl Action for Seed {
         tx.put(&Imported { domain: DOMAIN.into(), at: tx.now() });
         Ok(())
     }
+}
+
+/// How far back the last reply of a chat is looked for, in items.
+const LAST_ITEMS: usize = 200;
+
+/// Makes the entries of the chats among `unread`, from when the interface marked threads unread itself. What
+/// works on a ticket, or did, is no chat: its ticket has its news. One with an entry already keeps that where it's
+/// unread, still waits or came after the chat's last words.
+pub fn tell_unread_chats(tx: &mut Tx<'_>, unread: &[ThreadRef]) -> Result<(), Refused> {
+    for news in unread_chats(&tx.read(), unread).map_err(invalid)? {
+        let last = tx.read().get::<InboxEntry>(&news.subject.to_string()).map_err(invalid)?;
+        if last.is_none_or(|last| !last.unread && last.waits.is_empty() && last.at < news.at) {
+            tell(tx, news)?;
+        }
+    }
+    Ok(())
+}
+
+fn unread_chats(read: &Reader<'_>, unread: &[ThreadRef]) -> Result<Vec<News>, Error> {
+    if unread.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tasks = crate::data::load(read)?;
+    let working: BTreeSet<&str> =
+        tasks.executing_threads().chain(tasks.planner_threads()).map(|thread| thread.id.as_str()).collect();
+    let bots = ar_store::bots::all(read)?;
+    let mut news = Vec::new();
+    for thread in unread {
+        let subject = Subject::Thread(thread.id.clone());
+        let bot = bots.iter().find(|bot| bot.thread == thread.id);
+        let Some(stored) = read.get::<StoredThread>(&thread.id)? else { continue };
+        if (bot.is_none() && working.contains(thread.id.as_str())) || !is_there(read, &subject)? {
+            continue;
+        }
+        let (_, items) = thread_data::transcript_tail(read, &thread.id, LAST_ITEMS)?;
+        let reply = items.iter().rev().find_map(|item| match item {
+            Item::Agent { text, at, .. } if !text.trim().is_empty() && !is_no_reply(text) => Some((text, *at)),
+            _ => None,
+        });
+        let (what, excerpt, at) = match (items.last(), reply) {
+            (Some(Item::Error { text, .. }), _) => (What::Failed, text.clone(), None),
+            (_, Some((text, at))) => (What::Replied, text.clone(), at),
+            _ => (What::Replied, String::new(), None),
+        };
+        let by = bot.map_or_else(|| Actor::Agent { thread: thread.clone() }, |bot| Actor::Bot { id: bot.id.clone() });
+        news.push(News {
+            subject,
+            what,
+            by: Some(by),
+            excerpt,
+            private: false,
+            place: None,
+            at: at.unwrap_or(stored.meta.updated),
+        });
+    }
+    Ok(news)
 }

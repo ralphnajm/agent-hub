@@ -78,11 +78,6 @@ struct Listing {
 }
 
 impl WorkspaceView {
-    /// The reviews that wait on the operator, for the rail's badge.
-    pub(super) fn reviews_waiting_on_me(&self) -> usize {
-        self.tasks.tasks().review_inbox().waiting_on_you.len()
-    }
-
     fn listed_review(&self, review: &ar_tasks::PullRequest) -> PullRequestRow {
         self.titled_review(review, |thread| Some(self.workspace.thread(&thread.repo, &thread.id)?.title.clone()))
     }

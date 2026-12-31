@@ -31,7 +31,9 @@ shot comment
 # Next to the list the pull request's own controls work, and what's done there is no news.
 click Merge
 within 10 entity review id=r1 reviewers.0.party.id=operator
-sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 1
+sql SELECT group_concat(json_extract(body, '$.n')) FROM entities WHERE kind = 'inbox_entry' AND id NOT LIKE 'thread:%' => 2
+# Merging it, Hubie says how that went in its own chat: that's an entry of its own.
+within 20 entity inbox_entry what.type=replied by.id=hubie
 entity inbox_entry subject=pull_request:r1 unread=false
 shot approved
 # Into the pull request and back to the list, whose Delete takes the entry alone.
@@ -41,4 +43,5 @@ key Escape
 key Delete
 entity inbox_entry subject=pull_request:r1 deleted=true
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
-text Inbox, current page
+# The entry after it opens in its place.
+text Hubie, current page

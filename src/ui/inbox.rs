@@ -40,7 +40,8 @@ use ar_store::threads::relative_time;
 use ar_store::ui_state::{PageStep, SectionPage};
 use ar_tasks::inbox::{self, Inbox, InboxAction, InboxEntry, News, Place, Subject, What};
 use ar_tasks::model::Verdict;
-use ar_tasks::{Actor, TaskId, ThreadRef};
+use ar_tasks::sync::ThreadEvent;
+use ar_tasks::{Actor, Task, TaskId, ThreadRef};
 
 /// The section's live state; the entry open is in the sidebar's saved state.
 pub struct InboxPage {
@@ -115,7 +116,8 @@ fn news(told: &mut BTreeMap<Subject, u64>, inbox: &Inbox) -> Vec<InboxEntry> {
 }
 
 /// The entry to open once `deleted` is gone from `entries`: the one after it, else the one before.
-fn after_delete(entries: &[InboxEntry], deleted: &Subject) -> Option<Subject> {
+fn after_delete<'a>(entries: impl Iterator<Item = &'a InboxEntry>, deleted: &Subject) -> Option<Subject> {
+    let entries: Vec<_> = entries.collect();
     let at = entries.iter().position(|entry| entry.subject == *deleted)?;
     let next = entries.get(at + 1).or_else(|| entries.get(at.checked_sub(1)?))?;
     Some(next.subject.clone())
@@ -155,6 +157,8 @@ fn words(entry: &InboxEntry, who: Option<&str>) -> String {
         What::AsksToUse { tool } => (format!("Asks to use {tool}"), entry.excerpt.as_str()),
         What::Stopped => ("Agent stopped".into(), entry.excerpt.as_str()),
         What::Failed => ("Agent failed".into(), entry.excerpt.as_str()),
+        What::Replied if entry.excerpt.is_empty() => ("Finished".into(), ""),
+        What::Replied => ("Replied".into(), entry.excerpt.as_str()),
         What::Unavailable => return entry.excerpt.clone(),
     };
     if said.is_empty() { happened } else { format!("{happened}: {said}") }
@@ -169,16 +173,19 @@ struct Of {
 }
 
 impl WorkspaceView {
-    fn inbox_entries<'a>(&self, cx: &'a App) -> &'a [InboxEntry] {
-        &self.inbox.entries.read(cx).get().entries
+    /// The entries listed: not one whose chat is in a repo that was taken off the list.
+    fn inbox_entries<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a InboxEntry> {
+        let entries = &self.inbox.entries.read(cx).get().entries;
+        entries.iter().filter(|entry| self.entry_title(&entry.subject).is_some())
     }
 
     fn inbox_entry(&self, subject: &Subject, cx: &App) -> Option<InboxEntry> {
-        self.inbox_entries(cx).iter().find(|entry| entry.subject == *subject).cloned()
+        self.inbox_entries(cx).find(|entry| entry.subject == *subject).cloned()
     }
 
+    /// How many entries listed are unread.
     pub(super) fn inbox_unread(&self, cx: &App) -> usize {
-        self.inbox.entries.read(cx).get().unread
+        self.inbox_entries(cx).filter(|entry| entry.unread).count()
     }
 
     /// The entry open in the section.
@@ -223,6 +230,11 @@ impl WorkspaceView {
             }
     }
 
+    /// Whether the chat of `thread` is on screen, with the app's window in front.
+    fn looks_at_chat(&self, thread: &str, cx: &App) -> bool {
+        cx.active_window() == Some(self.window) && self.sees_chat(thread, cx)
+    }
+
     fn sees_chat(&self, thread: &str, cx: &App) -> bool {
         self.visible_thread(cx).is_some_and(|runner| runner.id() == thread)
     }
@@ -239,7 +251,7 @@ impl WorkspaceView {
             self.sidebar.inbox = None;
         }
         let shown: Vec<InboxEntry> =
-            self.inbox_entries(cx).iter().filter(|entry| self.shows_entry(entry, cx)).cloned().collect();
+            self.inbox_entries(cx).filter(|entry| self.shows_entry(entry, cx)).cloned().collect();
         let on_screen: Vec<Subject> = shown.iter().map(|entry| entry.subject.clone()).collect();
         if on_screen == self.inbox.on_screen {
             return;
@@ -260,6 +272,10 @@ impl WorkspaceView {
     pub(super) fn inbox_changed(&mut self, cx: &mut Context<Self>) {
         let inbox = self.inbox.entries.read(cx).get().clone();
         for entry in news(&mut self.inbox.told, &inbox) {
+            // It's in the list, and no more than that: nothing waits on them.
+            if entry.what == What::Replied && !self.shows_entry(&entry, cx) {
+                continue;
+            }
             if self.shows_entry(&entry, cx) {
                 self.inbox.kept_unread = None;
                 self.inbox_action(&InboxAction::Read(entry.subject), cx);
@@ -326,11 +342,62 @@ impl WorkspaceView {
             }
             None => (What::AsksToUse { tool: request.tool.clone() }, &request.summary),
         };
+        self.tell_of_chat(thread, what, excerpt.clone(), cx);
+    }
+
+    /// News of the chat of `thread`, by its bot or its agent.
+    fn tell_of_chat(&self, thread: &ThreadRef, what: What, excerpt: String, cx: &mut Context<Self>) {
         let by = match self.bot_of_thread(&thread.id) {
             Some(bot) => Actor::Bot { id: bot.id.clone() },
             None => Actor::Agent { thread: thread.clone() },
         };
-        self.tell_inbox(Subject::Thread(thread.id.clone()), what, by, excerpt.clone(), cx);
+        self.tell_inbox(Subject::Thread(thread.id.clone()), what, by, excerpt, cx);
+    }
+
+    /// The open ticket `thread` works on or plans, whose news its agent's end is.
+    pub(super) fn told_ticket(&self, thread: &ThreadRef) -> Option<&Task> {
+        let tasks = self.tasks.tasks();
+        tasks.executed_by(thread).or_else(|| tasks.planned_by(thread))
+    }
+
+    /// `event` may have ended a turn of a chat of the operator's or a bot's own while they looked
+    /// elsewhere: what it said is that chat's entry. What the agent of a ticket says is the ticket's,
+    /// but for its answer to a message they wrote in its chat.
+    pub(super) fn tell_replied(&self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
+        if !matches!(event, ThreadEvent::TurnEnded { .. }) || self.looks_at_chat(&thread.id, cx) {
+            return;
+        }
+        let Some(runner) = self.runners.get(&thread.id).map(|runner| runner.read(cx)) else { return };
+        if runner.quiet_end() {
+            return;
+        }
+        let ending = runner.turn_ending();
+        let answers_ticket = || {
+            let tasks = self.tasks.tasks();
+            ending.to_operator
+                && tasks.ticket_of(thread).is_some()
+                && ar_tasks::sync::stalled(tasks, thread, event).is_none()
+        };
+        let told = self.bot_of_thread(&thread.id).is_some()
+            || self.threads_bot(thread, cx).is_none() && (self.is_user_chat(thread, cx) || answers_ticket());
+        if told {
+            let said = ending.reply.clone().unwrap_or_default();
+            self.tell_of_chat(thread, What::Replied, said, cx);
+        }
+    }
+
+    /// The agent of `thread` failed: news of its chat, unless that's on screen or a ticket has the
+    /// news. A bot's own is told either way, as its notices may be lost with the turn.
+    pub(super) fn tell_chat_failed(&self, thread: &ThreadRef, error: String, cx: &mut Context<Self>) {
+        let own = || {
+            self.threads_bot(thread, cx).is_none()
+                && self.told_ticket(thread).is_none()
+                && (self.is_user_chat(thread, cx) || self.tasks.tasks().ticket_of(thread).is_some())
+                && !self.looks_at_chat(&thread.id, cx)
+        };
+        if self.bot_of_thread(&thread.id).is_some() || own() {
+            self.tell_of_chat(thread, What::Failed, error, cx);
+        }
     }
 
     /// The agent of `thread` stopped without completing `task`, or failed: that's the ticket's news.
@@ -352,7 +419,7 @@ impl WorkspaceView {
         self.tell_of_agent(task, thread, What::Stopped, said, cx);
     }
 
-    /// `bot` failed, or can't take what its workers ask: an entry of its own chat.
+    /// `bot` can't take what its workers ask: an entry of its own chat.
     pub(super) fn tell_of_bot(&self, bot: &Bot, what: What, excerpt: String, cx: &mut Context<Self>) {
         self.tell_inbox(Subject::Thread(bot.thread.clone()), what, Actor::Bot { id: bot.id.clone() }, excerpt, cx);
     }
@@ -471,12 +538,13 @@ impl WorkspaceView {
             }
             (Subject::Thread(id), _) => {
                 if let Some(chat) = self.chats.get(id) {
-                    chat.update(cx, ChatView::show_asked);
+                    let latest = entry.unread && matches!(entry.what, What::Replied | What::Failed);
+                    chat.update(cx, if latest { ChatView::show_latest } else { ChatView::show_asked });
                 }
             }
             _ => {}
         }
-        if let Some(at) = self.inbox_entries(cx).iter().position(|entry| entry.subject == *subject) {
+        if let Some(at) = self.inbox_entries(cx).position(|entry| entry.subject == *subject) {
             self.sidebar_scroll[&Rail::Inbox].scroll_to_item(at);
         }
         self.focus_inbox(window, cx);
@@ -538,15 +606,15 @@ impl WorkspaceView {
     // ---- the list's actions ----
 
     fn move_in_inbox(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = self.inbox_entries(cx);
+        let entries: Vec<Subject> = self.inbox_entries(cx).map(|entry| entry.subject.clone()).collect();
         let Some(last) = entries.len().checked_sub(1) else { return };
         let open = self.open_entry_subject();
-        let to = match open.as_ref().and_then(|open| entries.iter().position(|entry| entry.subject == *open)) {
+        let to = match open.as_ref().and_then(|open| entries.iter().position(|entry| entry == open)) {
             Some(at) => at.saturating_add_signed(step).min(last),
             None if step > 0 => 0,
             None => last,
         };
-        let subject = entries[to].subject.clone();
+        let subject = entries[to].clone();
         if open.as_ref() != Some(&subject) {
             self.open_entry(&subject, window, cx);
         }
@@ -598,7 +666,7 @@ impl WorkspaceView {
 
     fn delete_read_entries(&mut self, how: How, window: &mut Window, cx: &mut Context<Self>) {
         let read: Vec<Subject> =
-            (self.inbox_entries(cx).iter()).filter(|entry| !entry.unread).map(|entry| entry.subject.clone()).collect();
+            self.inbox_entries(cx).filter(|entry| !entry.unread).map(|entry| entry.subject.clone()).collect();
         if read.is_empty() {
             return;
         }
@@ -675,7 +743,7 @@ impl WorkspaceView {
 
     /// The sidebar: the entries, newest first, under the section's name and its menu.
     pub(super) fn render_inbox_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let entries = self.inbox_entries(cx).to_vec();
+        let entries: Vec<InboxEntry> = self.inbox_entries(cx).cloned().collect();
         let open = self.open_entry_subject();
         // The keyboard's ring, which a click doesn't bring.
         let focused = self.inbox.focus.is_focused(window) && window.last_input_was_keyboard();
@@ -706,10 +774,10 @@ impl WorkspaceView {
 
     fn inbox_menu_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
-        let inbox = self.inbox.entries.read(cx).get();
-        let (none_unread, none_read) = (inbox.unread == 0, inbox.unread == inbox.entries.len());
+        let (all, unread) = (self.inbox_entries(cx).count(), self.inbox_unread(cx));
+        let (none_unread, none_read) = (unread == 0, unread == all);
         heading_button("inbox-menu", IconName::Ellipsis, "Inbox actions")
-            .disabled(inbox.entries.is_empty())
+            .disabled(all == 0)
             .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
                 let (read, delete) = (view.clone(), view.clone());
                 menu.item(
@@ -811,7 +879,7 @@ impl WorkspaceView {
 
     /// The main area with no entry open.
     pub(super) fn render_inbox_main(&self, cx: &App) -> AnyElement {
-        let (title, hint) = if self.inbox_entries(cx).is_empty() {
+        let (title, hint) = if self.inbox_entries(cx).next().is_none() {
             ("Nothing new", "Questions, plans, reviews and news from your agents show up here.")
         } else {
             ("No entry open", "Pick one from the list.")
@@ -884,11 +952,11 @@ mod tests {
     #[test]
     fn the_next_entry_opens_once_one_is_deleted() {
         let entries = [entry(1, 1, true), entry(2, 1, true), entry(3, 1, true)];
-        let after = |id| after_delete(&entries, &Subject::Ticket(TaskId(id)));
+        let after = |id| after_delete(entries.iter(), &Subject::Ticket(TaskId(id)));
         assert_eq!(after(1), Some(Subject::Ticket(TaskId(2))));
         assert_eq!(after(3), Some(Subject::Ticket(TaskId(2))));
         assert_eq!(after(9), None);
-        assert_eq!(after_delete(&entries[..1], &entries[0].subject), None);
+        assert_eq!(after_delete(entries[..1].iter(), &entries[0].subject), None);
     }
 
     #[test]
@@ -912,6 +980,8 @@ mod tests {
         assert_eq!(said(What::AsksToUse { tool: "Bash".into() }, hubie, "cargo test"), "Asks to use Bash: cargo test");
         assert_eq!(said(What::Stopped, hubie, ""), "Agent stopped");
         assert_eq!(said(What::Failed, hubie, "Overloaded"), "Agent failed: Overloaded");
+        assert_eq!(said(What::Replied, hubie, "It's blue"), "Replied: It's blue");
+        assert_eq!(said(What::Replied, None, ""), "Finished");
         assert_eq!(said(What::Unavailable, hubie, "Codex is disabled"), "Codex is disabled");
     }
 }

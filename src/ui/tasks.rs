@@ -100,7 +100,8 @@ impl WorkspaceView {
             let runner = runner.read(cx);
             ThreadRef { repo: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
         };
-        self.thread_event_unread(&thread, event, cx);
+        // Before its ticket follows, which says whether the turn's end is the ticket's news.
+        self.tell_replied(&thread, event, cx);
         self.follow_thread(&thread, event, cx);
     }
 
@@ -117,11 +118,9 @@ impl WorkspaceView {
             _ => false,
         };
         let event = if answering { &ThreadEvent::Corresponding } else { event };
-        // A bot's own thread that failed for good: its notices may be what was lost with the turn.
-        if let ThreadEvent::Failed { error } = event
-            && let Some(bot) = self.bots.iter().find(|bot| bot.thread == thread.id).cloned()
-        {
-            self.tell_of_bot(&bot, What::Failed, error.clone(), cx);
+        // That of a ticket's agent is among the effects.
+        if let ThreadEvent::Failed { error } = event {
+            self.tell_chat_failed(thread, error.clone(), cx);
         }
         if matches!(event, ThreadEvent::Running | ThreadEvent::Corresponding) {
             self.agent_goes_on(thread, cx);
@@ -156,15 +155,11 @@ impl WorkspaceView {
             ThreadEvent::Interrupted => {
                 if let Some(error) = self.ended_in_error(thread, cx) {
                     self.thread_happened(thread, InThread::Failed(&error), cx);
-                    let task = self
-                        .tasks
-                        .tasks()
-                        .executed_by(thread)
-                        .filter(|task| task.works_for().actor().is_none_or(|owner| owner == Actor::Operator));
-                    if let Some(task) = task.map(|task| task.id) {
-                        self.tell_of_agent(task, thread, What::Failed, error, cx);
-                    } else if let Some(bot) = self.bot_of_thread(&thread.id).cloned() {
-                        self.tell_of_bot(&bot, What::Failed, error, cx);
+                    match self.told_ticket(thread).map(|task| (task.id, task.works_for().actor())) {
+                        Some((task, None | Some(Actor::Operator))) => {
+                            self.tell_of_agent(task, thread, What::Failed, error, cx);
+                        }
+                        _ => self.tell_chat_failed(thread, error, cx),
                     }
                 }
             }

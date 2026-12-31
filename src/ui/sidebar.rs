@@ -127,7 +127,9 @@ impl WorkspaceView {
             .as_ref()
             .map_or_else(|| "Settings".into(), |(_, profile)| format!("{} · Settings", profile.name).into());
         // The open section's icon is the filled one.
-        let entry = |id, (glyph, filled), label: &'static str, section, count, cx: &mut Context<Self>| {
+        let entry = |id, (glyph, filled), label: &'static str, section, cx: &mut Context<Self>| {
+            // Only the inbox counts: it has everything that's new.
+            let count = if section == Rail::Inbox { self.inbox_unread(cx) } else { 0 };
             div()
                 .relative()
                 .child(
@@ -137,7 +139,7 @@ impl WorkspaceView {
                         .size(NAV_BUTTON_SIZE)
                         .p_0()
                         .child(icon(if self.rail() == section { filled } else { glyph }, IconSize::Lg))
-                        .accessibility_label(if section == Rail::Inbox && count > 0 {
+                        .accessibility_label(if count > 0 {
                             format!("{label}, {count} unread").into()
                         } else {
                             SharedString::from(label)
@@ -172,45 +174,28 @@ impl WorkspaceView {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
-            .child(entry(
-                "rail-inbox",
-                (IconName::Inbox, IconName::InboxFill),
-                "Inbox",
-                Rail::Inbox,
-                self.inbox_unread(cx),
-                cx,
-            ))
+            .child(entry("rail-inbox", (IconName::Inbox, IconName::InboxFill), "Inbox", Rail::Inbox, cx))
             .child(entry(
                 "rail-conversations",
                 (IconName::Chats, IconName::ChatsFill),
                 "Conversations",
                 Rail::Conversations,
-                self.conversation_rail_count(cx),
                 cx,
             ))
-            .child(entry(
-                "rail-tickets",
-                (IconName::Kanban, IconName::KanbanFill),
-                "Tickets",
-                Rail::Tasks,
-                self.waiting_on_me(cx).len(),
-                cx,
-            ))
+            .child(entry("rail-tickets", (IconName::Kanban, IconName::KanbanFill), "Tickets", Rail::Tasks, cx))
             .child(entry(
                 "rail-reviews",
                 (IconName::GitPullRequest, IconName::GitPullRequestFill),
                 "Pull requests",
                 Rail::Reviews,
-                self.reviews_waiting_on_me(),
                 cx,
             ))
-            .child(entry("rail-repos", (IconName::Repo, IconName::RepoFill), "Repos", Rail::Repos, 0, cx))
+            .child(entry("rail-repos", (IconName::Repo, IconName::RepoFill), "Repos", Rail::Repos, cx))
             .child(entry(
                 "rail-documents",
                 (IconName::FileText, IconName::FileTextFill),
                 "Documents",
                 Rail::Documents,
-                0,
                 cx,
             ))
             .child(div().flex_1())

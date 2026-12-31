@@ -1,14 +1,11 @@
-//! Unseen thread activity, and desktop notifications. What a chat asks, and a bot that
-//! needs the operator, become entries of the inbox (`inbox.rs`), which notifies of all
-//! its news through [`WorkspaceView::desktop_notify`]. Ordinary turns mark the
-//! thread unread for the operator, whose it is. A bot's workers do neither:
-//! what they ask and say is the bot's to hear.
+//! Who hears of what a thread asks, and desktop notifications. What's the operator's to
+//! hear becomes an entry of the inbox (`inbox.rs`), which notifies of its news through
+//! [`WorkspaceView::desktop_notify`]. What a bot's workers ask and say is the bot's to hear.
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use gpui::{App, AppContext as _, Context, IntoElement, Styled as _, div, px};
-use gpui_component::ActiveTheme as _;
+use gpui::{App, AppContext as _, Context};
 
 use ar_agents::Prompt;
 use ar_agents::delivery::{BotNotice, NoticeKind, Origin};
@@ -17,24 +14,12 @@ use ar_store::threads::Participants;
 use ar_store::ui_state::PageStep;
 use ar_tasks::events::InThread;
 use ar_tasks::inbox::Subject;
-use ar_tasks::{Actor, Party, ThreadRef, sync::ThreadEvent};
+use ar_tasks::{Actor, Party, ThreadRef};
 
 use super::board::Rail;
 use super::requests::Routed;
 use super::workspace::WorkspaceView;
 use crate::runner::ThreadRunner;
-
-pub(super) fn unread_dot(cx: &App) -> impl IntoElement {
-    div().size(px(6.)).flex_none().rounded_full().bg(cx.theme().primary)
-}
-
-fn thread_unread(repo: &Path, id: &str) -> bool {
-    super::places::store().read(|state| state.unread_threads.get(repo).is_some_and(|ids| ids.contains(id)))
-}
-
-fn unread_for_user(participants: Option<&Participants>, unread: bool) -> bool {
-    unread && participants.is_some_and(Participants::has_operator)
-}
 
 impl WorkspaceView {
     /// Who takes part in thread `id` of `repo`, as its runner or its saved record has it.
@@ -45,33 +30,8 @@ impl WorkspaceView {
             .or_else(|| self.workspace.thread(repo, id).map(|meta| &meta.participants))
     }
 
-    pub(super) fn thread_unread_for_user(&self, repo: &Path, id: &str, cx: &App) -> bool {
-        unread_for_user(self.thread_participants(repo, id, cx), thread_unread(repo, id))
-    }
-
-    pub(super) fn conversation_rail_count(&self, cx: &App) -> usize {
-        let (chats, bots) = super::places::store().read(|state| {
-            let mut chats = 0;
-            let mut bots = 0;
-            for (repo, ids) in &state.unread_threads {
-                for id in ids {
-                    if !unread_for_user(self.thread_participants(repo, id, cx), true) {
-                        continue;
-                    }
-                    if self.bot_of_thread(id).is_some() {
-                        bots += 1;
-                    } else if self.workspace.has_chats(repo) {
-                        chats += 1;
-                    }
-                }
-            }
-            (chats, bots)
-        });
-        chats + if bots > 0 { bots } else { self.bots_needing_operator(cx) }
-    }
-
     /// The chat on screen: the section's own, unless a page covers it, or a bot's thread read over
-    /// another page. One that's covered goes unread, and its notifications show.
+    /// another page. One that's covered isn't: what comes in it is news of the inbox.
     pub(super) fn visible_chat(&self) -> Option<&gpui::Entity<super::chat::ChatView>> {
         match self.page_on_top() {
             Some(PageStep::Thread(chat)) => self.chats.get(&chat.id),
@@ -97,20 +57,6 @@ impl WorkspaceView {
 
     pub(super) fn visible_thread<'a>(&'a self, cx: &'a App) -> Option<&'a ThreadRunner> {
         Some(self.visible_chat()?.read(cx).runner().read(cx))
-    }
-
-    pub(super) fn clear_visible_unread(&self, cx: &App) {
-        let Some(thread) = self.visible_thread(cx) else { return };
-        if thread_unread(thread.cwd(), thread.id()) {
-            super::places::store().update(|state| {
-                if let Some(ids) = state.unread_threads.get_mut(thread.cwd()) {
-                    ids.remove(thread.id());
-                    if ids.is_empty() {
-                        state.unread_threads.remove(thread.cwd());
-                    }
-                }
-            });
-        }
     }
 
     /// Tells who's asked of what `runner`'s agent newly waits on, as its item at `index` changed; and
@@ -189,7 +135,6 @@ impl WorkspaceView {
                 bot.map(|bot| bot.thread)
             }
             Routed::Operator => {
-                self.mark_unread(thread, cx);
                 self.tell_asked(thread, request, cx);
                 None
             }
@@ -203,39 +148,6 @@ impl WorkspaceView {
             Item::Error { text, .. } => Some(text.clone()),
             _ => None,
         }
-    }
-
-    /// Marks `thread` unread when its turn ended, failed or stopped
-    /// unexpectedly; that's no desktop notification.
-    pub(super) fn thread_event_unread(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
-        let unread = match event {
-            ThreadEvent::TurnEnded { .. } => {
-                !self.runners.get(&thread.id).is_some_and(|runner| runner.read(cx).quiet_end())
-            }
-            ThreadEvent::Failed { .. } => true,
-            ThreadEvent::Interrupted => self.ended_in_error(thread, cx).is_some(),
-            _ => false,
-        };
-        if unread {
-            self.mark_unread(thread, cx);
-        }
-    }
-
-    fn thread_visible(&self, thread: &ThreadRef, cx: &App) -> bool {
-        self.visible_thread(cx).is_some_and(|runner| runner.cwd() == thread.repo && runner.id() == thread.id)
-    }
-
-    /// Records new activity for participating operators when the thread is out of view.
-    fn mark_unread(&self, thread: &ThreadRef, cx: &mut Context<Self>) {
-        if self.thread_visible(thread, cx)
-            || !unread_for_user(self.thread_participants(&thread.repo, &thread.id, cx), true)
-        {
-            return;
-        }
-        super::places::store().update(|state| {
-            state.unread_threads.entry(thread.repo.clone()).or_default().insert(thread.id.clone());
-        });
-        cx.notify();
     }
 
     /// Tells each bot of the tickets newly assigned to it by someone else, as
@@ -347,21 +259,4 @@ async fn desktop_notification(title: String, reason: String) -> bool {
         let _ = send.try_send(opened);
     });
     started.is_ok() && receive.recv().await.unwrap_or(false)
-}
-
-#[cfg(test)]
-mod tests {
-    use ar_store::threads::Participant;
-
-    use super::*;
-
-    #[test]
-    fn only_the_operators_own_threads_are_unread_for_them() {
-        let chat = Participants::started_by(Participant::Operator);
-        let worker = Participants::started_by(Participant::Bot("hubie".into()));
-        assert!(unread_for_user(Some(&chat), true));
-        assert!(!unread_for_user(Some(&chat), false));
-        assert!(!unread_for_user(Some(&worker), true));
-        assert!(!unread_for_user(None, true));
-    }
 }

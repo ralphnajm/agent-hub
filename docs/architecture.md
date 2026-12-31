@@ -600,7 +600,7 @@ state (`UiState::trails`), so the rail finds each as it was left, also after a r
   it on while a page is on top, so the turn of a chat under a page isn't stopped by it.
 - What's open in the inbox is the first page of its path, over a section page that's always plain. Escape from it goes to
   the list and leaves it open (`back_to_inbox`).
-- A chat under a page isn't on screen (`visible_chat`): it goes unread and its notifications show.
+- A chat under a page isn't on screen (`visible_chat`): what comes in it is news of [the inbox](#the-inbox).
 
 ## Repos and agent sessions
 
@@ -1658,25 +1658,25 @@ stored, without the mark, go by the next message.
   started or joined (`in_silent_turn`) has no reply in `reply_segments`, its earlier words included, so the
   last real update stays the newest and is what the next note quotes; its words fold into its "Worked" row. The
   word never shows in a bot's chat, even as it streams in, and `thread_read`, handoffs, find and export leave it
-  out. Such a turn leaves no unread mark (`ThreadRunner::quiet_end`; an earlier mark stays) and passes no reply
+  out. Such a turn makes no entry of the inbox (`ThreadRunner::quiet_end`; an earlier one stays) and passes no reply
   to a thread watching or waiting for the bot.
 - **Pull request comments stay on the pull request.** An operator's comment reaches the author in the same
   thread, with instructions to reply there and end with `NO_REPLY`. The chat starts a closed "Answering your
   comment on PR-…" row for the turn; opening it shows the work. Once done, the chat keeps the folded range
-  with the comment's review id. Its words are not replies and it leaves no unread mark. If the agent didn't
+  with the comment's review id. Its words are not replies and it makes no entry of the inbox. If the agent didn't
   post a comment there and left final words other than `NO_REPLY`, those words still show as a chat reply.
   A message steered in from the operator returns the chat to normal from that message on, and a failure or
   stop still shows its error or notice.
 - **The operator is always answered.** The runner notes that their message started or joined a turn
   (`answer_owed`; a slash command doesn't count). If a turn then finishes with nothing said to them since
   (`answered_operator`: words before a last `NO_REPLY` count), the chat is
-  marked unread and the bot is asked once for the answer, a message of the app's that shows as a line ("Asked
+  an entry of the inbox when it's off screen, and the bot is asked once for the answer, a message of the app's that shows as a line ("Asked
   for an answer"). It isn't asked while background work will bring it back, or while another message of the
   operator's waits, and a turn they stopped owes nothing. A turn a usage limit refused goes on by itself after the
   reset only if it owes an answer (`owes_answer`, read off the conversation, so a restart doesn't matter).
 - **The view folds.** `ui::chat::latest` renders every reply of a run but the newest folded under one row
   ("3 earlier updates"; it opens to them) in a bot's own chat, for every run. It is a view over the items: nothing
-  is stored and no thread data changes. Unread is one flag per thread, so a run of replies already counts once.
+  is stored and no thread data changes. The inbox has one entry per chat, so a run of replies already counts once.
 - **Batches fold too.** A batch of notices (`ar_agents::delivery::is_batch`) is one row in a bot's own chat
   ("2 updates: AH-315, AH-313"), which opens to its cards; which are open is kept in `UiState::updates_open`.
   The transcript, and so what `thread_read` gives, is the batch as it was. Sent along with the operator's message,
@@ -1895,13 +1895,13 @@ chat opens as that bot, a bot's worker or planner as its ticket (over what's on 
 links to tickets do), and only the operator's threads as chats. With no ticket left there's
 nothing to open, and the link is drawn as plain text. Lists of threads (Conversations, History,
 `@`, the Linked thread filter, a ticket's Threads) leave out what `WorkspaceView::threads_bot`
-finds to be a bot's, and unread marks, the rail's badge and reopening the last chat do too. The
+finds to be a bot's, and the inbox and reopening the last chat do too. The
 ways in are the ticket's menu and, for a thread at work without a ticket, its row in the panel of
 the bot's pill.
 
 Reassigning a ticket moves its thread between the two. From a bot to the operator, its row
 is on the ticket again, it can be written in and what it waits on is asked there. From the
-operator to a bot, its unread mark goes, and where it was the open chat another takes its place
+operator to a bot, its chat's entry in the inbox goes, and where it was the open chat another takes its place
 (`WorkspaceView::leave_bots_threads`).
 
 What an action came to is said in the status bar ([`ui::outcomes`](../src/ui/outcomes.rs)): any code calls
@@ -1919,8 +1919,9 @@ thread. Restoring where the app left off does not repeat existing notifications.
 ### The inbox
 
 The operator's inbox ([`ar_tasks::inbox`](../crates/ar-tasks/src/inbox.rs)) says what's new for them about
-tickets, plans, pull requests and what agents ask in chats (the plan, with what comes next, is DOC-139). Each start of
-the app shows it.
+tickets, plans, pull requests and what agents ask and say in chats (the plan, with what comes next, is DOC-139). Each start of
+the app shows it. Nothing else says what's new: the lists of what waits (Waiting on me, Waiting on you, a chat's
+"Needs you") say what's open.
 
 - **One entry a subject.** An `inbox_entry` has its subject as its id (`ticket:t42`, `pull_request:r9`,
   `thread:<id>`), what happened
@@ -1935,6 +1936,12 @@ the app shows it.
   options are there. An agent that stopped or failed is its ticket's. A bot that failed, or whose agent isn't there while
   its workers wait, is its chat's. A thread that works for a bot never makes one, and `observe_threads` takes a chat's
   entry out once it's a bot's or deleted.
+- **Turns that end in a chat** (`tell_replied`): one that ends off screen (another page, or another app's window in
+  front) in a chat of the operator's, or a bot's own, is that chat's entry, `What::Replied`, with the turn's last words
+  (`ThreadRunner::turn_ending`). It makes no desktop notification, and a silent turn (`quiet_end`) no entry. What a
+  ticket's agent says is its ticket's, but for an answer to a message the operator wrote in its chat that doesn't
+  leave the ticket stopped. One that failed off screen in a chat without an open ticket is `What::Failed` of the chat
+  (`tell_chat_failed`), which does notify. Both open at the end of the conversation.
 - **What waits is told once.** An entry keeps what it told that still waits (`waits`, by its words: an agent asks again
   after a restart in a request with another id), so a request said again after a restart, or questions held over it, are
   no news. `InboxAction::Settled` says it's over: read when it was answered, wherever and by whom, or the agent went
@@ -1961,10 +1968,11 @@ the app shows it.
 - **How long.** `inbox::prune`, at start and daily with the action log, forgets read and deleted entries 30 days after
   their last news, and those whose subject is gone. Unread ones stay. An entry goes at once when its ticket is deleted.
 - **The first one** is made by `2026_12_29_inbox_from_what_waits`: what asks them something then, dated when it last
-  changed. The `imported` marker `inbox` keeps it from being made again.
+  changed. The `imported` marker `inbox` keeps it from being made again. `2026_12_31_unread_chats_in_the_inbox` made
+  entries of the chats marked unread before (`tell_unread_chats`) and dropped the marks.
 
-[`ui::inbox`](../src/ui/inbox.rs) follows `inbox::KINDS` and reads `inbox::load`: the entries newest first, and the
-unread count. An `InboxAction` writes entries and nothing else, and nothing goes to a host.
+[`ui::inbox`](../src/ui/inbox.rs) follows `inbox::KINDS` and reads `inbox::load`: the entries newest first. The list and
+the rail's count leave out chats of repos taken off the list, which come back with them. An `InboxAction` writes entries and nothing else, and nothing goes to a host.
 
 - **The page beside the list** is the first of the section's path (see [Pages and their paths](#pages-and-their-paths)):
   the ticket, the pull request, the plan's document or the chat as they are anywhere, with their own controls. A chat is
@@ -1980,7 +1988,8 @@ unread count. An `InboxAction` writes entries and nothing else, and nothing goes
   its Delete can't reach the ticket's own. A held key does its thing once (`Spent`), as X11 repeats aren't marked.
   A question doesn't take the keys as it opens: Enter goes into it. From a chat (`ChatView::from_inbox`), Escape
   stops a running turn as in Conversations (`stop_in_entry`), but leaves a question as it is and goes back to the list.
-- **Desktop notifications**: each time an entry's `n` isn't the one last seen, if it's unread and not on screen, in the
+- **Desktop notifications**: each time an entry's `n` isn't the one last seen, if it's unread, not on screen and
+  more than a chat's reply, in the
   words of its row (`words`). Those there at start were told before. A click opens the entry (`open_told`).
 - **Narrow** (`WorkspaceView::one_column`), the pages in this section put what's beside their text under it, and a
   document has its editor alone.

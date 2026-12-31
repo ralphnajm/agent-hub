@@ -588,6 +588,12 @@ impl ChatView {
         }
     }
 
+    /// Shows what came last in the conversation.
+    pub fn show_latest(&mut self, cx: &mut Context<Self>) {
+        self.scroller.update(cx, MessageScrollerState::scroll_to_end);
+        cx.notify();
+    }
+
     /// The workspace folder the thread works in.
     pub fn folder(&self) -> &Entity<Folder> {
         &self.folder

@@ -466,7 +466,6 @@ impl WorkspaceView {
         let until = self.paused_until(self.workspace.thread(&home, id), id, cx).filter(|_| paused);
         BotActivity {
             asks: self.bot_asks(bot, cx),
-            unread: self.thread_unread_for_user(&home, id, cx),
             work: self.bot_work(bot, cx),
             paused,
             resumes: until.map(|until| crate::usage::clock_time(until, now())),
@@ -682,7 +681,6 @@ impl WorkspaceView {
         let current = thread.title.clone();
         let mut row = SidebarRow::new(SharedString::from(format!("thread-{id}")), title)
             .selected(selected)
-            .unread(self.thread_unread_for_user(&repo, &id, cx))
             .leading(marker)
             .time(relative_time(now(), timestamp));
         if let Some(repo) = repo_label {
@@ -845,8 +843,6 @@ fn needs_you_pill(id: &'static str, cx: &App) -> impl IntoElement {
 struct BotActivity {
     /// What it needs the operator for.
     asks: Option<String>,
-    /// Whether it has replies the operator hasn't read.
-    unread: bool,
     /// What of it works: itself or its agents.
     work: BotWork,
     /// Whether a usage limit holds its own chat.
@@ -858,8 +854,7 @@ struct BotActivity {
 impl BotActivity {
     /// What needs the operator, then what works; none when neither does.
     fn status(&self) -> Option<String> {
-        let needs = self.asks.clone().or_else(|| self.unread.then(|| "Unread replies".to_owned()));
-        let parts: Vec<String> = needs.into_iter().chain(self.work.label()).collect();
+        let parts: Vec<String> = self.asks.clone().into_iter().chain(self.work.label()).collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }
@@ -867,8 +862,8 @@ impl BotActivity {
 /// The one mark a bot's row shows: the most urgent of what it's at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BotMark {
-    /// Something waits on the operator: what the bot asks them, or else replies unread.
-    NeedsYou { asks: bool },
+    /// It asks the operator something.
+    NeedsYou,
     /// Itself or its agents work, and which.
     Working(String),
     /// A usage limit holds it and nothing of it works, until a clock time when known.
@@ -879,8 +874,8 @@ enum BotMark {
 
 impl BotMark {
     fn of(activity: BotActivity) -> Self {
-        if activity.asks.is_some() || activity.unread {
-            Self::NeedsYou { asks: activity.asks.is_some() }
+        if activity.asks.is_some() {
+            Self::NeedsYou
         } else if let Some(works) = activity.work.label() {
             Self::Working(works)
         } else if activity.paused {
@@ -893,8 +888,7 @@ impl BotMark {
     /// The words for it, as its tooltip says them.
     fn label(&self) -> String {
         match self {
-            Self::NeedsYou { asks: true } => "Needs you".into(),
-            Self::NeedsYou { asks: false } => "Needs you: unread replies".into(),
+            Self::NeedsYou => "Needs you".into(),
             Self::Working(works) => works.clone(),
             Self::Paused { until: Some(until) } => format!("Paused until {until}"),
             Self::Paused { until: None } => "Paused: usage limit".into(),
@@ -903,25 +897,19 @@ impl BotMark {
     }
 
     /// The mark itself, in the looks thread and task rows use: the attention
-    /// pill or the unread dot, the working circle, the paused icon.
+    /// pill, the working circle, the paused icon.
     fn render(&self, bot: &str, cx: &App) -> Option<AnyElement> {
         let label = SharedString::from(self.label());
         let look = match self {
             Self::Idle => return None,
-            Self::NeedsYou { asks: true } => return Some(needs_you_pill("bot-needs-you", cx).into_any_element()),
-            Self::NeedsYou { asks: false } => None,
-            Self::Working(_) => Some(Look::Working),
+            Self::NeedsYou => return Some(needs_you_pill("bot-needs-you", cx).into_any_element()),
+            Self::Working(_) => Look::Working,
             Self::Paused { .. } => {
                 let (glyph, color, _) = state_mark(ThreadState::Paused, cx);
-                Some(Look::Settled(glyph, color))
+                Look::Settled(glyph, color)
             }
         };
-        let mark = match look {
-            Some(look) => {
-                work_circle(SharedString::from(format!("bot-circle-{bot}")), IconSize::Sm, look).into_any_element()
-            }
-            None => super::notifications::unread_dot(cx).into_any_element(),
-        };
+        let mark = work_circle(SharedString::from(format!("bot-circle-{bot}")), IconSize::Sm, look);
         Some(
             div()
                 .id("bot-mark")
@@ -1026,13 +1014,10 @@ mod tests {
     fn a_bot_row_shows_the_most_urgent_of_what_it_is_at() {
         let paused = || BotActivity { paused: true, resumes: Some("13:27".into()), ..BotActivity::default() };
         let working = |chat, agents| BotActivity { work: BotWork::new(chat, agents), ..paused() };
-        // What it asks wins over anything else, unread replies too, and leads the tooltip.
-        let asking = BotActivity { asks: Some("Genie asks: which?".into()), unread: true, ..working(false, 2) };
+        // What it asks wins over anything else, and leads the tooltip.
+        let asking = BotActivity { asks: Some("Genie asks: which?".into()), ..working(false, 2) };
         assert_eq!(asking.status().as_deref(), Some("Genie asks: which? · 2 agents working"));
-        assert_eq!(BotMark::of(asking), BotMark::NeedsYou { asks: true });
-        let unread = BotActivity { unread: true, ..working(true, 0) };
-        assert_eq!(unread.status().as_deref(), Some("Unread replies · Working"));
-        assert_eq!(BotMark::of(unread), BotMark::NeedsYou { asks: false });
+        assert_eq!(BotMark::of(asking), BotMark::NeedsYou);
         // Work going on wins over a usage limit, whether the bot's own or its agents'.
         for (chat, agents, says) in
             [(true, 0, "Working"), (false, 2, "2 agents working"), (true, 1, "Working · 1 agent working")]
@@ -1047,7 +1032,7 @@ mod tests {
 
     #[test]
     fn a_bot_mark_names_its_state() {
-        assert_eq!(BotMark::NeedsYou { asks: true }.label(), "Needs you");
+        assert_eq!(BotMark::NeedsYou.label(), "Needs you");
         assert_eq!(BotMark::Working("2 agents working".into()).label(), "2 agents working");
         assert_eq!(BotMark::Paused { until: Some("13:27".into()) }.label(), "Paused until 13:27");
         assert_eq!(BotMark::Paused { until: None }.label(), "Paused: usage limit");

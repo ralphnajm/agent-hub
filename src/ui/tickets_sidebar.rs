@@ -9,13 +9,13 @@ use gpui::{
     Window, div,
 };
 use gpui_component::menu::ContextMenuExt as _;
-use gpui_component::{ActiveTheme as _, v_flex};
+use gpui_component::v_flex;
 
 use super::board::{Rail, Showing};
 use super::filter::quick::{self, OnQuick, QuickEdit};
-use super::filter::{Clock, QuickFilter, Tone};
+use super::filter::{Clock, QuickFilter};
 use super::parts::{SidebarRow, heading_button, muted_ink, sidebar_heading};
-use super::task_filters::{Facts, view_count, view_icon};
+use super::task_filters::{Facts, is_counted, view_icon};
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
@@ -138,8 +138,8 @@ impl WorkspaceView {
             .items()
             .into_iter()
             .map(|view| {
-                let count = view_count(&view.id).map(|tone| (all.count(&view, tasks, &facts, &clock), tone));
-                (view, count.filter(|(count, _)| *count > 0))
+                let count = if is_counted(&view.id) { all.count(&view, tasks, &facts, &clock) } else { 0 };
+                (view, count)
             })
             .collect();
         counted
@@ -148,23 +148,17 @@ impl WorkspaceView {
             .collect()
     }
 
-    fn sidebar_view_row(
-        view: &QuickFilter,
-        selected: bool,
-        count: Option<(usize, Tone)>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
+    fn sidebar_view_row(view: &QuickFilter, selected: bool, count: usize, cx: &mut Context<Self>) -> AnyElement {
         let id = view.id.clone();
         let name = SharedString::from(view.name.clone());
-        let label = count.map_or_else(|| name.clone(), |(count, _)| format!("{name}, {count}").into());
+        let label = if count > 0 { format!("{name}, {count}").into() } else { name.clone() };
         let mut row = SidebarRow::new(SharedString::from(format!("sidebar-view-{id}")), name)
             .selected(selected)
             .leading(icon(view_icon(&view.id), IconSize::Md));
-        if let Some((count, tone)) = count {
-            let color = if tone == Tone::Warning { theme.warning } else { muted_ink(selected, cx) };
+        if count > 0 {
             let count = SharedString::from(count.to_string());
-            row = row.trailing(div().flex_none().typeset(Type::Count, cx).text_color(color).child(count));
+            row = row
+                .trailing(div().flex_none().typeset(Type::Count, cx).text_color(muted_ink(selected, cx)).child(count));
         }
         let row = row
             .build(cx)

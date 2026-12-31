@@ -1226,14 +1226,6 @@ impl WorkspaceView {
         self.runners.remove(id);
         self.threads_seq = self.threads_seq.max(applied.changes.seq);
         self.workspace.remove_thread(repo, id);
-        places::store().update(|state| {
-            if let Some(ids) = state.unread_threads.get_mut(repo) {
-                ids.remove(id);
-                if ids.is_empty() {
-                    state.unread_threads.remove(repo);
-                }
-            }
-        });
         self.close_thread(thread, window, cx);
         cx.notify();
         Ok(())
@@ -2025,7 +2017,6 @@ impl Render for WorkspaceView {
             let from_inbox = self.on_entry();
             chat.update(cx, |chat, _| chat.from_inbox = from_inbox);
         }
-        self.clear_visible_unread(cx);
         self.read_on_screen(cx);
         self.note_places(cx);
         self.count_places(cx);

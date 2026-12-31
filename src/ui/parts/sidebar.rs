@@ -10,7 +10,6 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::state::{Selectable as _, muted_ink};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::notifications::unread_dot;
 use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
 
 /// The square a heading's button takes.
@@ -64,6 +63,10 @@ pub fn sidebar_note(note: &'static str, cx: &App) -> Stateful<Div> {
         .typeset(Type::Body, cx)
         .text_color(cx.theme().muted_foreground)
         .child(note)
+}
+
+fn unread_dot(cx: &App) -> Div {
+    div().size(px(6.)).flex_none().rounded_full().bg(cx.theme().primary)
 }
 
 /// A row of a sidebar. [`build`](Self::build) gives the element, for its click, name and menu.

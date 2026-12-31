@@ -31,7 +31,7 @@ use ar_agents::delivery::{
 use ar_agents::handoff::{Continuation, HANDOFF_CAP, continuation_prompt};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::title::TitleRequest;
-use ar_agents::transcript::{Activity, Continued, Item, PreviousSession, Rewind, ToolStatus, Transcript};
+use ar_agents::transcript::{Activity, Continued, Item, PreviousSession, Rewind, ToolStatus, Transcript, TurnEnding};
 use ar_agents::usage::{UsageUpdate, UsedUp};
 use ar_agents::{
     AgentKind, AppToolCall, Attachment, BotSession, DetectedAgent, Event, Image, ModelOption, PassingError,
@@ -301,6 +301,8 @@ pub struct ThreadRunner {
     answer_owed: bool,
     /// The last finished turn was a bot or review turn with nothing to read.
     quiet_end: bool,
+    /// What the turn that finished last came to.
+    turn_ending: TurnEnding,
     /// Visible comments by this agent when its quiet review turn began.
     review_comment_baseline: Option<usize>,
     /// Set by the agent saying its usage limit refused the running turn.
@@ -732,6 +734,7 @@ impl ThreadRunner {
             wait: Wait::default(),
             answer_owed: false,
             quiet_end: false,
+            turn_ending: TurnEnding::default(),
             review_comment_baseline: None,
             limit_hit: None,
             limit_usage: None,
@@ -1003,9 +1006,14 @@ impl ThreadRunner {
     }
 
     /// Whether the last bot or review turn ended with nothing to read, so
-    /// it leaves no unread mark.
+    /// it's no news for the inbox.
     pub fn quiet_end(&self) -> bool {
         self.quiet_end
+    }
+
+    /// What the turn that finished last came to.
+    pub fn turn_ending(&self) -> &TurnEnding {
+        &self.turn_ending
     }
 
     /// Whether the agent is working on a turn.
@@ -3871,6 +3879,9 @@ impl ThreadRunner {
         } else {
             None
         };
+        if finished {
+            self.turn_ending = self.transcript.turn_ending();
+        }
         if finished && self.bot.is_some() {
             // Where the turn began: what it did by itself, or its message.
             let start = self.transcript.turn_start().unwrap_or_else(|| {

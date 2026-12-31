@@ -506,13 +506,9 @@ pub fn view_icon(id: &str) -> IconName {
     }
 }
 
-/// The views whose row says how many tickets are in it, and in which tone.
-pub fn view_count(id: &str) -> Option<Tone> {
-    match id {
-        TRIAGE | "review" | "backlog" => Some(Tone::Muted),
-        "waiting" => Some(Tone::Warning),
-        _ => None,
-    }
+/// Whether a view's row says how many tickets are in it.
+pub fn is_counted(id: &str) -> bool {
+    matches!(id, TRIAGE | "review" | "waiting" | "backlog")
 }
 
 /// The views before any are saved: the board opens on My tickets.

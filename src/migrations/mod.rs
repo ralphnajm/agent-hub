@@ -131,6 +131,9 @@ mod tickets_have_people;
 #[path = "2026_12_09_update_summaries_as_comments.rs"]
 mod update_summaries_as_comments;
 
+#[path = "2026_12_31_unread_chats_in_the_inbox.rs"]
+mod unread_chats_in_the_inbox;
+
 #[path = "2026_12_28_usage_by_provider.rs"]
 mod usage_by_provider;
 
@@ -243,6 +246,8 @@ pub const SCRIPTS: &[Script] = &[
     people_joined::SCRIPT,
     // Typed comments and pull requests, after every script that changes either.
     private_comments::SCRIPT,
+    // Reads threads, tickets and entries as stored now, and a raw row of the UI state.
+    unread_chats_in_the_inbox::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed; whether none did.

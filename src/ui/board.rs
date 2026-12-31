@@ -294,7 +294,7 @@ impl WorkspaceView {
             || self.runners.get(&thread.id).is_some_and(|runner| runner.read(cx).asks_operator())
     }
 
-    /// The tasks waiting on the user, for the rail's badge and its view.
+    /// The tasks waiting on the user, for the view of them.
     pub(super) fn waiting_on_me(&self, cx: &App) -> Vec<TaskId> {
         self.tasks
             .tasks()

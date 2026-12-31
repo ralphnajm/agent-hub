@@ -293,8 +293,6 @@ pub struct UiState {
     pub updates_open: BTreeMap<String, BTreeSet<usize>>,
     /// The navigation rail's sidebar.
     pub sidebar: SidebarState,
-    /// Threads with unseen activity, by repo (including bot homes).
-    pub unread_threads: BTreeMap<PathBuf, BTreeSet<String>>,
     /// The category shown in Settings.
     pub settings_tab: Tab,
     pub pane_widths: BTreeMap<WindowSizeClass, BTreeMap<Pane, f32>>,
@@ -343,7 +341,6 @@ impl Default for UiState {
             worked_open: BTreeMap::new(),
             updates_open: BTreeMap::new(),
             sidebar: SidebarState::default(),
-            unread_threads: BTreeMap::new(),
             settings_tab: Tab::default(),
             pane_widths: BTreeMap::new(),
             hidden_panes: BTreeSet::new(),
@@ -1735,7 +1732,7 @@ mod tests {
     #[test]
     fn real_files_of_each_current_version_are_imported() {
         let repo = Path::new("/home/user/work/app");
-        for (json, unread) in [(V7, None), (V8, Some("t2"))] {
+        for json in [V7, V8] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("ui-state.json");
             std::fs::write(&path, json).unwrap();
@@ -1749,10 +1746,6 @@ mod tests {
             assert_eq!(state.pane_widths[&WindowSizeClass::Wide][&Pane::TaskProperties], 385.5625);
             assert!(state.filters[TASKS_BOARD].has("priority", "high"));
             assert_eq!(state.quick_filters[TASKS].active.as_deref(), Some("mine"));
-            assert_eq!(
-                state.unread_threads.get(repo).and_then(|threads| threads.iter().next()).map(String::as_str),
-                unread
-            );
             // The file stays as it was; the hub keeps the state from now on.
             assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
             let hub = Hub::open(&dir.path().join("hub.db")).unwrap();

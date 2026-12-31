@@ -31,7 +31,7 @@ use crate::model::Verdict;
 use crate::pull_request_edit::CommentRef;
 use crate::{Actor, PullRequest, PullRequestHost, PullRequestId, Status, Task, TaskId};
 
-pub use seed::{Seed, seeded};
+pub use seed::{Seed, seeded, tell_unread_chats};
 
 /// How long an entry stays after its last news once it's read, in seconds.
 pub const KEEP_READ: i64 = 30 * 24 * 3600;
@@ -123,8 +123,10 @@ pub enum What {
     AsksToUse { tool: String },
     /// The ticket's agent ended its turn without completing it.
     Stopped,
-    /// The ticket's agent failed for good, or the bot in its own chat.
+    /// The ticket's agent failed for good, or the one of a chat without a ticket, or the bot in its own chat.
     Failed,
+    /// A turn of the chat ended out of the operator's sight, with what was said last, if anything.
+    Replied,
     /// The bot can't take what its workers ask.
     Unavailable,
 }

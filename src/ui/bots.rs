@@ -370,10 +370,6 @@ impl WorkspaceView {
             .or_else(|| self.bot_unavailable(bot, cx))
     }
 
-    pub(super) fn bots_needing_operator(&self, cx: &App) -> usize {
-        self.bots.iter().filter(|bot| self.bot_asks(bot, cx).is_some()).count()
-    }
-
     /// Shows the request `thread`'s chat waits on the operator for, if it
     /// has one open: scrolled to, and a questionnaire focused.
     pub(super) fn show_operator_request(&self, thread: &str, cx: &mut Context<Self>) {

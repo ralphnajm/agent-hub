@@ -1,0 +1,117 @@
+# A turn that ends in a chat of the operator's, or a bot's own, while they look elsewhere is that chat's entry:
+# one a chat, without a desktop notification, and read once the chat is opened anywhere. On screen it makes
+# none. A turn that failed there says so, and notifies. Only the inbox counts what's new: the rest of the rail
+# and the rows of the chats and bots stay as they are.
+# env: AR_TEST_START=inbox
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Conversations
+click Start a chat
+text Message Hub
+click 835 444
+type paint the door
+key Return
+item OK: paint the door
+click Start a chat
+text Message Hub
+notext paint the door, current page
+click 835 444
+type second chat
+key Return
+item OK: second chat
+entity thread "title=second chat" state=idle
+# What was said on screen is no entry.
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 0
+move 700 600
+settled
+shot before
+mark
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "The paint is dry", "reply": false}' 'Sent to thread'
+text Inbox, 1 unread
+entity inbox_entry what.type=replied by.type=agent unread=true n=1
+sql SELECT json_extract(body, '$.excerpt') LIKE '%The paint is dry%' FROM entities WHERE kind = 'inbox_entry' => 1
+entity thread "title=paint the door" state=idle
+settled
+# The rail under the inbox is as it was, and no row of the chat list has a dot.
+unchanged 0 88 52 200
+shot conversations
+sh colors=$(convert "$XDG/../inbox-chat-answers-conversations.png" -crop 312x240+56+80 -format %c histogram:info:) && ! grep -qi '#74ADE8' <<< "$colors"
+# Another turn is the same entry; a bot's own chat has one of its own.
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "And so is the frame", "reply": false}' 'Sent to thread'
+entity inbox_entry what.type=replied by.type=agent unread=true n=2
+click Hubie
+text Message Hubie
+click last second chat
+text second chat, current page
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "19d0000000b-1-0", "message": "The index is ready", "reply": false}' 'Sent to thread'
+within 30 entity inbox_entry what.type=replied by.type=bot by.id=hubie unread=true n=1
+text Inbox, 2 unread
+click Inbox, 2 unread
+text paint the door, unread
+text Hubie, unread
+move 700 600
+settled
+shot inbox
+# Opened from the list, it's read.
+click paint the door, unread
+text paint the door, current page
+text Message Hub
+entity inbox_entry by.type=agent unread=false n=2
+settled
+shot answer
+# So it is opened in Conversations.
+click Conversations
+click Hubie
+text Message Hubie
+entity inbox_entry by.id=hubie unread=false
+text Inbox
+# What they asked themselves, and left.
+click paint the door
+text paint the door, current page
+click Message Hub
+type on go tell me the colour
+key Return
+entity thread "title=paint the door" state=running
+click Hubie
+text Message Hubie
+sh for chat in "$XDG"/data/agent-hub/no-repo/*/; do touch "$chat/go"; done
+entity inbox_entry by.type=agent what.type=replied unread=true n=3
+nolog Desktop notification
+# A turn that fails there is the chat's entry too, and notifies.
+sh python3 scripts/mcp-call.py "second chat" thread_send '{"thread": "@paint the door", "message": "Run into an error", "reply": false}' 'Sent to thread'
+log Desktop notification: paint the door: Agent failed: 
+entity inbox_entry by.type=agent what.type=failed unread=true n=4
+# The inbox opens it again, at what's new, and it's read; what fails on screen makes no news.
+click Inbox, 1 unread
+text paint the door, current page
+entity inbox_entry by.type=agent unread=false
+settled
+shot failed
+click Message Hub
+type another error
+key Return
+item another error
+entity thread "title=paint the door" state=failed
+entity inbox_entry by.type=agent unread=false n=4
+# An answer in the chat of a ticket's agent, while the ticket is blocked: nothing else would tell of it.
+sh python3 scripts/mcp-call.py "Hubie chat" task_create "{\"title\": \"Tidy the readme\", \"purpose\": \"One heading for each part.\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}" AH-1
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t1", "status": "in_development"}'
+log Desktop notification: AH-1: Tidy the readme: Agent stopped
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t1", "status": "blocked", "comment": "Which heading, @you?"}'
+entity task "title=Tidy the readme" status=blocked
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'thread:%' => 2
+click AH-1 Tidy the readme, unread
+click Open chat Task AH-1: Tidy the readme
+click Message Hub
+type on go say which heading
+key Return
+entity thread "title=Task AH-1: Tidy the readme" state=running
+click Conversations
+click Hubie
+text Message Hubie
+sh for tree in "$REPO"/.agent-hub/worktrees/task-ah-1-*/; do touch "$tree/go"; done
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND id LIKE 'thread:%' => 3
+text Inbox, 1 unread
+click Inbox, 1 unread
+click Task AH-1: Tidy the readme, unread
+text Task AH-1: Tidy the readme, current page

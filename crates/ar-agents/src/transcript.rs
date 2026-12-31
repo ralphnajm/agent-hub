@@ -394,6 +394,15 @@ impl Transcript {
         Some(*review)
     }
 
+    /// What the running turn, about to end, comes to.
+    pub fn turn_ending(&self) -> TurnEnding {
+        let turn = self.turn_start().and_then(|start| self.items.get(start..)).unwrap_or_default();
+        TurnEnding {
+            reply: turn.iter().rev().filter_map(words).find(|text| !is_no_reply(text)).map(str::to_owned),
+            to_operator: turn.iter().any(from_operator),
+        }
+    }
+
     /// Finalizes the quiet row before the next turn can start. Keep a last
     /// message outside the row if nothing was posted and the agent had words
     /// for the user. On failure, the error or stop notice is added separately.
@@ -1169,6 +1178,15 @@ fn words(item: &Item) -> Option<&str> {
     }
 }
 
+/// What a turn came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TurnEnding {
+    /// Its last words but [`NO_REPLY`]; none when it said nothing.
+    pub reply: Option<String>,
+    /// Whether a message of the operator's started or joined it.
+    pub to_operator: bool,
+}
+
 /// Whether a finished turn of these items left nothing to read: its last words
 /// are [`NO_REPLY`], or it has none.
 pub fn ends_silently(turn: &[Item]) -> bool {
@@ -1309,6 +1327,21 @@ pub fn answer_alone(items: &[Item]) -> Option<Option<i64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_comes_to_its_own_last_words_and_says_whether_they_were_asked_for() {
+        let mut chat = Transcript::default();
+        assert_eq!(chat.turn_ending(), TurnEnding::default());
+        chat.push_user("Which color?".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
+        chat.apply(Event::TextDelta("Blue".into()));
+        assert_eq!(chat.turn_ending(), TurnEnding { reply: Some("Blue".into()), to_operator: true });
+        chat.apply(Event::TurnFinished { error: None });
+        // The next says nothing of its own.
+        chat.push_user("Tick".into(), Vec::new(), Vec::new(), Origin::App, Vec::new());
+        assert_eq!(chat.turn_ending(), TurnEnding::default());
+        chat.apply(Event::TextDelta(NO_REPLY.into()));
+        assert_eq!(chat.turn_ending(), TurnEnding::default());
+    }
 
     #[test]
     fn labels_tokens_and_percentages() {

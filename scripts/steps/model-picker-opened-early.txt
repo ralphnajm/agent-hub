@@ -1,0 +1,20 @@
+# The model picker opened before Hub's models are there, as right after the app starts: when they come they fill the room
+# it has, and nothing in it moves from under the pointer. The tab is clicked where it was before they came.
+# setup: "$ROOT/scripts/ui-agents.py" hub claude --stand-in
+# setup: touch "$XDG/state/hold-models"
+# env: AR_FAKE_CLAUDE_VERSION=2.1.300
+# env: AR_FAKE_CLAUDE_FIXTURES=$PWD/crates/ar-claude/tests/fixtures/2.1.332
+within 30 sql SELECT json_extract(body, '$.readiness') LIKE '%2.1.327%' FROM entities WHERE kind = 'agent_offer' AND id = 'claude' => 1
+click Model and effort
+move Claude Code models
+settled
+shot before
+mark
+sh rm "$XDG/state/hold-models"
+text GPT-6.2 Sol
+settled
+shot after
+# The tabs, pixel for pixel, and the click where the pointer rests.
+unchanged 756 20 322 46
+click 828 43
+text Update Claude Code to 2.1.327 or newer

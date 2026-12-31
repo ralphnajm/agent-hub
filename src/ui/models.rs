@@ -25,6 +25,14 @@ use ar_agents::{AgentKind, ModelOption, Provider, Readiness};
 /// The most of a list of models that shows without scrolling, in pixels.
 const LIST_HEIGHT: f32 = 320.;
 
+/// Whether an agent hadn't listed its models yet when the picker drawn here opened. Such a picker has the room of a
+/// full one for as long as it's open: its models would otherwise move what's in it from under the pointer as they come.
+pub fn opened_early(groups: &[Group], window: &mut Window, cx: &mut App) -> bool {
+    let early = groups.iter().any(|group| group.note().is_some());
+    // Kept while the picker is drawn, so each opening asks again.
+    *window.use_keyed_state("models-opened-early", cx, |_, _| early).read(cx)
+}
+
 /// What picking a model does with its agent and its id.
 pub type OnPick = Rc<dyn Fn(AgentKind, &str, &mut Window, &mut App)>;
 
@@ -208,6 +216,7 @@ impl RenderOnce for ModelList {
         #[allow(clippy::cast_precision_loss)]
         let height = self.groups.iter().map(lines).max().unwrap_or(0) as f32 * 2.125;
         let height = (window.rem_size() * height).min(px(LIST_HEIGHT));
+        let height = if opened_early(&self.groups, window, cx) { px(LIST_HEIGHT) } else { height };
         if let Some(Group { agent, sections }) = group {
             let several = sections.len() > 1;
             for section in sections {

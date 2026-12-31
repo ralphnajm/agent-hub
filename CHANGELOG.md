@@ -218,6 +218,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- The model picker stays as it is when opened before the models are there, as right after the start. It grew when they came, so a click on an agent's tab could land beside it and do nothing.
 - **Keep as local**, on a project Linear refused to make, keeps it here. It failed with an error.
 - An agent's question shows only where you answer it, not in the conversation and as "Waiting for you" too. Once answered it stays in the conversation. The box is as tall for each question of several, and long lists of choices scroll in it.
 - A usage limit shows once, in the Paused bar, which no longer pushes the conversation up. If you go on past it, the conversation says what stopped the turn. "Thinking" shows once too.

@@ -25,7 +25,8 @@ in the window, from its top left, in pixels:
     move 120 40               to rest there; or `move Not them`, by name as a click
     click 120 40              left button; `rclick` right, `dclick` double
     click Release check       ... in the middle of the one visible accessible node with that
-                              name, once there is one (where a layout may move it)
+                              name, once there is one and it's at rest: a dialog slides in as
+                              it opens, and a person clicks a button where it stops
     click last Review CR-1    ... of the lowest of the visible nodes with that name, as the
                               newest message's link where earlier ones read the same
     drag 100 200 300 200      press, move, release
@@ -517,6 +518,69 @@ def center_of(name, lowest=False):
     return x + width // 2, y + height // 2
 
 
+class SyncValue(c.Structure):
+    _fields_ = [("hi", I), ("lo", U)]
+
+
+class ConfigureNotify(c.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("event", L), ("window", L),
+                ("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I), ("above", L),
+                ("override_redirect", I)]
+
+
+query_counter = api(c.CDLL("libXext.so.6"), "XSyncQueryCounter", I, P, L, P)
+CONFIGURE_NOTIFY = 22
+# Longer than the app waits between two frames.
+FRAME = 0.034
+synced = 0
+
+
+def redrawn(window):
+    """Has the app draw its window, and waits until it has got to it, however busy the machine is. It's asked as a
+    window manager does (_NET_WM_SYNC_REQUEST, then where the window is), and says from its main loop that it got
+    there, which has it draw at its next frame. Asked again after that, it has drawn when it says so."""
+    global synced
+    kind, form, count, remains, data = L(), I(), L(), L(), P()
+    get_property(display, window, intern(display, b"_NET_WM_SYNC_REQUEST_COUNTER", 0), 0, 1, 0, 0, c.byref(kind),
+                 c.byref(form), c.byref(count), c.byref(remains), c.byref(data))
+    if not data.value:
+        raise AssertionError("the window has no sync counter")
+    counter = c.cast(data, c.POINTER(L))[0]
+    free(data)
+    frame, (left, top) = WindowAttributes(), origin(window)
+    attributes_of(display, window, c.byref(frame))
+    for _ in range(2):
+        synced += 1
+        ask, configure, value = XEvent(), XEvent(), SyncValue()
+        ask.message = ClientMessage(type=CLIENT_MESSAGE, send_event=1, display=display, window=window,
+                                    message_type=intern(display, b"WM_PROTOCOLS", 0), format=32)
+        ask.message.data[0] = intern(display, b"_NET_WM_SYNC_REQUEST", 0)
+        ask.message.data[2] = synced
+        configure.pad[:] = [0] * 24
+        c.cast(c.byref(configure), c.POINTER(ConfigureNotify))[0] = ConfigureNotify(
+            type=CONFIGURE_NOTIFY, send_event=1, display=display, event=window, window=window, x=left, y=top,
+            width=frame.width, height=frame.height)
+        send_event(display, window, 0, 0, c.byref(ask))
+        send_event(display, window, 0, 0, c.byref(configure))
+        deadline = time.monotonic() + stretched(POLL_TIMEOUT)
+        while not (query_counter(display, counter, c.byref(value)) and value.lo == synced):
+            if time.monotonic() >= deadline:
+                raise AssertionError("the app doesn't answer")
+            time.sleep(0.005)
+        time.sleep(FRAME)
+
+
+def resting_center(window, name, lowest=False):
+    """`center_of`, once the app has drawn the node in the same place again: not on its way, as while a dialog slides
+    in. Two looks alone wouldn't tell, since a busy app can be long in drawing the next frame."""
+    before = center_of(name, lowest)
+    if isinstance(before, str):
+        return before
+    redrawn(window)
+    after = center_of(name, lowest)
+    return after if isinstance(after, str) or after == before else f"{name!r} is moving, from {before} to {after}"
+
+
 def fit_controls(window, names):
     """The named controls are whole in the window and don't cover one another."""
     import pyatspi
@@ -700,7 +764,7 @@ def run(steps, window, out, name):
                     found = []
                     last = rest.startswith("last ")
                     def check():
-                        at = center_of(rest.removeprefix("last "), lowest=last)
+                        at = resting_center(window, rest.removeprefix("last "), lowest=last)
                         if isinstance(at, str):
                             return at
                         found[:] = at

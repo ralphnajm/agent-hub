@@ -41,15 +41,12 @@ impl ChatView {
         );
         let view = cx.entity();
         Some(Popover::new("model-picker").anchor(gpui::Anchor::BottomRight).trigger(trigger).content(
-            move |_, _, cx| {
+            move |_, window, cx| {
                 let this = view.read(cx);
-                let theme = cx.theme();
                 let current_model = this.current_model(cx);
                 let current = current_model.as_ref().map(|model| model.id.clone());
                 let efforts = current_model.map_or_default(|model| model.efforts);
                 let chosen_effort = this.current_effort(cx);
-                let heading =
-                    |text: &'static str| div().text(Text::Sm, cx).text_color(theme.muted_foreground).child(text);
                 let active = this.shown_agent(cx);
                 let picking = view.clone();
                 let on_pick: OnPick = std::rc::Rc::new(move |agent, id, window, cx| {
@@ -58,6 +55,10 @@ impl ChatView {
                 let is_bots = this.thread(cx).is_bot_home();
                 let from = if is_bots { models::From::Hub } else { models::From::Installed };
                 let groups = models::groups(this.catalog.read(cx), from, cx);
+                let opened_early = models::opened_early(&groups, window, cx);
+                let theme = cx.theme();
+                let heading =
+                    |text: &'static str| div().text(Text::Sm, cx).text_color(theme.muted_foreground).child(text);
                 let models = models::list(groups, active.zip(current), active, &on_pick);
                 let effort_pills = (!efforts.is_empty()).then(|| {
                     h_flex().gap_1().children(efforts.iter().enumerate().map(|(index, effort)| {
@@ -84,6 +85,10 @@ impl ChatView {
                     .child(models)
                     .when_some(effort_pills, |this, pills| {
                         this.child(v_flex().gap_1p5().child(heading("Effort")).child(pills))
+                    })
+                    // The efforts' room, until the models say which there are.
+                    .when(opened_early && efforts.is_empty(), |this| {
+                        this.child(v_flex().invisible().gap_1p5().child(heading("Effort")).child(div().h_6()))
                     })
             },
         ))

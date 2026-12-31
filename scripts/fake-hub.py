@@ -3,7 +3,8 @@
 of the runner's tests: one turn a process, as `helper/src/protocol.ts` has it. It never reaches a model.
 
     fake-hub.py --version   the version of pi it says it is
-    fake-hub.py --models    MODELS, of the plans named after it
+    fake-hub.py --models    MODELS, of the plans named after it; in a check, once no file `hold-models` is in its
+                            state folder
     fake-hub.py --usage     the ChatGPT plan's usage: its 5-hour window is used up after `limit`, until it resets
     fake-hub.py --title     names a chat as fake-claude.py does: `autoname` and `failtitle` in the message
     fake-hub.py             a turn
@@ -647,6 +648,12 @@ def main():
     if mode == "--version":
         print("1.11.0 (pi)")
     elif mode == "--models":
+        # Not for good: a check that fails leaves the file.
+        held_until = time.monotonic() + 60
+        while (state := os.environ.get("XDG_STATE_HOME")) and Path(state, "hold-models").exists():
+            if time.monotonic() > held_until:
+                break
+            time.sleep(0.05)
         print(json.dumps(of_plans(sys.argv[2:])))
     elif mode == "--usage":
         usage()

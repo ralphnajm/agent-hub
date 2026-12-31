@@ -465,7 +465,8 @@ pub fn definitions(role: ToolRole) -> Value {
 /// what a turn on a ticket or a chat usually needs. The others it finds by
 /// searching ([`catalog`]), so they cost its first request nothing. A bot's
 /// are [`BOT_EVERYDAY`].
-const EVERYDAY: [&str; 9] = [
+const EVERYDAY: [&str; 10] = [
+    crate::inbox::TOOL,
     "set_steps",
     "task_get",
     "task_plan",
@@ -591,7 +592,7 @@ impl<H: Host> Server<H> {
         if let Value::Array(list) = &mut tools
             && self.asks
         {
-            list.push(ask_user::definition());
+            list.push(ask_user::definition(self.role));
         }
         tools
     }

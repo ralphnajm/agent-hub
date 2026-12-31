@@ -2147,7 +2147,7 @@ Conversations. The lists of what waits (Waiting on me, Waiting on you, a chat's 
   something happened after it.
 - **How long.** `inbox::prune`, at start and daily with the action log, forgets read and deleted entries 30 days after
   their last news, and those whose subject is gone. Unread ones stay, and so does what a bot wrote,
-  read or not, until the operator deletes its entry; the post goes with it. An entry goes at once when its ticket is deleted.
+  read or not, until the operator deletes its entry; the post goes with it. An agent's request stays while it's open, and goes as other entries do once it's over. An entry goes at once when its ticket is deleted.
 - **The first one** is made by `2026_12_29_inbox_from_what_waits`: what asks them something then, dated when it last
   changed. The `imported` marker `inbox` keeps it from being made again. `2026_12_31_unread_chats_in_the_inbox` made
   entries of the chats marked unread before (`tell_unread_chats`) and dropped the marks.
@@ -2187,7 +2187,18 @@ request: an `update`, or a `message`, which also makes a desktop notification. A
 and the replies under it. Each is an entry of its own and never takes another's place. It isn't a project update, which
 sets a project's health and goes to Linear; it only looks like one ([`ui::post_page`](../src/ui/post_page.rs)).
 
-- **Sending**: `inbox_send`, for bots alone, from a turn or a script (`agent-hub call`).
+- **Sending**: `inbox_send`: a bot's from a turn or a script (`agent-hub call`), and a request from the agent of a chat.
+- **An agent's request** is a `bot_post` too, for what blocks a chat of the operator's while they're away. It has the
+  chat (`thread`) in place of a bot and is stored as a `message`, which an older version reads as one of a deleted bot;
+  the app calls it a Request. An agent that works for a bot has no such tool, and `Op::Request` refuses it.
+  - **One need, one entry.** A chat has one open request (`BotPost::is_open`), not counting one whose entry was
+    deleted. `WorkspaceView::may_request` refuses one while a question or permission request waits in the chat, or while
+    the thread works on or plans an open ticket, where it's to ask instead.
+  - **The answer** is the operator's own message in the chat (`Origin::User`, `ThreadRunner::accept_answer`), queued with
+    `Op::Take` as a reply to a bot is. Its turn is the chat's, so nothing below about turns for the inbox applies.
+  - **Over without it** (`RequestOver`, `runner::request_over`): the operator wrote in the chat or marked it done, or the
+    agent asked a question there, whose entry then doesn't notify again (`tell_asked`). Stopping a turn leaves it open.
+  - **It goes with its chat**: deleted, or a bot's now (`observe_threads`).
 - **A turn for the inbox** has an `ar_agents::delivery::Addressee` (see [Whom a bot's turn answers](#whom-a-bots-turn-answers)), from its message:
   `Origin::InboxReply` for a reply under a post, `Origin::Automation` for an automation's message. Such a turn is its own:
   only the operator's chat message joins it, and brings it back to the chat (`ThreadRunner::back_to_chat`).
@@ -2416,7 +2427,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `bot_delete` | Deletes another bot as the app's Delete does, through the same `WorkspaceView::delete_bot` (`src/ui/bot_delete.rs`): it stops, its home goes to the trash, its scripts stop and its automations no longer run, and its open tickets go to the operator if they have an agent and become unassigned otherwise. Takes `bot` (its id, `bot:<id>` or its exact name; one that's unknown or shared is refused with the list of bots) and `let_workers_finish` (the dialog's checkbox, but true by default; false stops its running workers). A bot can't delete itself. An outcome in the status bar says who deleted which bot. Every role, but not through `agent-hub call`: `keys::resolve` refuses it to a bot's key, so no script deletes one unattended. |
 | `bot_settings_get`, `bot_settings_set` | A bot only, and only its own settings: `avatar` reads `default`, `generated` or `image`, and is set to `"default"`, `"shuffle"` (the next generated look) or `{"image": "<path in its home>"}`. The user is told of a change. A picture is read in the background, so the call answers once it's kept. |
 | `usage_status` | The usage of each plan (`plans`, by `provider`) from the app's local copy: each window's share used and reset time, whether the plan is limited and until when, credits, banked resets. Every role has it. |
-| `inbox_send` | A bot only: writes to the operator's inbox, for what belongs to no ticket or pull request. Takes `kind` (`update`, or `message`, which also notifies), `title` and `text` (Markdown); answers with the post's id. Also from scripts through `agent-hub call`. See [What bots write to the inbox](#what-bots-write-to-the-inbox). |
+| `inbox_send` | Writes to the operator's inbox, for what belongs to no ticket or pull request. A bot's takes `kind` (`update`, or `message`, which also notifies), `title` and `text` (Markdown), also from scripts through `agent-hub call`. An agent's takes `title` and `text`: a request it can't go on without. Not for an agent that works for a bot. Answers with the post's id. See [What bots write to the inbox](#what-bots-write-to-the-inbox). |
 | `app_usage` | A bot only: how the app itself is used, as totals over a range of days (`from` and `to`, both included; the last 7 days by default), with what never happened in it and the first day counted. Read-only. See [How the app is used](#how-the-app-is-used). |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines the

@@ -45,7 +45,7 @@ use ar_tasks::bot_posts::{BotPostId, PostKind};
 use ar_tasks::inbox::{self, Inbox, InboxAction, InboxEntry, News, Place, Subject, What};
 use ar_tasks::model::Verdict;
 use ar_tasks::sync::ThreadEvent;
-use ar_tasks::{Actor, Task, TaskId, ThreadRef};
+use ar_tasks::{Actor, RequestOver, Task, TaskId, ThreadRef};
 
 /// The section's live state; the entry open is in the sidebar's saved state.
 pub struct InboxPage {
@@ -229,7 +229,8 @@ fn words(entry: &InboxEntry, who: Option<&str>) -> String {
         }
         What::Replied => ("Replied".into(), entry.excerpt.as_str()),
         What::Unavailable => return entry.excerpt.clone(),
-        // Its title stands before it.
+        // Its title stands before it. What a chat's agent sends is a request.
+        What::Posted { .. } if matches!(entry.by, Some(Actor::Agent { .. })) => return format!("{someone} · Request"),
         What::Posted { kind } => return format!("{someone} · {}", kind.label()),
     };
     if said.is_empty() { happened } else { format!("{happened}: {said}") }
@@ -259,8 +260,8 @@ fn replied_unseen(entries: &[InboxEntry], thread: &str) -> bool {
 }
 
 impl WorkspaceView {
-    /// The entries listed: not one whose chat is in a repo that was taken off the list, nor a reply its
-    /// chat's row says.
+    /// The entries listed: not one whose chat is in a repo that was taken off the list, nor what that chat's
+    /// agent asked for, nor a reply its chat's row says.
     fn inbox_entries<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a InboxEntry> {
         let chats = LazyCell::new(|| self.user_chats());
         let has_row = move |id: &str| {
@@ -269,6 +270,10 @@ impl WorkspaceView {
         };
         listed(&self.inbox.entries.read(cx).get().entries, has_row)
             .filter(|entry| self.entry_title(&entry.subject, cx).is_some())
+            .filter(|entry| match (&entry.subject, &entry.by) {
+                (Subject::Post(_), Some(Actor::Agent { thread })) => self.workspace.chat(&thread.id).is_some(),
+                _ => true,
+            })
     }
 
     /// Whether the row of the chat of `thread` has the dot: it replied while the operator looked elsewhere.
@@ -452,9 +457,10 @@ impl WorkspaceView {
         self.inbox_says(&InboxAction::Happened(news), cx);
     }
 
-    /// `request` of the agent of `thread`, a chat of the operator's or a bot's own, waits on them.
+    /// `request` of the agent of `thread`, a chat of the operator's or a bot's own, waits on them. A question
+    /// takes the place of what the agent asked for in the inbox before, about which they were notified.
     pub(super) fn tell_asked(
-        &self,
+        &mut self,
         thread: &ThreadRef,
         request: &ar_agents::PermissionRequest,
         cx: &mut Context<Self>,
@@ -465,7 +471,14 @@ impl WorkspaceView {
             }
             None => (What::AsksToUse { tool: request.tool.clone() }, &request.summary),
         };
+        let asks = what == What::Asks;
         self.tell_of_chat(thread, what, excerpt.clone(), cx);
+        if asks && crate::runner::request_over(&thread.id, RequestOver::Asked) && !self.looks_at_chat(&thread.id, cx) {
+            let subject = Subject::Thread(thread.id.clone());
+            if let Some(entry) = Self::stored_entry(&subject) {
+                self.inbox.told.insert(subject, entry.n);
+            }
+        }
     }
 
     /// News of the chat of `thread`, by its bot or its agent.
@@ -588,7 +601,7 @@ impl WorkspaceView {
     }
 
     /// The chat of an entry, by its thread's id: the operator's, or a bot's own.
-    fn entry_thread(&self, id: &str, cx: &App) -> Option<ThreadRef> {
+    pub(super) fn entry_thread(&self, id: &str, cx: &App) -> Option<ThreadRef> {
         let repo = match self.runners.get(id) {
             Some(runner) => runner.read(cx).cwd().to_path_buf(),
             None => match self.bot_of_thread(id) {
@@ -1322,6 +1335,10 @@ mod tests {
         assert_eq!(said(What::Replied, hubie, "It's blue"), "Replied: It's blue");
         assert_eq!(said(What::Replied, None, ""), "Finished");
         assert_eq!(said(What::Posted { kind: PostKind::Update }, hubie, "Two invoices"), "Hubie · Update");
+        let agent = Actor::Agent { thread: ThreadRef { repo: "/work".into(), id: "t1".into() } };
+        let request = InboxEntry { by: Some(agent), ..entry(1, 1, true) };
+        let request = InboxEntry { what: What::Posted { kind: PostKind::Message }, ..request };
+        assert_eq!(words(&request, Some("Codex")), "Codex · Request");
         let on_post = InboxEntry { subject: Subject::Post(BotPostId(3)), ..entry(1, 1, true) };
         let on_post = InboxEntry { what: What::Replied, excerpt: "By Friday".into(), ..on_post };
         assert_eq!(words(&on_post, hubie), "Hubie replied: By Friday");

@@ -37,7 +37,8 @@ key Return
 item OK: hello
 sh python3 scripts/bot-shell.py watcher 'agent-hub call inbox_send "{\"kind\": \"update\", \"title\": \"Friday is a holiday\", \"text\": \"The target is 32 hours.\"}" | grep -q bp3'
 entity inbox_entry subject=post:bp3 by.id=watcher unread=true
-sh ! MCP_ROLE=agent python3 scripts/mcp-call.py "Watcher chat" inbox_send '{"kind": "update", "title": "No", "text": "No"}'
+# A worker has no such tool.
+sh ! MCP_ROLE=worker python3 scripts/mcp-call.py "Watcher chat" inbox_send '{"title": "No", "text": "No"}'
 nolog Desktop notification
 # Deleted from the list, and back; what's open over a restart shows again.
 click Inbox, 1 unread

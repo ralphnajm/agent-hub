@@ -72,7 +72,7 @@ mod commands;
 mod elsewhere;
 mod starting;
 use commands::Commands;
-pub use elsewhere::automation_number;
+pub use elsewhere::{automation_number, request_over};
 pub use starting::SdkState;
 use starting::{First, SdkWait};
 
@@ -1341,7 +1341,7 @@ impl ThreadRunner {
         self.finished_at = Some(now());
         crate::mcp::close_thread(&self.id);
         self.forget_restart();
-        self.close_questions(cx);
+        self.user_went_on(cx);
         self.end_pause(cx);
         cx.emit(SaveThread);
         cx.emit(ThreadEvent::MarkedDone);
@@ -1866,7 +1866,7 @@ impl ThreadRunner {
         self.wait.ask(Instant::now());
         let started = self.run(steps, cx);
         if started {
-            self.close_questions(cx);
+            self.user_went_on(cx);
         } else {
             self.wait.forget();
         }
@@ -1894,7 +1894,7 @@ impl ThreadRunner {
         };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
-        self.close_questions(cx);
+        self.user_went_on(cx);
     }
 
     /// The messages waiting for the agent that can still be taken back, in

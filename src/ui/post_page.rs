@@ -1,17 +1,22 @@
 //! The page of what a bot wrote to the user's inbox ([`ar_tasks::bot_posts`]): its text as a project's update
 //! reads, the conversation under it and the box to reply in, which says what a reply waits for. It's opened
 //! from its entry, or from the row its turn left in the bot's chat.
+//!
+//! The request of a chat's agent has the same page, with a link to its chat. Once it's over, what ended it is in
+//! the place of the box.
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement as _, ParentElement as _, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+use gpui_component::button::Button;
 use gpui_component::input::{Escape, InputEvent, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::attachments;
+use super::hover_card::{HoverCardExt as _, Target};
 use super::keep_place::KeepPlace;
 use super::places;
 use super::pull_request::comment_preview;
@@ -22,13 +27,14 @@ use crate::app_usage::ran;
 use crate::clock::now;
 use crate::data::{self, Live};
 use crate::runner::ThreadRunner;
+use crate::ui::icons::{IconName, icon};
 use crate::ui::parts::{BoxState, message_box, message_text, send_button, send_keys};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text, Type, space};
 use crate::usage::clock_time;
 use ar_data::app_usage::{Command, How};
 use ar_store::threads::ThreadState;
-use ar_tasks::Actor;
 use ar_tasks::bot_posts::{self, BotPost, BotPostAction, BotPostId, Op, PostReply, ReplyState};
+use ar_tasks::{Actor, RequestOver, ThreadRef};
 
 /// The width of its text, as a ticket's.
 const TEXT_WIDTH: f32 = 760.;
@@ -40,6 +46,13 @@ pub(super) struct PostPage {
     focus: FocusHandle,
     scroll: ScrollHandle,
     keep: KeepPlace,
+}
+
+impl PostPage {
+    /// Whether what it shows is still stored: a request goes with its chat.
+    pub(super) fn is_there(&self, cx: &App) -> bool {
+        self.post.read(cx).get().is_some()
+    }
 }
 
 /// What the page goes to reply `n` by.
@@ -56,6 +69,17 @@ fn keep_draft(id: BotPostId, text: &str) {
             state.board_drafts.post_replies.insert(id.0, text.to_owned());
         }
     });
+}
+
+/// What ended the request `post`, whose chat is still `there`; none while the user can answer it.
+fn ended(post: &BotPost, there: bool) -> Option<&'static str> {
+    match post.over {
+        _ if !post.replies.is_empty() => Some("Answered"),
+        Some(RequestOver::InChat) => Some("You answered in the chat"),
+        Some(RequestOver::Asked) => Some("Asked in the chat instead"),
+        // A deleted chat takes its request along.
+        None => (!there).then_some("The chat's repo isn't in your list"),
+    }
 }
 
 /// What the reply that waits longest under a post waits for, with its bot's thread as `runner` has it.
@@ -86,7 +110,19 @@ impl WorkspaceView {
 
     pub(super) fn make_post_page(id: BotPostId, window: &mut Window, cx: &mut Context<Self>) -> PostPage {
         let post = Live::new(bot_posts::KINDS, move |read| bot_posts::get(read, id), cx);
-        cx.observe(&post, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&post, window, move |this, post, window, cx| {
+            if post.read(cx).get().is_none() {
+                this.drop_gone(cx);
+            } else if let Some(page) = this.post_page(id)
+                && page.input.focus_handle(cx).is_focused(window)
+                && !this.takes_reply(page, cx)
+            {
+                // It's over: the box goes, and what's under it keeps the keys.
+                page.focus.focus(window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         let draft = places::store().read(|state| state.board_drafts.post_replies.get(&id.0).cloned());
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(1, 8).placeholder("Reply…");
@@ -105,14 +141,13 @@ impl WorkspaceView {
         PostPage { post, input, focus: cx.focus_handle(), scroll: ScrollHandle::new(), keep: KeepPlace::default() }
     }
 
-    /// Gives the keys to the reply box, or to the page where its bot is gone.
+    /// Gives the keys to the reply box, or to the page where nothing can be written.
     pub(super) fn focus_post(&self, id: BotPostId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.post_page(id) else { return };
-        let gone = page.post.read(cx).get().as_ref().is_none_or(|post| self.gone_bot(post));
-        if gone {
-            page.focus.focus(window, cx);
-        } else {
+        if self.takes_reply(page, cx) {
             page.input.update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            page.focus.focus(window, cx);
         }
     }
 
@@ -123,8 +158,18 @@ impl WorkspaceView {
         }
     }
 
-    fn gone_bot(&self, post: &BotPost) -> bool {
-        !self.bots.iter().any(|bot| bot.id == post.bot)
+    /// Whether who wrote `post` is gone: its bot, or the chat of its agent.
+    fn author_gone(&self, post: &BotPost) -> bool {
+        match &post.thread {
+            Some(thread) => self.workspace.chat(&thread.id).is_none(),
+            None => !self.bots.iter().any(|bot| bot.id == post.bot),
+        }
+    }
+
+    /// Whether the user can write under what `page` shows.
+    fn takes_reply(&self, page: &PostPage, cx: &App) -> bool {
+        let post = page.post.read(cx).get();
+        post.as_ref().is_some_and(|post| !self.author_gone(post) && (post.thread.is_none() || post.is_open()))
     }
 
     fn reply_to_post(&mut self, id: BotPostId, how: How, window: &mut Window, cx: &mut Context<Self>) {
@@ -152,9 +197,15 @@ impl WorkspaceView {
 
     pub(super) fn render_post(&self, id: BotPostId, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let page = self.post_page(id)?;
-        let post = page.post.read(cx).get().clone()?;
+        let mut post = page.post.read(cx).get().clone()?;
+        // Where the chat is now: a restored backup files those without a repo elsewhere.
+        if let Some(thread) = &mut post.thread
+            && let Some(chat) = self.entry_thread(&thread.id, cx)
+        {
+            *thread = chat;
+        }
         let theme = cx.theme().clone();
-        let bot = Actor::Bot { id: post.bot.clone() };
+        let author = post.author();
         let text = v_flex()
             .gap(space::M)
             .child(
@@ -165,7 +216,7 @@ impl WorkspaceView {
                     .typeset(Type::Title, cx)
                     .child(SharedString::from(post.title.clone())),
             )
-            .child(self.said_in_post("post", &post, &bot, Some(post.kind.label()), &post.text, post.at, cx));
+            .child(self.said_in_post("post", &post, &author, Some(post.label()), &post.text, post.at, cx));
         let replies: Vec<AnyElement> = post
             .replies
             .iter()
@@ -236,14 +287,14 @@ impl WorkspaceView {
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();
-        let gone = self.gone_bot(post);
+        let gone = self.author_gone(post);
         let name = match by {
-            // A bot that's gone keeps its name here.
-            Actor::Bot { .. } if gone => post.bot_name.clone(),
+            // One that's gone keeps its name here.
+            Actor::Bot { .. } | Actor::Agent { .. } if gone => post.bot_name.clone(),
             _ => self.actor_name(by),
         };
         let who = match by {
-            Actor::Bot { .. } if gone => h_flex()
+            Actor::Bot { .. } | Actor::Agent { .. } if gone => h_flex()
                 .gap(space::S)
                 .child(self.actor_avatar(by, IconSize::Md, cx))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name.clone())))
@@ -257,25 +308,63 @@ impl WorkspaceView {
             .text_color(theme.muted_foreground)
             .children(kind.map(|kind| h_flex().gap(space::XS).child(kind).child("·")))
             .child(moment(id, at, cx));
+        let chat = match by {
+            Actor::Agent { thread } => self.post_chat(thread, cx),
+            _ => None,
+        };
+        let files = match &post.thread {
+            Some(thread) => self.thread_folder(thread, cx),
+            None => self.bot_store.home(&post.bot),
+        };
         v_flex()
             .id(SharedString::from(id.to_owned()))
             .role(gpui::Role::Article)
             .aria_label(SharedString::from(format!("{name}: {}", comment_preview(text))))
             .w_full()
             .gap(space::S)
-            .child(h_flex().gap(space::S).child(who).child(when))
+            .child(h_flex().gap(space::S).child(who).children(chat).child(when))
             .child(div().w_full().typeset(Type::Prose, cx).child(attachments::task_text(
                 &format!("{id}-text"),
                 text,
-                &self.bot_store.home(&post.bot),
+                &files,
                 &[],
                 cx,
             )))
             .into_any_element()
     }
 
+    /// The chat of `thread` by its title, a link to it; none once it's gone.
+    fn post_chat(&self, thread: &ThreadRef, cx: &App) -> Option<AnyElement> {
+        let (_, meta) = self.workspace.chat(&thread.id)?;
+        let title = SharedString::from(meta.title.clone());
+        let theme = cx.theme();
+        let opened = thread.clone();
+        let link = h_flex()
+            .id("post-chat")
+            .role(gpui::Role::Link)
+            .aria_label(SharedString::from(format!("Chat {title}")))
+            .hover_card(Target::Thread(thread.clone()))
+            .min_w_0()
+            .cursor_pointer()
+            .gap(space::XS)
+            .text(Text::Sm, cx)
+            .text_color(theme.muted_foreground)
+            .hover(|style| style.text_color(theme.foreground))
+            .child(icon(IconName::Chats, IconSize::Sm).flex_none())
+            .child(div().min_w_0().truncate().child(title))
+            .on_click(move |_, window, cx| {
+                if let Some(view) = super::hover_card::workspace(cx) {
+                    view.update(cx, |this, cx| this.open_linked_thread(&opened, window, cx));
+                }
+            });
+        Some(link.into_any_element())
+    }
+
     /// How the last reply stands, or why none can be written.
     fn post_stands(&self, post: &BotPost, cx: &App) -> Option<String> {
+        if post.thread.is_some() {
+            return ended(post, !self.author_gone(post)).map(str::to_owned);
+        }
         let found = self.bots.iter().find(|bot| bot.id == post.bot);
         let Some(bot) = found else { return Some(format!("{} was deleted", post.bot_name)) };
         if post.replies.iter().any(PostReply::waits) {
@@ -298,7 +387,7 @@ impl WorkspaceView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let gone = self.gone_bot(post);
+        let closed = !self.takes_reply(page, cx);
         let focused = page.input.focus_handle(cx).is_focused(window);
         let empty = page.input.read(cx).value().trim().is_empty();
         let stands = self.post_stands(post, cx).map(|stands| {
@@ -312,11 +401,30 @@ impl WorkspaceView {
                 .text_color(cx.theme().muted_foreground)
                 .child(SharedString::from(stands))
         });
+        // What ended a request is in the box's place, but for what was being written in it.
+        if let Some(thread) = post.thread.clone().filter(|_| closed) {
+            let open = Button::new("post-open-chat").label("Open chat").small().on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.open_linked_thread(&thread, window, cx);
+                },
+            ));
+            let line = h_flex()
+                .gap(space::S)
+                .child(div().flex_1().min_w_0().children(stands))
+                .children((!self.author_gone(post)).then_some(open));
+            if empty {
+                return line.into_any_element();
+            }
+            return message_box("post-reply-box", BoxState::Ready { focused: false }, cx)
+                .child(message_text(task_files::textarea(&page.input).disabled(true)))
+                .child(line)
+                .into_any_element();
+        }
         message_box("post-reply-box", BoxState::Ready { focused }, cx)
-            .child(message_text(task_files::textarea(&page.input).disabled(gone)))
+            .child(message_text(task_files::textarea(&page.input).disabled(closed)))
             .child(
                 h_flex().gap(space::S).child(div().flex_1().min_w_0().children(stands)).child(
-                    send_button("send-post-reply", "Reply", send_keys()).disabled(gone || empty).on_click(
+                    send_button("send-post-reply", "Reply", send_keys()).disabled(closed || empty).on_click(
                         cx.listener(move |this, _, window, cx| this.reply_to_post(id, How::Button, window, cx)),
                     ),
                 ),

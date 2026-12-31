@@ -1,0 +1,155 @@
+# The agent of a chat that can't go on without the operator, who looks elsewhere, sends a request to their inbox: one
+# entry and one notification. Their answer under it is their message in the chat, where the agent goes on, and the page
+# says so. Answered in the chat instead, or asked there, the request is over: a question takes its entry's place
+# without a second notification. It's refused while a question waits, while another request is open, and on a ticket.
+# env: AR_TEST_START=inbox
+click Conversations
+click Start a chat
+text Message Hub
+click 835 444
+type second chat
+key Return
+item OK: second chat
+click Start a chat
+text Message Hub
+notext second chat, current page
+click 835 444
+type paint the door
+key Return
+item OK: paint the door
+entity thread "title=paint the door" state=idle
+click Message Hub
+type on go call mcp__agent-hub__inbox_send {"title":"Which color?","text":"The door is sanded. **Red** or blue?\n\nI'd take blue, as the frame is."}
+key Return
+entity thread "title=paint the door" state=running
+click last second chat
+text second chat, current page
+sh for chat in "$XDG"/data/agent-hub/no-repo/*/; do touch "$chat/go"; done
+log Desktop notification: Which color?: The door is sanded. Red or blue?
+entity bot_post id=bp1 "bot_name=Hub" kind=message
+entity inbox_entry subject=post:bp1 by.type=agent unread=true n=1
+entity thread "title=paint the door" state=idle
+# The turn that ended with it is the chat's dot, and no more.
+described paint the door => Unread
+text Inbox, 1 unread
+# One at a time.
+sh ! python3 scripts/mcp-call.py "paint the door" inbox_send '{"title": "Which color, again?", "text": "Red or blue?"}' > "$XDG/refused" 2>&1; grep -q '"Which color?" (bp1) is still in their inbox' "$XDG/refused"
+click Inbox, 1 unread
+click Which color?, unread
+text Which color?, current page
+text Hub: The door is sanded. Red or blue?
+text Chat paint the door
+text Inbox
+settled
+shot open
+key Return
+type Blue, two coats
+settled
+shot typed
+key ctrl+Return
+item Answer to your request \"Which color?\":\n\nBlue, two coats
+item OK: Answer to your request \"Which color?\": Blue, two coats
+text Answered
+notext Reply…
+entity bot_post id=bp1 replies.0.state=answered
+settled
+shot answered
+# The answer is the operator's own message there, once, and what comes of it is the chat's.
+click Open chat
+text paint the door, current page
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'user' AND body LIKE '%Answer to your request%' => 1
+settled
+shot chat
+# Another, answered in the chat: over in the inbox too, where a draft can still be read.
+click Conversations
+click last second chat
+text second chat, current page
+sh python3 scripts/mcp-call.py "paint the door" inbox_send '{"title": "Which handle?", "text": "Brass or steel?"}' "inbox as bp2"
+log Desktop notification: Which handle?: Brass or steel?
+click Inbox, 1 unread
+click Which handle?, unread
+click Reply…
+type Brass, I th
+entity inbox_entry subject=post:bp2 unread=false
+# Out of the box, back to the list, and unread again.
+key Escape
+key Escape
+key u
+text Inbox, 1 unread
+click Chat paint the door
+text paint the door, current page
+click Message Hub
+type steel please
+key Return
+item OK: steel please
+entity bot_post id=bp2 over=in_chat
+entity inbox_entry subject=post:bp2 unread=false
+click Inbox
+text You answered in the chat
+notext Reply
+settled
+shot in-chat
+# A request, then a question for the same: the question's entry is the unread one, and nobody is notified again.
+click Conversations
+click paint the door
+text paint the door, current page
+sh rm "$XDG"/data/agent-hub/no-repo/*/go
+click Message Hub
+type on go a question
+key Return
+entity thread "title=paint the door" state=running
+click last second chat
+text second chat, current page
+sh python3 scripts/mcp-call.py "paint the door" inbox_send '{"title": "Which lock?", "text": "Old or new?"}' "inbox as bp3"
+log Desktop notification: Which lock?: Old or new?
+sh for chat in "$XDG"/data/agent-hub/no-repo/*/; do touch "$chat/go"; done
+entity inbox_entry what.type=asks unread=true
+entity bot_post id=bp3 over=asked
+entity inbox_entry subject=post:bp3 unread=false
+text Inbox, 1 unread
+sh test "$(cat "$XDG"/state/agent-hub/logs/* | grep -c 'Desktop notification')" = 3
+# While that waits, a request would be the second entry for it.
+sh ! python3 scripts/mcp-call.py "paint the door" inbox_send '{"title": "Which lock, then?", "text": "Old or new?"}' > "$XDG/refused" 2>&1; grep -q 'You already asked in the chat' "$XDG/refused"
+click Inbox, 1 unread
+click Which lock?
+text Asked in the chat instead
+notext Reply…
+settled
+shot asked
+click paint the door, unread
+text Your own answer
+key Return
+key 2 Return
+notext Your own answer
+entity thread "title=paint the door" state=idle
+# On a ticket of the operator's, what's asked goes there.
+sh python3 scripts/mcp-call.py "second chat" task_create "{\"title\": \"Tidy the readme\", \"purpose\": \"One heading for each part.\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}" AH-1
+sh python3 scripts/mcp-call.py "second chat" task_update '{"id": "t1", "status": "in_development"}'
+log Desktop notification: AH-1: Tidy the readme: Agent stopped
+sh ! python3 scripts/mcp-call.py "Task AH-1: Tidy the readme" inbox_send '{"title": "Which heading?", "text": "One or two?"}' > "$XDG/refused" 2>&1; grep -q 'Ask on AH-1: move it to blocked with a comment that mentions @you' "$XDG/refused"
+sql SELECT count(*) FROM entities WHERE kind = 'bot_post' => 3
+# A restored backup files a chat without a repo in another folder than its request says: the answer still arrives.
+sh python3 scripts/mcp-call.py "paint the door" inbox_send '{"title": "Which hinge?", "text": "Left or right?"}' "inbox as bp4"
+sh python3 -c "import sqlite3, sys; db = sqlite3.connect(sys.argv[1], timeout=5); db.execute(\"UPDATE entities SET body = json_set(body, '$.thread.repo', '/gone') WHERE kind = 'bot_post' AND id = 'bp4'\"); db.commit()" "$XDG/data/agent-hub/hub.db"
+click Which hinge?, unread
+text Chat paint the door
+click Reply…
+type The left one
+key ctrl+Return
+item OK: Answer to your request \"Which hinge?\": The left one
+text Answered
+# Gone with its chat, also while it's on screen.
+sh python3 scripts/mcp-call.py "second chat" inbox_send '{"title": "Which paint?", "text": "Oil or water?"}' "inbox as bp5"
+click Which paint?, unread
+text Hub: Oil or water?
+click Conversations
+rclick last second chat
+text Delete
+key Up Return
+text Delete this chat?
+key Tab Return
+notext Delete this chat?
+click Inbox, 1 unread
+notext Which paint?
+sql SELECT count(*) FROM entities WHERE kind = 'bot_post' AND id = 'bp5' => 0
+nolog panicked

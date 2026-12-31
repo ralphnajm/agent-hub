@@ -112,9 +112,11 @@ const AGENT_TOOLS: &[&str] = &[
     "process_logs",
     "process_stop",
     "task_assign",
+    crate::inbox::TOOL,
 ];
 /// An agent working for a bot has no `pull_request_open`: it finishes with
-/// `task_complete`, and the bot opens the pull request.
+/// `task_complete`, and the bot opens the pull request. Nor does it write to
+/// the user's inbox: it asks its bot.
 const WORKER_TOOLS: &[&str] = &[
     "task_get",
     "task_list",
@@ -3047,7 +3049,9 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         tools.extend(automation_definitions());
         tools.extend(crate::bot_settings::definitions());
         tools.push(crate::app_usage::definition());
-        tools.push(crate::inbox::definition());
+    }
+    if role != ToolRole::Worker {
+        tools.push(crate::inbox::definition(role));
     }
     tools
 }
@@ -4373,7 +4377,8 @@ mod tests {
                 && ToolRole::Bot.tools().contains(&"pull_request_open")
         );
         let mut worker: Vec<&str> = ToolRole::Worker.tools().to_vec();
-        worker.push("pull_request_open");
+        assert!(!worker.contains(&crate::inbox::TOOL));
+        worker.extend(["pull_request_open", crate::inbox::TOOL]);
         worker.sort_unstable();
         let mut agent: Vec<&str> = ToolRole::Agent.tools().to_vec();
         agent.sort_unstable();

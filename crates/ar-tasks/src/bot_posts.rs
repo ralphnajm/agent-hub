@@ -7,12 +7,19 @@
 //! words of the turn it starts are the answer (`ar_agents::delivery::Addressee`), which [`Op::Settle`] writes
 //! with the thread no longer running, so a turn isn't answered for twice. A reply waits
 //! ([`PostReply::waits`]) until something came of it.
+//!
+//! The agent of a chat of the operator's writes here too, when it can't go on without them: a request, a post
+//! with that chat ([`BotPost::thread`]) in place of a bot. A chat has one open at a time, and it's over once
+//! the operator answers under it or writes in the chat, or the agent asks there ([`RequestOver`]). The
+//! answer isn't a turn for the inbox: it goes into the chat as the operator's own message, so nothing waits
+//! once it's there.
 
 use std::fmt;
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::sync::Mutex;
 
+use ar_agents::AgentKind;
 use ar_data::{Action, Actor as DataActor, Entity, Error, Reader, Refused, Tx};
 use ar_store::automation_events::one_line;
 use ar_store::bots::Bot;
@@ -20,8 +27,9 @@ use ar_store::thread_data::{StoredThread, ThreadAction};
 use ar_store::threads::ThreadState;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::Actor;
 use crate::data::invalid;
+use crate::inbox::{InboxEntry, Subject};
+use crate::{Actor, ThreadRef};
 
 /// The longest a post's title gets, in characters.
 const TITLE: usize = 120;
@@ -124,13 +132,23 @@ impl PostReply {
     }
 }
 
-/// What a bot wrote to the operator's inbox, with the conversation under it.
+/// What ended an agent's request before it was answered under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestOver {
+    /// The operator went on in the chat.
+    InChat,
+    /// The agent asked them there.
+    Asked,
+}
+
+/// What a bot, or the agent of a chat, wrote to the operator's inbox, with the conversation under it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotPost {
     pub id: BotPostId,
-    /// Whose it is, by id.
+    /// Whose it is, by id; empty for a request of a chat's agent, which has `thread`.
     pub bot: String,
-    /// What the bot was called, for when it's gone.
+    /// What the bot, or the agent, was called, for when it's gone.
     pub bot_name: String,
     pub kind: PostKind,
     pub title: String,
@@ -143,6 +161,12 @@ pub struct BotPost {
     /// Whether any of them waits ([`PostReply::waits`]), to find those that do.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting: bool,
+    /// The operator's chat whose agent wrote it: it's a request then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadRef>,
+    /// What ended the request, unless it was the answer under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<RequestOver>,
 }
 
 impl Entity for BotPost {
@@ -154,6 +178,30 @@ impl Entity for BotPost {
 }
 
 impl BotPost {
+    /// The bot, or the agent of the chat, that wrote it.
+    pub fn author(&self) -> Actor {
+        match &self.thread {
+            Some(thread) => Actor::Agent { thread: thread.clone() },
+            None => Actor::Bot { id: self.bot.clone() },
+        }
+    }
+
+    /// What it's called: a request has a kind of its own only here, as an older version reads the stored one.
+    pub fn label(&self) -> &'static str {
+        if self.thread.is_some() { "Request" } else { self.kind.label() }
+    }
+
+    /// Whether it's a request the operator can still answer.
+    pub fn is_open(&self) -> bool {
+        self.thread.is_some() && self.over.is_none() && self.replies.is_empty()
+    }
+
+    /// The operator's reply `n` to a request, as their message in its chat.
+    pub fn answer(&self, n: u32) -> String {
+        let said = self.replies.iter().find(|reply| reply.n == n).map_or("", |reply| &reply.text);
+        format!("Answer to your request \"{}\":\n\n{said}", self.title)
+    }
+
     fn reply_mut(&mut self, n: u32) -> Result<&mut PostReply, Refused> {
         let id = self.id;
         self.replies
@@ -232,6 +280,19 @@ pub fn waiting(read: &Reader<'_>) -> Result<Vec<BotPost>, Error> {
     Ok(posts)
 }
 
+/// The requests of the agent of `thread` that are still open: one, but for any the operator deleted from the
+/// inbox before.
+pub fn open_requests(read: &Reader<'_>, thread: &str) -> Result<Vec<BotPost>, Error> {
+    let mut posts = of_thread(read, thread)?;
+    posts.retain(BotPost::is_open);
+    Ok(posts)
+}
+
+/// Every request of the agent of `thread`.
+pub(crate) fn of_thread(read: &Reader<'_>, thread: &str) -> Result<Vec<BotPost>, Error> {
+    read.filter::<BotPost>("json_extract(body, '$.thread.id') = ?2", &[&thread])
+}
+
 /// What came of a reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settled {
@@ -246,6 +307,10 @@ pub enum Settled {
 pub enum Op {
     /// Writes to the operator's inbox: a bot's, as itself.
     Send { kind: PostKind, title: String, text: String },
+    /// The agent of `thread`, a chat of the operator's, can't go on without them.
+    Request { thread: ThreadRef, title: String, text: String },
+    /// The open request of the agent of `thread` is over, if it has one: the app's to say.
+    Over { thread: String, how: RequestOver },
     /// What an automation of `bot`'s came to, as an update: the app's to send, for a turn that ended with
     /// words. Nothing, if the bot sent something itself past its post number `after`. `ended`
     /// is the thread whose turn is over with it.
@@ -283,6 +348,8 @@ impl Action for BotPostAction {
     fn name(&self) -> &'static str {
         match self.op {
             Op::Send { .. } => "bot_post.send",
+            Op::Request { .. } => "bot_post.request",
+            Op::Over { .. } => "bot_post.over",
             Op::Report { .. } => "bot_post.report",
             Op::Reply { .. } => "bot_post.reply",
             Op::Take { .. } => "bot_post.take",
@@ -300,6 +367,12 @@ impl Action for BotPostAction {
                 };
                 Some(send(tx, id, *kind, title, text)?)
             }
+            Op::Request { thread, title, text } => {
+                if !matches!(&actor, DataActor::Agent { thread: caller } if *caller == thread.id) {
+                    return Err(Refused::NotAllowed("Only the agent of a chat sends its request".into()));
+                }
+                Some(request(tx, thread, title, text)?)
+            }
             Op::Reply { post, text } => {
                 if actor != DataActor::Operator {
                     return Err(Refused::NotAllowed("Only the user replies in their inbox".into()));
@@ -309,14 +382,25 @@ impl Action for BotPostAction {
             _ if actor != DataActor::App => {
                 return Err(Refused::NotAllowed("Only the app says what came of a post".into()));
             }
+            Op::Over { thread, how } => {
+                let open = open_requests(&tx.read(), thread).map_err(invalid)?;
+                let last = open.last().map(|post| post.id);
+                for mut post in open {
+                    post.over = Some(*how);
+                    post.put(tx);
+                }
+                last
+            }
             Op::Report { bot, title, text, after, ended } => report(tx, bot, title, text, *after, ended.as_deref())?,
             Op::Take { post, reply, queue } => {
                 let mut found = require(&tx.read(), *post)?;
+                // In the chat, the answer is the operator's message as any other: nothing more comes back here.
+                let taken = if found.thread.is_some() { ReplyState::Answered } else { ReplyState::Taken };
                 let waiting = found.reply_mut(*reply)?;
                 if waiting.state != Some(ReplyState::Sent) {
                     return Err(Refused::NotFound(format!("Reply {reply} to {post} was already taken")));
                 }
-                waiting.state = Some(ReplyState::Taken);
+                waiting.state = Some(taken);
                 queue.apply(tx)?;
                 found.put(tx);
                 Some(*post)
@@ -344,27 +428,63 @@ fn require(read: &Reader<'_>, id: BotPostId) -> Result<BotPost, Refused> {
 }
 
 fn send(tx: &mut Tx<'_>, bot: &str, kind: PostKind, title: &str, text: &str) -> Result<BotPostId, Refused> {
+    let found = tx.read().get::<Bot>(bot).map_err(invalid)?.filter(|bot| bot.deleted.is_none());
+    let bot = found.ok_or_else(|| Refused::NotFound(format!("There's no bot {bot}")))?;
+    post(tx, Author::Bot(bot), kind, title, text)
+}
+
+/// Whose a new post is.
+enum Author {
+    Bot(Bot),
+    Chat(ThreadRef, AgentKind),
+}
+
+fn post(tx: &mut Tx<'_>, author: Author, kind: PostKind, title: &str, text: &str) -> Result<BotPostId, Refused> {
     let title = one_line(title, TITLE);
     if title.is_empty() {
         return Err(Refused::Invalid("Give it a title".into()));
     }
     let text = written(text)?;
-    let found = tx.read().get::<Bot>(bot).map_err(invalid)?.filter(|bot| bot.deleted.is_none());
-    let bot = found.ok_or_else(|| Refused::NotFound(format!("There's no bot {bot}")))?;
+    let (bot, bot_name, thread) = match author {
+        Author::Bot(bot) => (bot.id, bot.name, None),
+        Author::Chat(thread, agent) => (String::new(), agent.name().to_owned(), Some(thread)),
+    };
     let id = BotPostId(tx.read().get::<Counter>("next").map_err(invalid)?.map_or(1, |counter| counter.next));
     tx.put(&Counter { next: id.0 + 1 });
     tx.put(&BotPost {
         id,
-        bot: bot.id,
-        bot_name: bot.name,
+        bot,
+        bot_name,
         kind,
         title,
         text,
         at: tx.now(),
         replies: Vec::new(),
         waiting: false,
+        thread,
+        over: None,
     });
     Ok(id)
+}
+
+fn request(tx: &mut Tx<'_>, thread: &ThreadRef, title: &str, text: &str) -> Result<BotPostId, Refused> {
+    let read = tx.read();
+    let chat = read.get::<StoredThread>(&thread.id).map_err(invalid)?;
+    let chat = chat.ok_or_else(|| Refused::NotFound("This chat is gone".into()))?;
+    if chat.meta.participants.works_for().is_some() {
+        return Err(Refused::NotAllowed("You work for a bot: ask it, not the user".into()));
+    }
+    for open in open_requests(&read, &thread.id).map_err(invalid)? {
+        let entry = read.get::<InboxEntry>(&Subject::Post(open.id).to_string()).map_err(invalid)?;
+        if entry.is_some_and(|entry| !entry.deleted) {
+            return Err(Refused::Invalid(format!(
+                "Your request \"{}\" ({}) is still in their inbox: it waits for their answer, which comes as a \
+                 message in this chat. End your turn",
+                open.title, open.id
+            )));
+        }
+    }
+    post(tx, Author::Chat(thread.clone(), chat.meta.agent), PostKind::Message, title, text)
 }
 
 fn written(text: &str) -> Result<String, Refused> {
@@ -396,7 +516,14 @@ fn report(
 fn reply(tx: &mut Tx<'_>, id: BotPostId, text: &str) -> Result<BotPostId, Refused> {
     let mut post = require(&tx.read(), id)?;
     let text = written(text)?;
-    if tx.read().get::<Bot>(&post.bot).map_err(invalid)?.is_none_or(|bot| bot.deleted.is_some()) {
+    if let Some(thread) = &post.thread {
+        if !post.is_open() {
+            return Err(Refused::Invalid("This request is over".into()));
+        }
+        if tx.read().get::<StoredThread>(&thread.id).map_err(invalid)?.is_none() {
+            return Err(Refused::Invalid("The chat was deleted".into()));
+        }
+    } else if tx.read().get::<Bot>(&post.bot).map_err(invalid)?.is_none_or(|bot| bot.deleted.is_some()) {
         return Err(Refused::Invalid(format!("{} was deleted", post.bot_name)));
     }
     post.add(Actor::Operator, text, tx.now(), Some(ReplyState::Sent));

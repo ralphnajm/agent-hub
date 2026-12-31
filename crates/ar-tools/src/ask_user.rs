@@ -14,6 +14,8 @@ use ar_agents::{ASK_USER, Choice, PermissionRequest, Prompt, Question, ToolKind}
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::tasks::ToolRole;
+
 /// The tool's name.
 pub const TOOL: &str = "ask_user";
 /// The most questions a call asks, and options a question has.
@@ -24,14 +26,21 @@ const MOST_OPTIONS: usize = 4;
 pub const ASKED: &str = "Asked. Nothing waits for the answer here: end your turn now. The answer comes to you as a \
      message, which may take hours. If the user writes something else instead, that takes its place.";
 
-pub fn definition() -> Value {
-    json!({
-        "name": TOOL,
-        "description": "Asks the user up to 4 questions, each with options to pick from. The user can always answer in \
+/// What an agent that can write to the user's inbox is told besides: that's for when they aren't there.
+const AWAY: &str = " If the user has likely left, see inbox_send.";
+
+pub fn definition(role: ToolRole) -> Value {
+    let away = if role == ToolRole::Agent { AWAY } else { "" };
+    let description = format!(
+        "Asks the user up to 4 questions, each with options to pick from. The user can always answer in \
             their own words too, so don't add an option for that. Use it for a decision that's theirs and that you \
             can't settle from the request, the code or sensible defaults, and to have an approach approved before you \
             build it when they asked for that. It doesn't wait: end your turn once you've asked, and the answer comes \
-            to you as a message. Ask everything you need to know in one call.",
+            to you as a message. Ask everything you need to know in one call.{away}"
+    );
+    json!({
+        "name": TOOL,
+        "description": description,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -174,6 +183,12 @@ mod tests {
             { "question": " Which colour? ", "header": "Colour", "options": [{ "label": "Red" }, { "label": "Blue", "description": "As now" }] },
             { "question": "Which platforms?", "options": [{ "label": "Linux" }, { "label": "macOS", "description": null }], "multiple": true },
         ] })
+    }
+
+    #[test]
+    fn an_agent_that_works_for_a_bot_isnt_pointed_to_the_inbox() {
+        let says = |role| definition(role)["description"].as_str().unwrap().contains("inbox_send");
+        assert!(says(ToolRole::Agent) && !says(ToolRole::Worker) && !says(ToolRole::Bot));
     }
 
     #[test]

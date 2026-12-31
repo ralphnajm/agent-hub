@@ -1,0 +1,23 @@
+# Codex sends a request to the inbox through Agent Hub's tool server, without being asked to allow it; the answer is
+# the user's message in its chat. The page in the light theme and a 900px window.
+# env: AR_TEST_THEME=light
+# setup: "$ROOT/scripts/ui-agents.py" codex claude
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=700); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+click Message Codex
+type hubtool inbox_send {"title":"Which color?","text":"The door is sanded. **Red** or blue?"}
+key Return
+item Hub: Sent to the user's inbox as bp1.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"asking":%' => 0
+entity bot_post id=bp1 bot_name=Codex
+click Inbox, 1 unread
+click Which color?, unread
+text Codex: The door is sanded. Red or blue?
+settled
+shot open
+click Reply…
+type Blue
+key ctrl+Return
+item OK: Answer to your request \"Which color?\": Blue
+text Answered
+settled
+shot answered

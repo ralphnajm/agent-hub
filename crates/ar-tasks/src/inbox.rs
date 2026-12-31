@@ -1,5 +1,5 @@
 //! The operator's inbox: what's new for them, one entry for each ticket, pull request and chat,
-//! and for each thing a bot wrote to them ([`crate::bot_posts`]).
+//! and for each thing a bot, or the agent of a chat, wrote to them ([`crate::bot_posts`]).
 //!
 //! An entry says what happened last, who did it and where in its subject, and opens the subject itself. News
 //! about the same subject takes the entry over, makes it unread and moves it up. Entries are made from what each
@@ -28,7 +28,7 @@ use ar_store::bots::Bot;
 use ar_store::thread_data::StoredThread;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::bot_posts::{BotPost, BotPostId, PostKind};
+use crate::bot_posts::{self, BotPost, BotPostId, PostKind};
 use crate::data::{HistoryEntry, invalid};
 use crate::model::Verdict;
 use crate::pull_request_edit::CommentRef;
@@ -386,7 +386,7 @@ fn tell(tx: &mut Tx<'_>, news: News) -> Result<(), Refused> {
     let last = tx.read().get::<InboxEntry>(&news.subject.to_string()).map_err(invalid)?;
     let mut new = InboxEntry::of(news, last.as_ref());
     if let Subject::Post(id) = &new.subject
-        && let Some(post) = crate::bot_posts::get(&tx.read(), *id).map_err(invalid)?
+        && let Some(post) = bot_posts::get(&tx.read(), *id).map_err(invalid)?
     {
         new.title = post.title;
     }
@@ -429,10 +429,17 @@ pub fn observe(hub: &Hub) {
 }
 
 /// Takes out the entries of the chats among `touched` the operator doesn't come across any more: a chat that was
-/// deleted or works for a bot now, or whose bot was deleted.
+/// deleted or works for a bot now, or whose bot was deleted. What the chat's agent asked for in the inbox goes
+/// with it, post and all.
 fn observe_threads(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refused> {
     for touched in touched {
         let thread = if touched.kind == StoredThread::KIND {
+            if left(tx, touched)? {
+                for post in bot_posts::of_thread(&tx.read(), &touched.id).map_err(invalid)? {
+                    tx.delete::<InboxEntry>(&Subject::Post(post.id).to_string());
+                    tx.delete::<BotPost>(&post.id.key());
+                }
+            }
             touched.id.clone()
         } else if touched.kind == Bot::KIND
             && let Some(bot) = touched.before::<Bot>().map_err(invalid)?
@@ -452,6 +459,18 @@ fn observe_threads(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refused> 
     Ok(())
 }
 
+/// Whether the chat `touched` was the operator's until now: it was deleted, or came to work for a bot. A
+/// thread is written often, and only this has its requests looked for.
+fn left(tx: &Tx<'_>, touched: &Touched) -> Result<bool, Refused> {
+    let theirs = |thread: &StoredThread| thread.meta.participants.works_for().is_none();
+    let before = touched.before::<StoredThread>().map_err(invalid)?;
+    if !before.as_ref().is_some_and(theirs) {
+        return Ok(false);
+    }
+    let now = tx.read().get::<StoredThread>(&touched.id).map_err(invalid)?;
+    Ok(!now.as_ref().is_some_and(theirs))
+}
+
 /// Whether there's still something to open for `subject`: it isn't deleted, nor is the ticket of a local
 /// pull request, and a thread is the operator's.
 fn is_there(read: &Reader<'_>, subject: &Subject) -> Result<bool, Error> {
@@ -463,7 +482,7 @@ fn is_there(read: &Reader<'_>, subject: &Subject) -> Result<bool, Error> {
             Some(review) if review.host() == PullRequestHost::Github => Ok(true),
             Some(review) => review.ticket().map_or(Ok(true), ticket),
         },
-        Subject::Post(id) => Ok(crate::bot_posts::get(read, *id)?.is_some()),
+        Subject::Post(id) => Ok(bot_posts::get(read, *id)?.is_some()),
         Subject::Thread(id) => {
             if let Some(bot) = ar_store::bots::all(read)?.iter().find(|bot| bot.thread == *id) {
                 return Ok(bot.deleted.is_none());
@@ -485,7 +504,8 @@ fn gone(read: &Reader<'_>) -> Result<BTreeSet<String>, Error> {
 }
 
 /// The entries to forget at `now`: those read (or deleted) whose last news is older than [`KEEP_READ`], and
-/// those whose subject is gone. What a bot wrote stays, read or not, until the operator deletes it.
+/// those whose subject is gone. What a bot wrote stays, read or not, until the operator deletes it, and so does
+/// a request that's still open.
 fn stale(read: &Reader<'_>, now: i64) -> Result<BTreeSet<String>, Error> {
     let old = read.filter::<InboxEntry>(
         "json_extract(body, '$.at') < ?2
@@ -493,8 +513,17 @@ fn stale(read: &Reader<'_>, now: i64) -> Result<BTreeSet<String>, Error> {
         &[&(now - KEEP_READ)],
     )?;
     let mut stale = gone(read)?;
-    let kept = |entry: &&InboxEntry| !entry.deleted && matches!(entry.subject, Subject::Post(_));
-    stale.extend(old.iter().filter(|entry| !kept(entry)).map(Entity::id));
+    for entry in old {
+        let kept = match entry.subject {
+            Subject::Post(id) if !entry.deleted => {
+                bot_posts::get(read, id)?.is_some_and(|post| post.thread.is_none() || post.is_open())
+            }
+            _ => false,
+        };
+        if !kept {
+            stale.insert(entry.id());
+        }
+    }
     Ok(stale)
 }
 

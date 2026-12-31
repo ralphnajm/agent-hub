@@ -7,6 +7,9 @@
 //! of the user's own that joins the turn brings it back to the chat. Whether a reply still waits is kept with
 //! its post (`ar_tasks::bot_posts`), so one that came to nothing, whatever happened to its turn, is found as
 //! the bot's next turn ends, and the bot is asked for the answer once.
+//!
+//! The answer to the request of a chat's agent is none of this: it goes into the chat as the user's own message
+//! ([`ThreadRunner::accept_answer`]), and what they write there first ends the request ([`request_over`]).
 
 use gpui::Context;
 
@@ -15,9 +18,11 @@ use ar_agents::transcript::{cut_off_addressee, is_no_reply};
 use ar_data::{Actor, Error};
 use ar_store::processes;
 use ar_store::thread_data::ThreadAction;
-use ar_tasks::bot_posts::{self, BotPost, BotPostAction, BotPostId, Op, ReplyState, Settled};
+use ar_store::threads::Participant;
+use ar_tasks::bot_posts::{self, BotPost, BotPostAction, BotPostId, Op, ReplyState, RequestOver, Settled};
 
 use super::{ThreadRunner, message_id};
+use crate::clock::now;
 
 /// Goes after what starts a turn on a reply in the inbox.
 const REPLY_NOTE: &str = "Your last words in this turn go under it in their inbox as your answer: they read those \
@@ -62,6 +67,27 @@ fn told(text: String, addressee: Addressee) -> Queued {
     }
 }
 
+/// Ends the open request of the agent of `thread` in the user's inbox, if it has one. Whether it had.
+pub fn request_over(thread: &str, how: RequestOver) -> bool {
+    let hub = crate::data::database();
+    // Most have none, and nothing is written for them.
+    let open = hub.read(|read| bot_posts::open_requests(read, thread)).unwrap_or_else(|err| {
+        tracing::error!("Could not read the requests in the inbox: {err}");
+        Vec::new()
+    });
+    if open.is_empty() {
+        return false;
+    }
+    let over = BotPostAction::new(Op::Over { thread: thread.to_owned(), how });
+    match hub.apply(&Actor::App, &over) {
+        Ok(_) => over.take().is_some(),
+        Err(err) => {
+            tracing::error!(thread, "Could not end a request in the inbox: {err}");
+            false
+        }
+    }
+}
+
 impl ThreadRunner {
     /// Puts the user's reply `n` under `post` in the queue of the bot's thread, once, and has it go as soon as it
     /// can: a turn that was stopped or failed doesn't hold it back, a pause does.
@@ -80,6 +106,43 @@ impl ThreadRunner {
             this.check_pause(cx);
         });
         Ok(())
+    }
+
+    /// Puts the user's answer `n` to the chat's request `post` in the queue as their message, once. It goes as one
+    /// typed in the chat does, and also has a chat go on whose turn was stopped or failed; a pause holds it.
+    pub fn accept_answer(&mut self, post: &BotPost, n: u32, cx: &mut Context<Self>) -> Result<(), Error> {
+        let message = Queued {
+            id: message_id(),
+            text: post.answer(n),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::User,
+            cards: Vec::new(),
+            pauses: Vec::new(),
+        };
+        let queue = ThreadAction::Enqueue { repo: self.cwd.clone(), thread: self.id.clone(), message: message.clone() };
+        let take = BotPostAction::new(Op::Take { post: post.id, reply: n, queue });
+        crate::data::database().apply(&Actor::App, &take)?;
+        self.saved_queue.0.push(message.clone());
+        self.moved = now();
+        self.begin(Participant::Operator, cx);
+        self.finished_at = None;
+        self.as_asked(cx, |this, cx| {
+            this.retry_sdk(cx);
+            let steps = this.delivery.deliver(message);
+            this.run(steps, cx);
+            this.release_stopped(cx);
+            this.release_failed(cx);
+            this.check_pause(cx);
+        });
+        self.user_went_on(cx);
+        Ok(())
+    }
+
+    /// The user wrote in the chat, or is done with it: what its agent asked them, here or in their inbox, is over.
+    pub(super) fn user_went_on(&mut self, cx: &mut Context<Self>) {
+        self.close_questions(cx);
+        request_over(&self.id, RequestOver::InChat);
     }
 
     /// What a message that has the turn cut short go on is: for whom the turn was, else the app's.

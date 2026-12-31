@@ -436,18 +436,27 @@ impl WorkspaceView {
         }
     }
 
-    /// Has the user's replies among `posts`, which wait in the inbox, go to the bots they're for. A deleted
-    /// bot's stay until it's back.
+    /// Has the user's replies among `posts`, which wait in the inbox, go to the bots they're for, or the chats
+    /// whose agents asked. A deleted bot's stay until it's back.
     pub(super) fn deliver_inbox_replies(&mut self, posts: &[BotPost], cx: &mut Context<Self>) {
         for post in posts {
-            let Some(bot) = self.bots.iter().find(|bot| bot.id == post.bot).cloned() else { continue };
+            let runner = if let Some(thread) = &post.thread {
+                // Where the chat is now: a restored backup files those without a repo elsewhere.
+                self.entry_thread(&thread.id, cx).and_then(|chat| self.load_runner(&chat.repo, &chat.id, cx))
+            } else {
+                let bot = self.bots.iter().find(|bot| bot.id == post.bot).cloned();
+                bot.map(|bot| self.bot_runner(&bot, cx))
+            };
+            let Some(runner) = runner else { continue };
             for reply in post.replies.iter().filter(|reply| reply.state == Some(ReplyState::Sent)) {
-                let runner = self.bot_runner(&bot, cx);
-                let taken = runner.update(cx, |runner, cx| runner.accept_inbox_reply(post, reply.n, cx));
+                let taken = runner.update(cx, |runner, cx| match post.thread {
+                    Some(_) => runner.accept_answer(post, reply.n, cx),
+                    None => runner.accept_inbox_reply(post, reply.n, cx),
+                });
                 if let Err(err) = taken
                     && !matches!(err, ar_data::Error::Refused(ar_data::Refused::NotFound(_)))
                 {
-                    tracing::warn!(bot = bot.id, post = %post.id, "Couldn't pass on a reply from the inbox: {err}");
+                    tracing::warn!(post = %post.id, "Couldn't pass on a reply from the inbox: {err}");
                 }
             }
         }
@@ -783,6 +792,9 @@ impl WorkspaceView {
             return self.app_usage_tool(arguments);
         }
         if tool == ar_tools::inbox::TOOL {
+            if matches!(role, Role::Agent { .. }) {
+                self.may_request(&caller, runner.read(cx))?;
+            }
             return ar_tools::inbox::send(self.tasks.hub(), &role, arguments);
         }
         if tool == ar_tools::bot_create::TOOL {
@@ -832,6 +844,22 @@ impl WorkspaceView {
             Call::Resume { id } => self.resume_task(&caller, id, cx),
             _ => Err("The app couldn't carry out this call".into()),
         }
+    }
+
+    /// Whether what the agent of `thread` needs from the user isn't theirs to find already, or to be asked on
+    /// its ticket: a request in their inbox would be the second entry for it.
+    fn may_request(&self, thread: &ThreadRef, runner: &ThreadRunner) -> Result<(), String> {
+        // It asks its bot, which the request itself is refused with.
+        if runner.works_for().is_some() {
+            return Ok(());
+        }
+        if let Some(task) = self.told_ticket(thread) {
+            return Err(format!("Ask on {}: move it to blocked with a comment that mentions @you", task.key()));
+        }
+        if runner.asks_operator() {
+            return Err("You already asked in the chat, and that is in their inbox".into());
+        }
+        Ok(())
     }
 
     /// `pull_request_get`'s answer with the review's checks and what the merge gate stops it on.
@@ -954,6 +982,7 @@ impl WorkspaceView {
         meta.finished_at = Some(finished);
         self.apply_thread(&ar_store::thread_data::ThreadAction::MarkDone { id: id.to_owned(), at: finished });
         self.workspace.save_thread(repo, meta);
+        crate::runner::request_over(id, ar_tasks::RequestOver::InChat);
     }
 
     /// A test hook for screenshots: `AR_TEST_TASK="title|purpose"` makes a

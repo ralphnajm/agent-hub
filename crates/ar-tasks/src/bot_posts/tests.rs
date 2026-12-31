@@ -5,6 +5,7 @@ use ar_agents::delivery::{Addressee, Queued};
 use ar_data::Hub;
 use ar_store::bots::{BotStore, NewBot};
 use ar_store::thread_data;
+use ar_store::threads::{Participant, Participants, ThreadMeta};
 
 use super::*;
 use crate::inbox::{self, InboxAction, InboxEntry, Place, Subject, What};
@@ -75,8 +76,50 @@ impl Bench {
     }
 
     fn queued(&self) -> usize {
-        self.hub.read(|read| thread_data::queue(read, THREAD)).unwrap().items.len()
+        self.queued_in(THREAD)
     }
+
+    fn queued_in(&self, thread: &str) -> usize {
+        self.hub.read(|read| thread_data::queue(read, thread)).unwrap().items.len()
+    }
+
+    /// The chat `CHAT` on Claude Code, which works for `who`.
+    fn chat(&self, who: Participant) {
+        let meta = serde_json::json!({"id": CHAT, "agent": "claude", "title": "Paint", "created": 1, "updated": 1});
+        let mut meta: ThreadMeta = serde_json::from_value(meta).unwrap();
+        meta.participants = Participants::started_by(who);
+        self.hub.apply(&DataActor::App, &ThreadAction::Save { repo: "/work".into(), meta }).unwrap();
+    }
+
+    fn request(&self, title: &str) -> Result<BotPostId, String> {
+        self.apply(agent(CHAT), request_of(CHAT, title)).map(Option::unwrap)
+    }
+
+    fn over(&self, how: RequestOver) -> Option<BotPostId> {
+        self.apply(DataActor::App, Op::Over { thread: CHAT.into(), how }).unwrap()
+    }
+
+    /// Makes the entry of `id` as old as is forgotten.
+    fn age(&self, id: BotPostId) {
+        let mut entry = self.entry(id);
+        entry.at -= inbox::KEEP_READ + 1;
+        self.hub.apply(&DataActor::App, &Write(entry)).unwrap();
+    }
+
+    fn is_there(&self, id: BotPostId) -> bool {
+        self.hub.read(|read| get(read, id)).unwrap().is_some()
+    }
+}
+
+const CHAT: &str = "t-paint";
+
+fn agent(thread: &str) -> DataActor {
+    DataActor::Agent { thread: thread.into() }
+}
+
+fn request_of(thread: &str, title: &str) -> Op {
+    let thread = ThreadRef { repo: "/work".into(), id: thread.into() };
+    Op::Request { thread, title: title.into(), text: "Red or **blue**?".into() }
 }
 
 fn maily() -> DataActor {
@@ -178,22 +221,123 @@ fn a_post_stays_until_its_entry_is_deleted_and_goes_with_it() {
     let (kept, deleted) = (bench.send(PostKind::Update, "Kept"), bench.send(PostKind::Update, "Deleted"));
     bench.inbox(&InboxAction::ReadAll(vec![Subject::Post(kept), Subject::Post(deleted)]));
     bench.inbox(&InboxAction::Delete(Subject::Post(deleted)));
-    let age = |id: BotPostId| {
-        let mut entry = bench.entry(id);
-        entry.at -= inbox::KEEP_READ + 1;
-        entry
-    };
-    let old = [age(kept), age(deleted)];
-    bench.hub.apply(&DataActor::App, &Write(old)).unwrap();
+    bench.age(kept);
+    bench.age(deleted);
     assert_eq!(inbox::prune(&bench.hub).unwrap(), 1);
     assert_eq!(bench.post(kept).title, "Kept");
-    assert!(bench.hub.read(|read| get(read, deleted)).unwrap().is_none());
+    assert!(!bench.is_there(deleted));
     // Its number isn't given again.
     assert_eq!(bench.send(PostKind::Update, "Next"), BotPostId(3));
 }
 
+#[test]
+fn only_the_agent_of_a_chat_of_the_operators_sends_a_request() {
+    let bench = Bench::new();
+    assert!(bench.request("Which color?").unwrap_err().contains("gone"));
+    bench.chat(Participant::Operator);
+    for actor in [DataActor::Operator, DataActor::App, maily(), agent("another")] {
+        assert!(bench.apply(actor, request_of(CHAT, "Which color?")).is_err());
+    }
+    assert!(bench.request(" ").unwrap_err().contains("Give it a title"));
+    let request = bench.request("Which color?").unwrap();
+    let post = bench.post(request);
+    assert_eq!((post.bot.as_str(), post.bot_name.as_str(), post.label()), ("", "Claude Code", "Request"));
+    assert!(post.is_open() && post.over.is_none() && !bench.post(bench.send(PostKind::Message, "Mail")).is_open());
+    let entry = bench.entry(request);
+    assert_eq!((entry.what, entry.unread), (What::Posted { kind: PostKind::Message }, true));
+    assert_eq!(entry.by, Some(Actor::Agent { thread: ThreadRef { repo: "/work".into(), id: CHAT.into() } }));
+    bench.chat(Participant::Bot("maily".into()));
+    assert!(bench.request("Which color?").unwrap_err().contains("You work for a bot"));
+}
+
+#[test]
+fn a_chat_has_one_request_open_unless_its_entry_was_deleted() {
+    let bench = Bench::new();
+    bench.chat(Participant::Operator);
+    let first = bench.request("Which color?").unwrap();
+    let refused = bench.request("Which color, again?").unwrap_err();
+    assert!(refused.contains("\"Which color?\" (bp1)"), "{refused}");
+    // Read isn't answered.
+    bench.inbox(&InboxAction::Read(Subject::Post(first)));
+    assert!(bench.request("Which color, again?").is_err());
+    bench.inbox(&InboxAction::Delete(Subject::Post(first)));
+    let second = bench.request("Which color, again?").unwrap();
+    // What ends one ends both, so that the first is over also if it's restored.
+    assert_eq!(bench.over(RequestOver::InChat), Some(second));
+    assert_eq!([first, second].map(|id| bench.post(id).over), [Some(RequestOver::InChat); 2]);
+    bench.request("Which door?").unwrap();
+}
+
+#[test]
+fn a_request_is_over_once_its_answered_there_or_in_the_chat() {
+    let bench = Bench::new();
+    bench.chat(Participant::Operator);
+    assert_eq!(bench.over(RequestOver::InChat), None);
+    let post = bench.request("Which color?").unwrap();
+    bench.reply(post, " Blue ").unwrap();
+    assert!(!bench.entry(post).unread && !bench.post(post).is_open());
+    assert_eq!(bench.hub.read(waiting).unwrap().len(), 1);
+    assert_eq!(bench.over(RequestOver::InChat), None, "it was answered");
+
+    let text = bench.post(post).answer(1);
+    assert_eq!(text, "Answer to your request \"Which color?\":\n\nBlue");
+    let message = Queued {
+        id: "m1".into(),
+        text,
+        attachments: Vec::new(),
+        images: Vec::new(),
+        origin: ar_agents::delivery::Origin::User,
+        cards: Vec::new(),
+        pauses: Vec::new(),
+    };
+    let queue = ThreadAction::Enqueue { repo: "/work".into(), thread: CHAT.into(), message };
+    let take = || Op::Take { post, reply: 1, queue: queue.clone() };
+    bench.apply(DataActor::App, take()).unwrap();
+    assert!(bench.apply(DataActor::App, take()).unwrap_err().contains("already taken"));
+    // Nothing waits for more, and it's in the chat once.
+    assert_eq!(bench.post(post).replies[0].state, Some(ReplyState::Answered));
+    assert_eq!((bench.hub.read(waiting).unwrap().len(), bench.queued_in(CHAT)), (0, 1));
+    assert!(bench.reply(post, "Or red").unwrap_err().contains("over"));
+
+    for how in [RequestOver::InChat, RequestOver::Asked] {
+        let post = bench.request("Which door?").unwrap();
+        assert!(bench.entry(post).unread);
+        assert!(bench.apply(agent(CHAT), Op::Over { thread: CHAT.into(), how }).is_err());
+        assert_eq!(bench.over(how), Some(post));
+        assert!(!bench.entry(post).unread);
+        assert_eq!((bench.post(post).over, bench.over(how)), (Some(how), None));
+        assert!(bench.reply(post, "The left").unwrap_err().contains("over"));
+    }
+}
+
+#[test]
+fn a_request_goes_a_while_after_its_over_and_with_its_chat() {
+    let bench = Bench::new();
+    bench.chat(Participant::Operator);
+    let post = bench.request("Which color?").unwrap();
+    bench.inbox(&InboxAction::Read(Subject::Post(post)));
+    bench.age(post);
+    assert_eq!(inbox::prune(&bench.hub).unwrap(), 0, "it's open");
+    bench.over(RequestOver::InChat);
+    assert_eq!(inbox::prune(&bench.hub).unwrap(), 1);
+    assert!(!bench.is_there(post));
+
+    let entries = || bench.hub.read(inbox::load).unwrap().entries.len();
+    let given = bench.request("Which door?").unwrap();
+    // Saved as it goes on, it stays.
+    bench.chat(Participant::Operator);
+    assert!(bench.is_there(given) && entries() == 1);
+    bench.chat(Participant::Bot("maily".into()));
+    assert!(!bench.is_there(given) && entries() == 0);
+    bench.chat(Participant::Operator);
+    let deleted = bench.request("Which window?").unwrap();
+    let delete = ThreadAction::Delete { repo: "/work".into(), id: CHAT.into(), worktree: None };
+    bench.hub.apply(&DataActor::App, &delete).unwrap();
+    assert!(!bench.is_there(deleted) && entries() == 0);
+}
+
 #[derive(Debug)]
-struct Write([InboxEntry; 2]);
+struct Write(InboxEntry);
 
 impl Action for Write {
     fn name(&self) -> &'static str {
@@ -201,7 +345,7 @@ impl Action for Write {
     }
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
-        self.0.iter().for_each(|entry| tx.put(entry));
+        tx.put(&self.0);
         Ok(())
     }
 }

@@ -209,7 +209,11 @@ impl WorkspaceView {
                 .is_some_and(|task| task.deleted == (*page == SectionPage::DeletedTickets)),
             PageStep::PullRequest { id } => self.tasks.tasks().review(PullRequestId(*id)).is_some(),
             PageStep::Post { id } => {
-                self.pages.posts.contains_key(&BotPostId(*id)) || self.inbox_title(BotPostId(*id), cx).is_some()
+                let id = BotPostId(*id);
+                match self.post_page(id) {
+                    Some(page) => page.is_there(cx),
+                    None => self.inbox_title(id, cx).is_some(),
+                }
             }
             PageStep::Document { key } => document_key(key).is_some_and(|key| self.documents.read(cx).has(key)),
             PageStep::Thread(chat) => known(chat) || self.runners.contains_key(&chat.id),

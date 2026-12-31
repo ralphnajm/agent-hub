@@ -16,6 +16,8 @@ struct Bench {
     runner: Entity<ThreadRunner>,
     bots: BotStore,
     bot: ar_store::bots::Bot,
+    /// Whether the thread is a chat of the user's, in the bot's folder, and not the bot's own.
+    chat: bool,
     dir: tempfile::TempDir,
 }
 
@@ -38,8 +40,55 @@ impl Bench {
         let thread = ar_store::threads::new_thread_id(now_millis());
         let new = NewBot { name: name.into(), ..NewBot::default() };
         let bot = bots.create(&new, AgentKind::Hub, thread.clone(), now()).unwrap();
-        let runner = Self::open(&mut cx, &bots, &bot, dir.path(), ThreadInit::new(thread));
-        Self { cx, runner, bots, bot, dir }
+        let runner = Self::open(&mut cx, &bots, &bot, dir.path(), ThreadInit::new(thread), false);
+        Self { cx, runner, bots, bot, chat: false, dir }
+    }
+
+    /// A chat of the user's, stored, with the request `title` of its agent.
+    fn asking(name: &str, title: &str) -> (Self, BotPostId) {
+        let mut bench = Self::new(name);
+        let id = ar_store::threads::new_thread_id(now_millis());
+        let home = bench.bots.home(&bench.bot.id);
+        let meta = serde_json::json!({"id": id, "agent": "hub", "title": name, "created": 1, "updated": 1});
+        let meta = serde_json::from_value(meta).unwrap();
+        crate::data::database().apply(&Actor::App, &ThreadAction::Save { repo: home, meta }).unwrap();
+        bench.chat = true;
+        bench.runner = Self::open(&mut bench.cx, &bench.bots, &bench.bot, bench.dir.path(), ThreadInit::new(id), true);
+        let post = bench.request(title);
+        (bench, post)
+    }
+
+    fn request(&self, title: &str) -> BotPostId {
+        let id = self.read(|runner| runner.id().to_owned());
+        let thread = ar_tasks::ThreadRef { repo: self.bots.home(&self.bot.id), id: id.clone() };
+        let request = Op::Request { thread, title: title.into(), text: "Red or blue?".into() };
+        let request = BotPostAction::new(request);
+        crate::data::database().apply(&Actor::Agent { thread: id }, &request).unwrap();
+        request.take().unwrap()
+    }
+
+    /// The user answers a request, and the app passes that on; twice, as a restart might.
+    fn answer(&mut self, post: BotPostId, text: &str) {
+        Self::write_answer(post, text);
+        self.pass_on(post);
+        let post = Self::stored(post);
+        assert!(self.update(|runner, cx| runner.accept_answer(&post, 1, cx)).is_err());
+    }
+
+    fn write_answer(post: BotPostId, text: &str) {
+        let reply = BotPostAction::new(Op::Reply { post, text: text.into() });
+        crate::data::database().apply(&Actor::Operator, &reply).unwrap();
+    }
+
+    fn pass_on(&mut self, post: BotPostId) {
+        let post = Self::stored(post);
+        self.update(|runner, cx| runner.accept_answer(&post, 1, cx)).unwrap();
+    }
+
+    /// How often the agent was given the answer to the request `title`.
+    fn heard(&self, title: &str) -> usize {
+        let answer = format!("Answer to your request \"{title}\":");
+        self.prompts().iter().filter(|prompt| prompt.contains(&answer)).count()
     }
 
     fn open(
@@ -48,6 +97,7 @@ impl Bench {
         bot: &ar_store::bots::Bot,
         dir: &Path,
         init: ThreadInit,
+        chat: bool,
     ) -> Entity<ThreadRunner> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
         let home = bots.home(&bot.id);
@@ -63,7 +113,7 @@ impl Bench {
             };
             let folder = cx.new(|cx| Folder::new(&home, cx));
             let link = BotLink { store: bots.clone(), id: bot.id.clone() };
-            let init = ThreadInit { bot: Some(link), ..init };
+            let init = ThreadInit { bot: (!chat).then_some(link), ..init };
             cx.new(|cx| ThreadRunner::new(app, home.clone(), init, folder, ToolPolicy::default(), cx))
         })
     }
@@ -80,10 +130,11 @@ impl Bench {
         if meta.state == ThreadState::Running {
             (meta.state, meta.resume_on_start) = (ThreadState::Interrupted, true);
         }
+        let id = meta.id.clone();
         let (offset, items) =
             crate::data::database().read(|read| thread_data::transcript_tail(read, &meta.id, TRANSCRIPT_PAGE)).unwrap();
-        let init = ThreadInit { meta: Some(meta), items, offset, ..ThreadInit::new(self.bot.thread.clone()) };
-        self.runner = Self::open(&mut self.cx, &self.bots, &self.bot, self.dir.path(), init);
+        let init = ThreadInit { meta: Some(meta), items, offset, ..ThreadInit::new(id) };
+        self.runner = Self::open(&mut self.cx, &self.bots, &self.bot, self.dir.path(), init, self.chat);
         self.update(ThreadRunner::resume_after_restart);
     }
 
@@ -595,4 +646,83 @@ fn a_report_that_goes_nowhere_shows_in_the_chat() {
     bench.rest();
     assert!(!bench.read(ThreadRunner::quiet_end));
     assert_eq!(bench.read(|runner| runner.transcript.turns().last()), Answers::Chat);
+}
+
+#[test]
+fn the_answer_to_a_request_is_the_users_message_and_its_turn_the_chats() {
+    let (mut bench, post) = Bench::asking("Request one", "Which color?");
+    bench.answer(post, "Blue");
+    bench.rest();
+    let asked = "Answer to your request \"Which color?\":\n\nBlue";
+    let replied = "OK: Answer to your request \"Which color?\": Blue";
+    assert_eq!(bench.chat(), [format!("> {asked}"), replied.into()]);
+    assert_eq!((Bench::states(post), Bench::said(post).len()), (vec![ReplyState::Answered], 1));
+    assert!(bench.read(|runner| !runner.quiet_end() && runner.answering().is_none()));
+    assert_eq!(bench.prompts(), [asked], "with no word on where its answer goes");
+}
+
+#[test]
+fn an_answer_while_the_agent_works_goes_once_also_over_a_restart() {
+    let (mut bench, post) = Bench::asking("Request busy", "Which door?");
+    bench.write("on go paint it");
+    bench.until("the turn", |bench| bench.read(ThreadRunner::is_busy));
+    // What the user wrote ended that request; the agent asks again.
+    assert_eq!(Bench::stored(post).over, Some(RequestOver::InChat));
+    let post = bench.request("Which door?");
+    bench.answer(post, "The left");
+    assert_eq!(bench.read(|runner| runner.queued().len()), 1);
+    bench.restart();
+    bench.go(true);
+    bench.rest();
+    assert_eq!(bench.heard("Which door?"), 1, "{:?}", bench.prompts());
+    assert_eq!(bench.chat().iter().filter(|line| line.starts_with("> Answer to your request")).count(), 1);
+}
+
+#[test]
+fn an_answer_has_a_stopped_a_failed_and_a_done_chat_go_on_and_a_pause_holds_it() {
+    let (mut bench, _) = Bench::asking("Request held", "Which wall?");
+    bench.write("busy until stopped");
+    bench.until("its work", |bench| bench.read(|runner| runner.transcript.items.len() > 1));
+    let post = bench.request("Which wall?");
+    bench.update(ThreadRunner::stop);
+    bench.until("the stop", |bench| !bench.read(ThreadRunner::is_busy));
+    assert!(Bench::stored(post).is_open(), "stopping its turn answers nothing");
+    bench.answer(post, "North");
+    bench.rest();
+    assert_eq!(bench.heard("Which wall?"), 1);
+
+    bench.write("fail now");
+    bench.until("the failure", |bench| bench.read(|runner| runner.state() == ThreadState::Failed));
+    let post = bench.request("Which roof?");
+    bench.answer(post, "Flat");
+    bench.rest();
+    assert_eq!(bench.heard("Which roof?"), 1);
+
+    // Marked done, a request is over; one answered just before still arrives, and reopens the chat.
+    let post = bench.request("Which gate?");
+    bench.update(ThreadRunner::mark_done);
+    assert_eq!(Bench::stored(post).over, Some(RequestOver::InChat));
+    let post = bench.request("Which fence?");
+    Bench::write_answer(post, "Low");
+    bench.update(ThreadRunner::mark_done);
+    assert!(Bench::stored(post).over.is_none());
+    bench.pass_on(post);
+    assert!(!bench.read(ThreadRunner::is_done));
+    bench.rest();
+    assert_eq!(bench.heard("Which fence?"), 1);
+
+    let post = bench.request("Which path?");
+    bench.write("busy until stopped");
+    bench.until("its work", |bench| bench.read(ThreadRunner::is_busy));
+    assert_eq!(Bench::stored(post).over, Some(RequestOver::InChat));
+    let post = bench.request("Which path?");
+    let by = PausedBy { name: "You".into(), reason: None, operator: true };
+    bench.update(|runner, cx| runner.pause_for(by, None, cx));
+    bench.until("the pause", |bench| !bench.read(ThreadRunner::is_busy));
+    bench.answer(post, "Gravel");
+    bench.cx.run_until_parked();
+    assert!(bench.read(|runner| runner.pause().is_some() && !runner.is_busy() && runner.queued().len() == 1));
+    assert_eq!(bench.heard("Which path?"), 0);
+    bench.update(|runner, cx| assert!(runner.resume_pause(cx)));
+    bench.until("the answer", |bench| bench.heard("Which path?") == 1);
 }

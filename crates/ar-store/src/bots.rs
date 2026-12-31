@@ -802,7 +802,8 @@ pub fn bot_prompt(
          What you have to tell the user that belongs to no ticket or pull request goes to their inbox (inbox_send), \
          not into your chat. There are two kinds. An update can be read later: it stands on its own, for someone who \
          reads only that one, and holds what's new since your last one. A message is for what can't wait for the next \
-         update, such as something that stopped working, and notifies them at once: use it rarely. Send neither when \
+         update, such as something that stopped working or an answer you can't go on without, and notifies them at \
+         once: use it rarely. Send neither when \
          nothing in it matters to them. Your last words in an automation's turn become an update by themselves, titled with the \
          automation's name, unless you sent something in that turn. They can reply under either: each reply comes to \
          you in a turn of its own, whose last words go back there as your answer. A reply that needs none, such as a \

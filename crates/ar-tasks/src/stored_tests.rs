@@ -223,6 +223,15 @@ fn what_is_stored_beside_a_pull_request_is_kept_as_it_is() {
             "waiting": true,
         }),
     );
+    // A request of a chat's agent: a message to an older version, by a bot that's gone.
+    kept::<BotPost>(
+        "bot_post",
+        "bp4",
+        json!({
+            "id": "bp4", "bot": "", "bot_name": "Codex", "kind": "message", "title": "Which color?", "text": "Red?",
+            "at": 1, "thread": {"repo": "/work", "id": "t1"}, "over": "in_chat",
+        }),
+    );
     // An entry from before bots' posts, and one of theirs.
     let entry = json!({"subject": "ticket:t1", "what": {"type": "assigned"}, "at": 1, "unread": true, "n": 1});
     kept::<InboxEntry>("inbox_entry", "ticket:t1", entry);

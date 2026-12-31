@@ -128,14 +128,21 @@ pub const ENTRY_FORMAT: u32 = 3;
 /// The tool it asks the user questions with, which the app shows as a card.
 const ASK: &str = "ask_user";
 
-/// [`ASK`], as the helper declares it to the model.
-fn ask_tool() -> Value {
-    json!({
-        "name": ASK,
-        "description": "Asks the user one or more questions, each with options to pick from, and waits for the \
+/// The app's tool that writes to the user's inbox, which only some sessions have.
+const INBOX: &str = "mcp__agent-hub__inbox_send";
+
+/// [`ASK`], as the helper declares it to the model; `away` when there's [`INBOX`] for a user who has left.
+fn ask_tool(away: bool) -> Value {
+    let away = if away { " If the user has likely left, see inbox_send." } else { "" };
+    let description = format!(
+        "Asks the user one or more questions, each with options to pick from, and waits for the \
             answers. The user can always answer in their own words too, so don't add an option for that. Use it for a \
             decision that's theirs and that you can't settle from the request, the code or sensible defaults, and \
-            to have an approach approved before you build it when they asked for that.",
+            to have an approach approved before you build it when they asked for that.{away}"
+    );
+    json!({
+        "name": ASK,
+        "description": description,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -588,7 +595,9 @@ impl Protocol for Pi {
     }
 
     fn handshake(&mut self) -> Vec<String> {
-        let tools: Vec<Value> = std::iter::once(ask_tool())
+        // A bot's prompt says itself when to write there.
+        let away = self.options.bot.is_none() && self.options.app_tools.iter().any(|tool| tool.name == INBOX);
+        let tools: Vec<Value> = std::iter::once(ask_tool(away))
             .chain(self.options.app_tools.iter().map(|tool| {
                 json!({
                     "name": tool.name,
@@ -1214,6 +1223,15 @@ mod tests {
     }
 
     #[test]
+    fn its_question_tool_points_to_the_inbox_when_it_can_write_there() {
+        let tool =
+            AppTool { name: INBOX.into(), description: "Asks.".into(), input_schema: json!({}), searched: false };
+        let mut pi = Pi::new(StartOptions { app_tools: vec![tool], ..StartOptions::default() }, "/w".into());
+        let open = sent(&pi.handshake());
+        assert!(open["tools"][0]["description"].as_str().unwrap().ends_with("see inbox_send."));
+    }
+
+    #[test]
     fn the_app_runs_its_tools_and_the_answer_goes_back() {
         let name = "mcp__agent-hub__task_get";
         let schema = json!({"type": "object", "properties": {"id": {"type": "string"}}});
@@ -1222,6 +1240,7 @@ mod tests {
         let mut pi = Pi::new(StartOptions { app_tools: vec![tool], ..StartOptions::default() }, "/w".into());
         let open = sent(&pi.handshake());
         assert_eq!(open["tools"][0]["name"], ASK);
+        assert!(!open["tools"][0]["description"].as_str().unwrap().contains("inbox_send"));
         let declared = json!({"name": name, "description": "Reads.", "inputSchema": schema, "searched": true});
         assert_eq!(open["tools"][1], declared);
         // It's shown as a server's tool, and run by the app.
